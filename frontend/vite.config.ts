@@ -26,7 +26,13 @@ export default defineConfig({
     chunkSizeWarningLimit: 1100,
     rollupOptions: {
       output: {
+        assetFileNames: (asset) =>
+          asset.names.some((name) => name === 'eng.traineddata.gz')
+            ? 'assets/mobile-ocr-[hash].bin'
+            : 'assets/[name]-[hash][extname]',
         manualChunks: (id) => {
+          // Keep the scanner's CommonJS dependencies with its lazy routes.
+          if (id.includes('node_modules') && /[\\/](tesseract\.js(?:-core)?|@tesseract\.js-data|jsqr|bmp-js|idb-keyval|zlibjs|is-url|wasm-feature-detect|regenerator-runtime|node-fetch)[\\/]/.test(id)) return;
           if (id.includes('node_modules')) {
             if (id.includes('ag-grid-react')) return 'vendor-aggrid-react';
             if (id.includes('ag-grid-community')) return 'vendor-aggrid-community';
