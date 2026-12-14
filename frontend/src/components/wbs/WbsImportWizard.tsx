@@ -177,7 +177,7 @@ const WbsImportWizard: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-900 bg-opacity-70 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-xl w-[800px] h-[600px] flex flex-col">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-xl w-[800px] h-[600px] flex flex-col">
         {/* Header */}
         <div className="p-6 border-b flex justify-between items-center">
           <div>

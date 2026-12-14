@@ -11,6 +11,7 @@ interface ModalProps {
   headerClassName?: string;
   contentClassName?: string;
   titleClassName?: string;
+  appearanceClassName?: string;
 }
 
 const Modal: React.FC<ModalProps> = ({
@@ -22,6 +23,7 @@ const Modal: React.FC<ModalProps> = ({
   headerClassName = "",
   contentClassName = "",
   titleClassName = "",
+  appearanceClassName,
 }) => {
   if (!isOpen) return null;
 
@@ -39,7 +41,7 @@ const Modal: React.FC<ModalProps> = ({
       className={`fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay overflow-hidden ${containerClass}`}
     >
       <div
-        className={`bg-surface-card shadow-2xl w-full ui-animate-card ${sizeClass[size]} ${size === "fullscreen" ? "h-full border-0" : "max-h-[90vh] rounded-3xl border border-border-default"} flex flex-col`}
+        className={`bg-surface-card shadow-2xl w-full ui-animate-card ${sizeClass[size]} ${size === "fullscreen" ? "h-full border-0" : "max-h-[90vh] rounded-3xl border border-border-default"} flex flex-col${appearanceClassName ? ` ${appearanceClassName}` : ""}`}
       >
         <div
           className={`flex justify-between items-center p-6 border-b border-border-default flex-shrink-0 bg-surface-base ${headerClassName}`}

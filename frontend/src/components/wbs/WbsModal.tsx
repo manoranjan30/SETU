@@ -104,7 +104,7 @@ const WbsModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-900 bg-opacity-70 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-xl w-[600px] max-h-[90vh] flex flex-col">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-xl w-[600px] max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-border-default flex justify-between items-center">
           <h3 className="font-bold text-lg text-gray-800">
             {editingNode ? "Edit WBS Node" : "Add WBS Node"}

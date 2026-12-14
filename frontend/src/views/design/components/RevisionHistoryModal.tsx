@@ -60,7 +60,7 @@ const RevisionHistoryModal = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 backdrop-blur-sm">
-      <div className="bg-surface-card rounded-lg shadow-xl w-full max-w-4xl max-h-[80vh] flex flex-col mx-4 animate-in fade-in zoom-in duration-200">
+      <div className="workspace-dialog workspace-history bg-surface-card rounded-lg shadow-xl w-full max-w-4xl max-h-[80vh] flex flex-col mx-4 animate-in fade-in zoom-in duration-200">
         <div className="flex justify-between items-center p-4 border-b border-border-subtle bg-surface-base rounded-t-lg">
           <div>
             <h3 className="text-lg font-semibold text-gray-800 flex items-center gap-2">

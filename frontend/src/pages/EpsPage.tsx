@@ -27,6 +27,8 @@ import ProjectPropertiesModal from "../components/eps/ProjectPropertiesModal";
 import ProjectTeamModal from "../components/eps/ProjectTeamModal";
 import clsx from "clsx"; // Make sure to install clsx if not present, or use template literals
 import { useAuth } from "../context/AuthContext";
+import { useTheme } from "../context/ThemeContext";
+import "../theme/workspace-clean.css";
 import { exportUtils } from "../utils/export.utils";
 import { resolveRegisteredExportFileName } from "../utils/export.registry";
 import { downloadBlob, withFileExtension } from "../utils/file-download.utils";
@@ -51,6 +53,7 @@ interface EpsImportResponse {
 }
 
 const EpsPage = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const { user } = useAuth();
   const [nodes, setNodes] = useState<EpsNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -474,12 +477,12 @@ const EpsPage = () => {
   };
 
   return (
-    <div className="ui-shell p-6">
-      <div className="flex justify-between items-center mb-6">
+    <div className={`ui-shell p-6${cleanEnabled ? " workspace-clean project-clean" : ""}`}>
+      <div className="project-clean-toolbar flex justify-between items-center mb-6">
         <h1 className="ui-title text-4xl">
           Enterprise Project Structure (EPS)
         </h1>
-        <div className="flex gap-2">
+        <div className="project-clean-actions flex gap-2">
           {isAdmin && (
             <>
               <button
@@ -527,7 +530,7 @@ const EpsPage = () => {
         </div>
       </div>
 
-      <div className="ui-card p-6 min-h-[500px]">
+      <div className="project-clean-tree-frame ui-card p-6 min-h-[500px]">
         {loading ? (
           <div className="text-center text-text-muted py-10">
             Loading EPS...

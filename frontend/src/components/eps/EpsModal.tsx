@@ -88,7 +88,7 @@ const EpsModal: React.FC<EpsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-600 bg-opacity-50 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-xl w-96 p-6">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-xl w-96 p-6">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-bold">
             {mode === "create" ? `Add New ${targetType}` : "Edit Node"}

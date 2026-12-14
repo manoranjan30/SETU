@@ -520,13 +520,13 @@ const DrawingRegister = () => {
   );
 
   return (
-    <div className="h-full flex flex-col bg-surface-card rounded-lg shadow-sm border border-border-default">
-      <div className="p-4 border-b border-border-default flex justify-between items-center bg-surface-base">
+    <div className="design-register-frame h-full flex flex-col bg-surface-card rounded-lg shadow-sm border border-border-default">
+      <div className="design-register-toolbar p-4 border-b border-border-default flex justify-between items-center bg-surface-base">
         <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
           <FileText size={20} className="text-primary" />
           Drawing Register
         </h2>
-        <div className="flex gap-2">
+        <div className="design-register-actions flex gap-2">
           <button
             onClick={() => handleExport("CSV")}
             className="px-3 py-1.5 text-sm bg-surface-card border border-border-strong rounded hover:bg-surface-base flex items-center gap-2"

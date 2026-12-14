@@ -86,7 +86,7 @@ const TemplateImportModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-900 bg-opacity-70 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-xl w-[600px] max-h-[80vh] flex flex-col">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-xl w-[600px] max-h-[80vh] flex flex-col">
         <div className="p-6 border-b flex justify-between items-center">
           <h3 className="text-lg font-bold flex items-center gap-2">
             <LayoutTemplate className="w-5 h-5 text-primary" />

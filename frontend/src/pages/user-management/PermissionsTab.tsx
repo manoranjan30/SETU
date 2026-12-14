@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import api from "../../api/axios";
 import { Shield } from "lucide-react";
+import { useTheme } from "../../context/ThemeContext";
+import "../admin/admin-clean.css";
 
 interface Permission {
   id: number;
@@ -13,6 +15,7 @@ interface Permission {
 }
 
 const PermissionsTab = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -42,8 +45,8 @@ const PermissionsTab = () => {
   if (loading) return <div>Loading permissions...</div>;
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
+    <div className={cleanEnabled ? "admin-clean admin-clean-directory" : undefined}>
+      <div className="admin-clean-toolbar flex items-center justify-between mb-4">
         <div className="flex items-center">
           <Shield className="w-6 h-6 mr-2 text-secondary" />
           <h2 className="text-2xl font-bold">System Permissions</h2>
@@ -73,7 +76,7 @@ const PermissionsTab = () => {
         </div>
       </div>
 
-      <div className="bg-surface-card rounded shadow overflow-hidden">
+      <div className="admin-table-frame bg-surface-card rounded shadow overflow-hidden">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-surface-base">
             <tr>

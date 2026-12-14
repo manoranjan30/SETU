@@ -174,7 +174,7 @@ const CreateDrawingModal = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 backdrop-blur-sm">
-      <div className="bg-surface-card rounded-lg shadow-xl w-full max-w-md mx-4 animate-in fade-in zoom-in duration-200">
+      <div className="workspace-dialog bg-surface-card rounded-lg shadow-xl w-full max-w-md mx-4 animate-in fade-in zoom-in duration-200">
         <div className="flex justify-between items-center p-4 border-b border-border-subtle">
           <h3 className="text-lg font-semibold text-gray-800">
             {isEditMode ? "Edit Drawing Details" : "New Drawing Register"}

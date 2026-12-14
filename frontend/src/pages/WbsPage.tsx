@@ -18,6 +18,8 @@ import { LayoutTemplate, FileSpreadsheet, Save } from "lucide-react";
 import WbsTemplatesTab from "../components/wbs/WbsTemplatesTab";
 import { exportUtils } from "../utils/export.utils";
 import { resolveRegisteredExportFileName } from "../utils/export.registry";
+import { useTheme } from "../context/ThemeContext";
+import "../theme/workspace-clean.css";
 
 interface WbsNode {
   id: number;
@@ -31,6 +33,7 @@ interface WbsNode {
 }
 
 const WbsPage: React.FC = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const { projectId } = useParams<{ projectId: string }>();
   const [wbsData, setWbsData] = useState<WbsNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -316,9 +319,9 @@ const WbsPage: React.FC = () => {
   );
 
   return (
-    <div className="h-full flex flex-col bg-surface-base">
+    <div className={`h-full flex flex-col bg-surface-base${cleanEnabled ? " workspace-clean project-clean" : ""}`}>
       {/* Project Header (Small minimized version) */}
-      <div className="px-6 py-2 bg-surface-card border-b border-border-subtle flex items-center justify-between">
+      <div className="project-clean-toolbar project-clean-tabs px-6 py-2 bg-surface-card border-b border-border-subtle flex items-center justify-between">
         <div className="flex items-center gap-4">
           <h2 className="text-sm font-bold text-text-disabled uppercase tracking-widest">
             Project WBS
@@ -327,6 +330,7 @@ const WbsPage: React.FC = () => {
           <div className="flex gap-4">
             <button
               onClick={() => setActiveTab("structure")}
+              aria-pressed={activeTab === "structure"}
               className={clsx(
                 "text-sm font-bold transition-all border-b-2 py-2",
                 activeTab === "structure"
@@ -338,6 +342,7 @@ const WbsPage: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab("templates")}
+              aria-pressed={activeTab === "templates"}
               className={clsx(
                 "text-sm font-bold transition-all border-b-2 py-2",
                 activeTab === "templates"
@@ -354,7 +359,7 @@ const WbsPage: React.FC = () => {
       <div className="flex-1 overflow-hidden">
         {activeTab === "structure" ? (
           <div className="h-full flex flex-col">
-            <div className="px-6 py-4 border-b border-border-default bg-surface-card flex justify-between items-center">
+            <div className="project-clean-toolbar px-6 py-4 border-b border-border-default bg-surface-card flex justify-between items-center">
               <div>
                 <h1 className="text-xl font-bold text-gray-800">
                   Work Breakdown Structure
@@ -363,7 +368,7 @@ const WbsPage: React.FC = () => {
                   Defining execution structure for Project ID: {projectId}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="project-clean-actions flex gap-2">
                 <button
                   onClick={() => setIsTemplateModalOpen(true)}
                   className="flex items-center px-3 py-2 bg-surface-card border border-border-strong text-text-secondary rounded-md hover:bg-surface-base text-sm font-medium shadow-sm"
@@ -421,7 +426,7 @@ const WbsPage: React.FC = () => {
                   <p>No WBS nodes defined. Click "Add Root WBS" to start.</p>
                 </div>
               ) : (
-                <div className="border border-border-default rounded-lg shadow-sm">
+                <div className="project-clean-tree-frame border border-border-default rounded-lg shadow-sm">
                   <div className="bg-surface-base px-4 py-2 text-xs font-semibold text-text-muted uppercase flex border-b border-border-default">
                     <span className="w-8"></span>
                     <span className="w-24 mr-4">WBS Code</span>

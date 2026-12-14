@@ -281,7 +281,7 @@ const ProjectPropertiesModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-900 bg-opacity-70 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-2xl w-[900px] h-[85vh] flex flex-col overflow-hidden">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-2xl w-[900px] h-[85vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-border-default flex justify-between items-center bg-surface-base">
           <div>

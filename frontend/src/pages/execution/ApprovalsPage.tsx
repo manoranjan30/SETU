@@ -1,3 +1,5 @@
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 import { useEffect, useMemo, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useParams } from "react-router-dom";
@@ -70,6 +72,7 @@ const formatQty = (value: number | undefined | null) =>
 
 const ApprovalsPage = ({ onActionComplete }: ApprovalsPageProps) => {
   const { projectId } = useParams<{ projectId: string }>();
+  const { cleanDashboard: cleanEnabled } = useTheme();
 
   const [pendingLogs, setPendingLogs] = useState<PendingLog[]>([]);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -233,8 +236,8 @@ const ApprovalsPage = ({ onActionComplete }: ApprovalsPageProps) => {
   }
 
   return (
-    <div className="mx-auto max-w-[1500px] space-y-6 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className={`mx-auto max-w-[1500px] space-y-6 p-6${cleanEnabled ? " workspace-clean workspace-approvals" : ""}`}>
+      <div className="execution-approval-toolbar flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-gray-800">
             <Clock className="h-5 w-5 text-amber-500" />
@@ -268,7 +271,7 @@ const ApprovalsPage = ({ onActionComplete }: ApprovalsPageProps) => {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div className="execution-approval-summary grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-border-default bg-surface-card p-4 shadow-sm">
           <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
             Pending Requests
@@ -603,7 +606,7 @@ const ApprovalsPage = ({ onActionComplete }: ApprovalsPageProps) => {
 
       {showRejectModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-4">
-          <div className="w-full max-w-md rounded-2xl bg-surface-card p-6 shadow-2xl">
+          <div className="workspace-dialog w-full max-w-md rounded-2xl bg-surface-card p-6 shadow-2xl">
             <div className="mb-4 flex items-center gap-3">
               <div className="rounded-full bg-red-100 p-2">
                 <AlertCircle className="h-5 w-5 text-error" />

@@ -240,9 +240,9 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
   if (loading) return <div>Loading...</div>;
 
   return (
-    <div className="space-y-6">
+    <div className="ehs-register space-y-6">
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="ehs-register-summary grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-surface-card p-6 rounded-2xl border border-border-subtle shadow-sm flex items-center justify-between">
           <div>
             <p className="text-sm text-text-muted mb-1">Valid</p>
@@ -279,8 +279,8 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
       </div>
 
       {/* Table */}
-      <div className="bg-surface-card rounded-2xl border border-border-subtle shadow-sm overflow-hidden">
-        <div className="p-6 border-b flex justify-between items-center">
+      <div className="ehs-register-panel bg-surface-card rounded-2xl border border-border-subtle shadow-sm overflow-hidden">
+        <div className="ehs-register-toolbar p-6 border-b flex justify-between items-center">
           <h3 className="font-bold text-text-primary">
             Legal Compliance Register
           </h3>
@@ -296,7 +296,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
             Add Compliance
           </button>
         </div>
-        <div className="overflow-x-auto">
+        <div className="ehs-register-table-scroll overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-surface-base text-xs font-bold uppercase text-text-muted">
               <tr>
@@ -353,6 +353,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={() => handleEdit(item)}
+                          aria-label="Edit record"
                           className="p-1.5 hover:bg-primary-muted text-primary rounded-lg transition-colors"
                         >
                           <Edit2 className="w-4 h-4" />
@@ -362,6 +363,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
                             setDeleteId(item.id);
                             setDeleteStep(1);
                           }}
+                          aria-label="Delete record"
                           className="p-1.5 hover:bg-error-muted text-error rounded-lg transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -379,12 +381,12 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
       {/* Modal */}
       {showModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-surface-card w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+          <div className="ehs-register-editor bg-surface-card w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
             <div className="px-6 py-4 border-b flex justify-between items-center bg-surface-base">
               <h3 className="font-bold text-lg">
                 {editingId ? "Update" : "Add"} Compliance Data
               </h3>
-              <button onClick={() => setShowModal(false)}>
+              <button onClick={() => setShowModal(false)} aria-label="Close form">
                 <X className="w-5 h-5 text-text-muted" />
               </button>
             </div>

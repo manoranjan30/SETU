@@ -32,7 +32,7 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
                 {themeLabels[name]}
               </option>
             ))}
-            <option value="setu-clean">SETU Clean (Dashboard)</option>
+            <option value="setu-clean">SETU Clean</option>
           </select>
         </div>
         <div>
@@ -92,7 +92,7 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
                               : "bg-cyan-500"
                   }`}
                 />
-                {name === "setu-clean" ? "SETU Clean (Dashboard)" : themeLabels[name]}
+                {name === "setu-clean" ? "SETU Clean" : themeLabels[name]}
               </span>
               {selected && (
                 <span className="text-xs font-semibold">Active</span>

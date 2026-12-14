@@ -9,6 +9,7 @@ import {
 import {
   AlertTriangle,
   Camera,
+  ChevronRight,
   CheckCircle2,
   FileText,
   Hammer,
@@ -43,6 +44,8 @@ import api from "../../api/axios";
 import { getPublicFileUrl } from "../../api/baseUrl";
 import { PermissionCode } from "../../config/permissions";
 import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
+import "./quality-clean.css";
 import {
   snagService,
   type SnagAnalytics,
@@ -864,6 +867,7 @@ function SnagAnalysisDashboard({
 export default function SnagManagementPage() {
   const { projectId } = useParams();
   const { user } = useAuth();
+  const { cleanDashboard: cleanExplorer } = useTheme();
   const pId = Number(projectId);
   const canReadSnag = Boolean(
     user &&
@@ -1933,8 +1937,8 @@ export default function SnagManagementPage() {
       )}
 
       {activeView === "workflow" && (
-        <div className="space-y-5">
-          <section className="rounded-2xl border border-border-default bg-surface-card p-4">
+        <div className={cleanExplorer ? "quality-clean snag-clean space-y-5" : "space-y-5"}>
+          <section className="snag-clean-section rounded-2xl border border-border-default bg-surface-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="text-lg font-semibold text-text-primary">
@@ -1957,7 +1961,8 @@ export default function SnagManagementPage() {
                   <button
                     key={step.roundNo}
                     onClick={() => setSelectedWorkflowRound(step.roundNo)}
-                    className={`min-h-[128px] rounded-2xl border p-4 text-left transition-colors ${
+                    aria-pressed={selected}
+                    className={`snag-stage min-h-[128px] rounded-2xl border p-4 text-left transition-colors ${
                       selected
                         ? "border-primary bg-primary-muted/40"
                         : "border-border-default bg-surface-base hover:border-primary/50"
@@ -1965,7 +1970,7 @@ export default function SnagManagementPage() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-text-primary">
+                        <div className="snag-stage-title truncate text-sm font-semibold text-text-primary">
                           {step.title}
                         </div>
                         <div className="mt-1 text-xs text-text-muted">
@@ -1994,7 +1999,7 @@ export default function SnagManagementPage() {
             </div>
           </section>
 
-          <div className="grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)_300px]">
+          <div className="snag-explorer-grid grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)_300px]">
           <aside className="space-y-4">
             <section className="rounded-2xl border border-border-default bg-surface-card p-5">
               <div className="flex items-center justify-between gap-3">
@@ -2004,6 +2009,7 @@ export default function SnagManagementPage() {
                 </div>
                 <button
                   onClick={() => void loadUnits()}
+                  aria-label="Refresh units"
                   className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border-default text-text-secondary hover:bg-surface-base"
                 >
                   <RefreshCw className="h-4 w-4" />
@@ -2027,6 +2033,7 @@ export default function SnagManagementPage() {
                     {explorer.map((block) => (
                       <button
                         key={block.key}
+                        aria-pressed={selectedBlock?.key === block.key}
                         onClick={() => {
                           setSelectedBlockKey(block.key);
                           setSelectedTowerKey(null);
@@ -2051,6 +2058,7 @@ export default function SnagManagementPage() {
                     {(selectedBlock?.towers || []).map((tower) => (
                       <button
                         key={tower.key}
+                        aria-pressed={selectedTower?.key === tower.key}
                         onClick={() => {
                           setSelectedTowerKey(tower.key);
                           setSelectedFloorKey(null);
@@ -2074,6 +2082,7 @@ export default function SnagManagementPage() {
                     {(selectedTower?.floors || []).map((floor) => (
                       <button
                         key={floor.key}
+                        aria-pressed={selectedFloor?.key === floor.key}
                         onClick={() => setSelectedFloorKey(floor.key)}
                         className={`rounded-xl border px-3 py-2 text-sm font-medium ${
                           selectedFloor?.key === floor.key
@@ -2097,7 +2106,7 @@ export default function SnagManagementPage() {
                   {getSnagCycleLabel(selectedWorkflowRound)} /{" "}
                   {getDesnagCycleLabel(selectedWorkflowRound)} Board
                 </h2>
-                <p className="mt-0.5 truncate text-sm text-text-muted">
+                <p className="snag-location-path mt-0.5 truncate text-sm text-text-muted">
                   {selectedBlock?.label || "Block"} / {selectedTower?.label || "Tower"} / {selectedFloor?.label || "Floor"}
                 </p>
               </div>
@@ -2135,7 +2144,7 @@ export default function SnagManagementPage() {
                   {hasSearchTerm ? "No units match the current search." : "No units are configured for this floor."}
                 </div>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3">
+                <div className={cleanExplorer ? "snag-unit-list" : "grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3"}>
                   {workflowUnits.map((unit) => {
                     const stepStatus = getStepUnitStatus(
                       unit,
@@ -2149,8 +2158,22 @@ export default function SnagManagementPage() {
                         key={unit.qualityUnitId}
                         onClick={() => void openUnit(unit, selectedWorkflowRound)}
                         disabled={!canOpenStep}
-                        className={`group min-h-[178px] rounded-2xl border p-4 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${getStepUnitCardClass(stepStatus)}`}
+                        className={cleanExplorer ? "snag-unit-row" : `group min-h-[178px] rounded-2xl border p-4 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${getStepUnitCardClass(stepStatus)}`}
                       >
+                        {cleanExplorer ? (
+                          <>
+                            <span className="snag-unit-identity">
+                              <strong>{unit.unitLabel}</strong>
+                              <span>{getSnagCycleLabel(selectedWorkflowRound)} · {unit.roomCount} rooms</span>
+                            </span>
+                            <span className="snag-unit-state" data-state={stepStatus}>
+                              {getStepUnitStatusLabel(stepStatus, selectedWorkflowRound)}
+                            </span>
+                            <span className="snag-unit-count">{unit.commonChecklistCount} configured</span>
+                            {canOpenStep && <ChevronRight className="snag-unit-arrow h-4 w-4" aria-hidden="true" />}
+                          </>
+                        ) : (
+                        <>
                         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
                           <div className="min-w-0">
                             <div className="truncate text-lg font-semibold text-text-primary">{unit.unitLabel}</div>
@@ -2185,6 +2208,8 @@ export default function SnagManagementPage() {
                             }
                           />
                         </div>
+                        </>
+                        )}
                       </button>
                     );
                   })}
@@ -2205,7 +2230,7 @@ export default function SnagManagementPage() {
                     <button
                       key={unit.qualityUnitId}
                       onClick={() => void openUnit(unit)}
-                      className="w-full rounded-xl border border-border-default bg-surface-base px-3 py-3 text-left hover:border-primary"
+                      className="snag-queue-item w-full rounded-xl border border-border-default bg-surface-base px-3 py-3 text-left hover:border-primary"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">

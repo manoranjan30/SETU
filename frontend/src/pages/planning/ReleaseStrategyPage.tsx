@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
+import "../admin/admin-clean.css";
 import {
   type ApprovalContextDto,
   type ApproverMode,
@@ -188,6 +190,7 @@ const getSimulationStepRuntimeView = (
 };
 
 export default function ReleaseStrategyPage() {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const { projectId } = useParams();
   const pId = Number(projectId);
   const { hasPermission } = useAuth();
@@ -495,9 +498,9 @@ export default function ReleaseStrategyPage() {
   const simulationState = getSimulationState(simulationResult);
 
   return (
-    <div className="grid h-full grid-cols-12 gap-4 p-4">
-      <section className="col-span-12 rounded-2xl border border-border-default bg-surface-card p-4 shadow-sm xl:col-span-2">
-        <div className="mb-4 flex items-center justify-between">
+    <div className={`grid h-full grid-cols-12 gap-4 p-4${cleanEnabled ? " admin-clean admin-clean-strategy" : ""}`}>
+      <section className="admin-strategy-list col-span-12 rounded-2xl border border-border-default bg-surface-card p-4 shadow-sm xl:col-span-2">
+        <div className="admin-clean-toolbar mb-4 flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-text-primary">Release Strategies</h2>
             <p className="text-sm text-text-muted">Project-scoped approval strategy master</p>
@@ -516,18 +519,20 @@ export default function ReleaseStrategyPage() {
           )}
         </div>
 
-        <div className="mb-3 flex gap-2">
+        <div className="admin-strategy-filter mb-3 flex gap-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-text-disabled" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search strategy"
+              aria-label="Search strategy"
               className="w-full rounded-lg border border-border-default bg-surface-base py-2 pl-9 pr-3 text-sm"
             />
           </div>
           <select
             value={statusFilter}
+            aria-label="Filter strategy status"
             onChange={(e) => setStatusFilter(e.target.value)}
             className="rounded-lg border border-border-default bg-surface-base px-3 py-2 text-sm"
           >
@@ -542,6 +547,7 @@ export default function ReleaseStrategyPage() {
           {filteredStrategies.map((strategy) => (
             <button
               key={strategy.id}
+              aria-pressed={selectedId === strategy.id}
               onClick={() => void selectStrategy(strategy)}
               className={`w-full rounded-xl border p-3 text-left transition-colors ${
                 selectedId === strategy.id
@@ -573,7 +579,7 @@ export default function ReleaseStrategyPage() {
 
       <section className="col-span-12 space-y-4 xl:col-span-7">
         <div className="rounded-2xl border border-border-default bg-surface-card p-4 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="admin-clean-toolbar mb-4 flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold text-text-primary">Strategy Builder</h2>
               <p className="text-sm text-text-muted">
