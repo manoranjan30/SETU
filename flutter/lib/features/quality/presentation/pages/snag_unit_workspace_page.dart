@@ -7,6 +7,7 @@ import 'package:setu_mobile/core/api/api_endpoints.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/core/media/photo_thumbnail_strip.dart';
+import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
@@ -110,9 +111,15 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
     _selectedItemIds.clear();
   });
 
-  void _toggleSelect(int itemId) => setState(() {
-    if (!_selectedItemIds.remove(itemId)) _selectedItemIds.add(itemId);
-  });
+  void _toggleSelect(int itemId) {
+    if (itemId < 0) {
+      AppSnackbar.error(context, 'This point is waiting to sync — it can be acted on once it reaches the server.');
+      return;
+    }
+    setState(() {
+      if (!_selectedItemIds.remove(itemId)) _selectedItemIds.add(itemId);
+    });
+  }
 
   Future<void> _downloadPdf(BuildContext context, int listId, int roundNumber) async {
     setState(() => _downloadingPdf = true);
@@ -132,6 +139,38 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
       }
     } finally {
       if (mounted) setState(() => _downloadingPdf = false);
+    }
+  }
+
+  Future<void> _exportBackup(BuildContext context) async {
+    try {
+      final path = await SnagOfflineJournal.exportSnapshot();
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Snag Offline Backup'),
+          content: SelectableText(
+            'Every snag action made on this phone (online and offline, including signed closures) '
+            'is saved here as JSON:\n\n$path\n\n'
+            'Copy this file off the phone over USB if anything ever fails to sync.',
+            style: const TextStyle(fontSize: 12.5),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                OpenFile.open(path);
+              },
+              child: const Text('Open'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) AppSnackbar.error(context, 'Could not export backup: $e');
     }
   }
 
@@ -175,6 +214,11 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
                       onPressed: () => _downloadPdf(context, list.id, round.roundNumber),
                     );
             },
+          ),
+          IconButton(
+            icon: const Icon(Icons.backup_outlined),
+            tooltip: 'Export Offline Backup',
+            onPressed: () => _exportBackup(context),
           ),
           if (ps.canUpdateSnag || ps.canApproveSnag)
             BlocBuilder<SnagDesnagBloc, SnagDesnagState>(
@@ -496,6 +540,9 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
   /// (`canRectify`/`canConfirmDesnag`), per the multi-level handoff, drive
   /// this rather than locally re-derived status/permission checks alone.
   _ItemGates _computeItemGates(SnagItem item, PermissionService ps, SnagRound round) {
+    // A point raised offline has a temporary negative id until it syncs —
+    // any action queued against that id would be rejected by the server.
+    if (item.id < 0) return const _ItemGates(canRectify: false, canHold: false, canConfirm: false);
     final isActiveLevel = item.verifierLevelOrder ==
         (round.activeVerifierLevel?.levelOrder ?? round.currentVerifierLevel);
     return _ItemGates(
@@ -774,19 +821,61 @@ class _VerifierLevelSection extends StatelessWidget {
               ],
             ),
           ),
+        ] else if (round.hasPendingLevelClosure) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.orange.shade50,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.orange.shade200),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.cloud_upload_outlined, color: Colors.orange.shade800, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Level ${round.pendingLevelClosureOrder} closure is signed and saved on this phone. '
+                    'It will sync automatically when the device is back online.',
+                    style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (canApprove && round.canCloseWithoutPoints) ...[
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: () => _closeLevel(context, withoutPoints: true),
+            icon: const Icon(Icons.task_alt, size: 16),
+            label: Text(
+              round.isActiveLevelLast
+                  ? 'Close Snag Without Points'
+                  : 'Close Level ${round.activeLevelOrder} Without Points',
+            ),
+            style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700, minimumSize: const Size.fromHeight(44)),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'No snag points raised at this level. Raise points, or close it without points after confirming.',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+            ),
+          ),
         ] else if (canApprove) ...[
           const SizedBox(height: 8),
           FilledButton.icon(
-            onPressed: round.canCloseLevel ? () => _closeLevel(context) : null,
+            onPressed: round.canCloseLevelNow ? () => _closeLevel(context) : null,
             icon: const Icon(Icons.gavel_outlined, size: 16),
             label: Text(
-              round.canFinalCloseStage
+              round.isActiveLevelLast
                   ? 'Final Closure of Snag Stage ${round.roundNumber}'
-                  : 'Close Level ${round.activeVerifierLevel?.levelOrder ?? round.currentVerifierLevel}',
+                  : 'Close Level ${round.activeLevelOrder}',
             ),
             style: FilledButton.styleFrom(backgroundColor: Colors.indigo.shade700, minimumSize: const Size.fromHeight(44)),
           ),
-          if (!round.canCloseLevel)
+          if (!round.canCloseLevelNow)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
@@ -799,25 +888,37 @@ class _VerifierLevelSection extends StatelessWidget {
     );
   }
 
-  Future<void> _closeLevel(BuildContext context) async {
+  Future<void> _closeLevel(BuildContext context, {bool withoutPoints = false}) async {
     final activeLevel = round.activeVerifierLevel;
-    final levelOrder = activeLevel?.levelOrder ?? round.currentVerifierLevel;
-    final isFinal = round.canFinalCloseStage;
-    final title = isFinal ? 'Final Closure of Snag Stage ${round.roundNumber}' : 'Close Level $levelOrder';
+    final levelOrder = round.activeLevelOrder;
+    final isFinal = round.isActiveLevelLast;
+    final levelName = activeLevel?.levelName ?? 'Level $levelOrder';
+    final title = withoutPoints
+        ? 'Close Snag Without Points?'
+        : isFinal
+            ? 'Final Closure of Snag Stage ${round.roundNumber}'
+            : 'Close Level $levelOrder';
+    final nextStep = isFinal
+        ? 'The unit will be marked as de-snagged and moved to the next step.'
+        : 'This closes $levelName and opens the next verifier level for raising.';
 
     final remarksCtrl = TextEditingController();
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        icon: withoutPoints ? Icon(Icons.warning_amber_rounded, color: Colors.orange.shade700, size: 32) : null,
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              isFinal
-                  ? 'This is the final gate for this snag stage — closing all items alone does not release the unit. You\'ll sign next.'
-                  : 'This closes ${activeLevel?.levelName ?? 'the active level'} and opens the next verifier level for raising. You\'ll sign next.',
+              withoutPoints
+                  ? 'No snag points have been raised at $levelName.\n\n'
+                      'Are you sure you want to close the snag without points? $nextStep You\'ll sign next.'
+                  : isFinal
+                      ? 'This is the final gate for this snag stage — closing all items alone does not release the unit. You\'ll sign next.'
+                      : '$nextStep You\'ll sign next.',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -831,22 +932,29 @@ class _VerifierLevelSection extends StatelessWidget {
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: Colors.indigo.shade700),
-            child: const Text('Continue to Sign'),
+            style: FilledButton.styleFrom(
+              backgroundColor: withoutPoints ? Colors.teal.shade700 : Colors.indigo.shade700,
+            ),
+            child: Text(withoutPoints ? 'Yes, Close & Sign' : 'Continue to Sign'),
           ),
         ],
       ),
     );
     if (proceed != true || !context.mounted) return;
 
-    final signed = await SignatureApprovalSheet.showForSignoff(context, department: title);
+    final signed = await SignatureApprovalSheet.showForSignoff(
+      context,
+      department: withoutPoints ? '$levelName (no snag points)' : title,
+    );
     if (signed == null || !context.mounted) return;
 
+    final typed = remarksCtrl.text.trim();
     context.read<SnagDesnagBloc>().add(CloseVerifierLevelEvent(
           round.id,
           levelOrder,
-          remarks: remarksCtrl.text.trim().isEmpty ? null : remarksCtrl.text.trim(),
+          remarks: typed.isNotEmpty ? typed : (withoutPoints ? 'Closed without snag points' : null),
           signatureData: signed.$1,
+          withoutPoints: withoutPoints,
         ));
   }
 }

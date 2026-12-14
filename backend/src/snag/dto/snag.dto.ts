@@ -1,6 +1,7 @@
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -108,6 +109,10 @@ export class SubmitDesnagApprovalDto {
 }
 
 export class FinalClosureSnagRoundDto {
+  @IsOptional()
+  @IsBoolean()
+  closeWithoutPoints?: boolean;
+
   @IsOptional()
   @IsString()
   remarks?: string;

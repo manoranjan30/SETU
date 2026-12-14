@@ -1,8 +1,10 @@
+import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
+import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 
@@ -222,14 +224,24 @@ class FinalClosureEvent extends SnagDesnagEvent {
 /// for raising) or the final one (the whole snag stage closes) is entirely
 /// decided server-side — see `SnagRound.canFinalCloseStage`, which the UI
 /// uses only to pick the button's label, never to change what gets sent.
+///
+/// [withoutPoints] is set when the checker confirmed closing a level at
+/// which no snag points were raised (see `SnagRound.canCloseWithoutPoints`).
 class CloseVerifierLevelEvent extends SnagDesnagEvent {
   final int roundId;
   final int levelOrder;
   final String? remarks;
   final String? signatureData;
-  const CloseVerifierLevelEvent(this.roundId, this.levelOrder, {this.remarks, this.signatureData});
+  final bool withoutPoints;
+  const CloseVerifierLevelEvent(
+    this.roundId,
+    this.levelOrder, {
+    this.remarks,
+    this.signatureData,
+    this.withoutPoints = false,
+  });
   @override
-  List<Object?> get props => [roundId, levelOrder, remarks, signatureData];
+  List<Object?> get props => [roundId, levelOrder, remarks, signatureData, withoutPoints];
 }
 
 /// Checker reverts a ready-for-snag unit with zero raised points back to
@@ -423,7 +435,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       final cache = await SnagOfflineCache.create();
       await cache.saveOverview(event.projectId, processSteps: rawSteps, units: rawUnits);
     } catch (e) {
-      if (e is NetworkException) {
+      if (_isNetwork(e)) {
         final cached = await _tryLoadCachedOverview(event.projectId);
         if (cached != null) {
           emit(cached);
@@ -479,7 +491,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       final cache = await SnagOfflineCache.create();
       await cache.saveListDetail(list.id, data);
     } catch (e) {
-      if (e is NetworkException) {
+      if (_isNetwork(e)) {
         final cache = await SnagOfflineCache.create();
         final cachedData = cache.readListDetail(event.snagListId!);
         if (cachedData != null) {
@@ -571,31 +583,60 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   /// (hold/submit/approval/reject/final-closure) remain online-only, since
   /// those are checker/approval actions ordinarily done with connectivity,
   /// not on-site raise/rectify/close work.
+  ///
+  /// [journalAction]/[journalPayload] additionally record the mutation in
+  /// [SnagOfflineJournal] — the on-device backup — whichever path it takes.
   Future<void> _runMutation(
     Emitter<SnagDesnagState> emit,
     Future<void> Function() action,
     String successMessage, {
     Future<SnagList> Function()? onOffline,
+    String offlineMessage = 'Saved offline — will sync when back online',
+    String? journalAction,
+    Map<String, dynamic> Function()? journalPayload,
   }) async {
     final list = _currentList;
     if (list == null) return;
     emit(SnagUnitActionInProgress(list));
+    var submitted = false;
     try {
       await action();
+      submitted = true;
+      if (journalAction != null) {
+        await SnagOfflineJournal.record(
+          action: journalAction,
+          status: 'submitted_online',
+          payload: journalPayload?.call(),
+        );
+      }
       final refreshed = await _refetchCurrentList();
       emit(SnagActionSuccess(message: successMessage, list: refreshed));
     } catch (e) {
-      if (e is NetworkException && onOffline != null) {
+      if (submitted) {
+        // The server accepted the action; only the follow-up refresh failed.
+        // Never queue it a second time.
+        emit(SnagActionSuccess(message: successMessage, list: _currentList!));
+        return;
+      }
+      if (_isNetwork(e) && onOffline != null) {
         try {
           final queued = await onOffline();
           _currentList = queued;
-          emit(SnagActionSuccess(message: 'Saved offline — will sync when back online', list: queued));
+          emit(SnagActionSuccess(message: offlineMessage, list: queued));
           return;
         } catch (queueError) {
           emit(SnagDesnagError(_friendlyError(queueError)));
           if (_currentList != null) emit(SnagUnitDetailLoaded(_currentList!));
           return;
         }
+      }
+      if (journalAction != null) {
+        await SnagOfflineJournal.record(
+          action: journalAction,
+          status: 'rejected_online',
+          payload: journalPayload?.call(),
+          error: _friendlyError(e),
+        );
       }
       emit(SnagDesnagError(_friendlyError(e)));
       // Restore the last-known-good list so the workspace doesn't get
@@ -640,44 +681,45 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     final list = _currentList;
     final round = list?.activeRound;
     if (projectId == null || list == null || round == null) return;
+    var photos = event.beforePhotoUrls;
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'listId': list.id,
+          'roundNumber': round.roundNumber,
+          if (event.qualityRoomId != null) 'qualityRoomId': event.qualityRoomId,
+          if (event.roomLabel != null) 'roomLabel': event.roomLabel,
+          'defectTitle': event.defectTitle,
+          if (event.defectDescription != null) 'defectDescription': event.defectDescription,
+          if (event.trade != null) 'trade': event.trade,
+          if (event.vendorId != null) 'vendorId': event.vendorId,
+          if (event.vendorName != null) 'vendorName': event.vendorName,
+          'priority': event.priority,
+          if (event.linkedChecklistItemId != null) 'linkedChecklistItemId': event.linkedChecklistItemId,
+          'beforePhotoUrls': photos,
+        };
     await _runMutation(
       emit,
-      () => _api.addSnagItem(
-        projectId, list.id, round.roundNumber,
-        qualityRoomId: event.qualityRoomId,
-        roomLabel: event.roomLabel,
-        defectTitle: event.defectTitle,
-        defectDescription: event.defectDescription,
-        trade: event.trade,
-        vendorId: event.vendorId,
-        vendorName: event.vendorName,
-        priority: event.priority,
-        linkedChecklistItemId: event.linkedChecklistItemId,
-        beforePhotoUrls: event.beforePhotoUrls,
-      ),
-      'Snag point raised',
-      onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_raise',
-          entityId: list.id,
-          operation: 'create',
-          payload: {
-            'projectId': projectId,
-            'listId': list.id,
-            'roundNumber': round.roundNumber,
-            if (event.qualityRoomId != null) 'qualityRoomId': event.qualityRoomId,
-            if (event.roomLabel != null) 'roomLabel': event.roomLabel,
-            'defectTitle': event.defectTitle,
-            if (event.defectDescription != null) 'defectDescription': event.defectDescription,
-            if (event.trade != null) 'trade': event.trade,
-            if (event.vendorId != null) 'vendorId': event.vendorId,
-            if (event.vendorName != null) 'vendorName': event.vendorName,
-            'priority': event.priority,
-            if (event.linkedChecklistItemId != null) 'linkedChecklistItemId': event.linkedChecklistItemId,
-            'beforePhotoUrls': event.beforePhotoUrls,
-          },
-          priority: 2,
+      () async {
+        photos = await _syncService.resolvePhotos(photos);
+        await _api.addSnagItem(
+          projectId, list.id, round.roundNumber,
+          qualityRoomId: event.qualityRoomId,
+          roomLabel: event.roomLabel,
+          defectTitle: event.defectTitle,
+          defectDescription: event.defectDescription,
+          trade: event.trade,
+          vendorId: event.vendorId,
+          vendorName: event.vendorName,
+          priority: event.priority,
+          linkedChecklistItemId: event.linkedChecklistItemId,
+          beforePhotoUrls: photos,
         );
+      },
+      'Snag point raised',
+      journalAction: 'snag_item_raise',
+      journalPayload: payload,
+      onOffline: () async {
+        await _queue('snag_item_raise', list.id, payload(), operation: 'create');
         final optimisticItem = SnagItem(
           // Negative, timestamp-derived id — never collides with a real
           // (positive, DB-assigned) item id. Replaced once the queued
@@ -703,24 +745,25 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   Future<void> _onRectifyItem(RectifySnagItemEvent event, Emitter<SnagDesnagState> emit) async {
     final projectId = _projectId;
     if (projectId == null) return;
+    var photos = event.afterPhotoUrls;
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'itemId': event.itemId,
+          'afterPhotoUrls': photos,
+          if (event.rectificationNotes != null) 'rectificationNotes': event.rectificationNotes,
+        };
     await _runMutation(
       emit,
-      () => _api.rectifySnagItem(projectId, event.itemId,
-          afterPhotoUrls: event.afterPhotoUrls, rectificationNotes: event.rectificationNotes),
+      () async {
+        photos = await _syncService.resolvePhotos(photos);
+        await _api.rectifySnagItem(projectId, event.itemId,
+            afterPhotoUrls: photos, rectificationNotes: event.rectificationNotes);
+      },
       'Snag point marked rectified',
+      journalAction: 'snag_item_rectify',
+      journalPayload: payload,
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_rectify',
-          entityId: event.itemId,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'itemId': event.itemId,
-            'afterPhotoUrls': event.afterPhotoUrls,
-            if (event.rectificationNotes != null) 'rectificationNotes': event.rectificationNotes,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_rectify', event.itemId, payload());
         return _updateItem(event.itemId, (item) => item.copyWith(
           status: SnagItemStatus.rectified,
           rectificationNotes: event.rectificationNotes,
@@ -735,26 +778,27 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     final projectId = _projectId;
     final list = _currentList;
     if (projectId == null || list == null) return;
+    var photos = event.afterPhotoUrls;
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'listId': list.id,
+          'roundNumber': event.roundNumber,
+          'itemIds': event.itemIds,
+          'afterPhotoUrls': photos,
+          if (event.rectificationNotes != null) 'rectificationNotes': event.rectificationNotes,
+        };
     await _runMutation(
       emit,
-      () => _api.bulkRectifySnagItems(projectId, list.id, event.roundNumber,
-          itemIds: event.itemIds, afterPhotoUrls: event.afterPhotoUrls, rectificationNotes: event.rectificationNotes),
+      () async {
+        photos = await _syncService.resolvePhotos(photos);
+        await _api.bulkRectifySnagItems(projectId, list.id, event.roundNumber,
+            itemIds: event.itemIds, afterPhotoUrls: photos, rectificationNotes: event.rectificationNotes);
+      },
       '${event.itemIds.length} snag point${event.itemIds.length == 1 ? '' : 's'} marked rectified',
+      journalAction: 'snag_item_bulk_rectify',
+      journalPayload: payload,
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_bulk_rectify',
-          entityId: list.id,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'listId': list.id,
-            'roundNumber': event.roundNumber,
-            'itemIds': event.itemIds,
-            'afterPhotoUrls': event.afterPhotoUrls,
-            if (event.rectificationNotes != null) 'rectificationNotes': event.rectificationNotes,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_bulk_rectify', list.id, payload());
         return _updateItems(event.itemIds, (item) => item.copyWith(
           status: SnagItemStatus.rectified,
           rectificationNotes: event.rectificationNotes,
@@ -768,23 +812,24 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   Future<void> _onCloseItem(CloseSnagItemEvent event, Emitter<SnagDesnagState> emit) async {
     final projectId = _projectId;
     if (projectId == null) return;
+    var photos = event.closurePhotoUrls;
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'itemId': event.itemId,
+          if (event.remarks != null) 'remarks': event.remarks,
+          if (photos != null) 'closurePhotoUrls': photos,
+        };
     await _runMutation(
       emit,
-      () => _api.closeSnagItem(projectId, event.itemId, remarks: event.remarks, closurePhotoUrls: event.closurePhotoUrls),
+      () async {
+        if (photos != null) photos = await _syncService.resolvePhotos(photos!);
+        await _api.closeSnagItem(projectId, event.itemId, remarks: event.remarks, closurePhotoUrls: photos);
+      },
       'Snag point closed',
+      journalAction: 'snag_item_close',
+      journalPayload: payload,
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_close',
-          entityId: event.itemId,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'itemId': event.itemId,
-            if (event.remarks != null) 'remarks': event.remarks,
-            if (event.closurePhotoUrls != null) 'closurePhotoUrls': event.closurePhotoUrls,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_close', event.itemId, payload());
         return _updateItem(event.itemId, (item) => item.copyWith(
           status: SnagItemStatus.closed,
           closureRemarks: event.remarks,
@@ -799,26 +844,27 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     final projectId = _projectId;
     final list = _currentList;
     if (projectId == null || list == null) return;
+    var photos = event.closurePhotoUrls;
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'listId': list.id,
+          'roundNumber': event.roundNumber,
+          'itemIds': event.itemIds,
+          if (event.remarks != null) 'remarks': event.remarks,
+          if (photos != null) 'closurePhotoUrls': photos,
+        };
     await _runMutation(
       emit,
-      () => _api.bulkCloseSnagItems(projectId, list.id, event.roundNumber,
-          itemIds: event.itemIds, remarks: event.remarks, closurePhotoUrls: event.closurePhotoUrls),
+      () async {
+        if (photos != null) photos = await _syncService.resolvePhotos(photos!);
+        await _api.bulkCloseSnagItems(projectId, list.id, event.roundNumber,
+            itemIds: event.itemIds, remarks: event.remarks, closurePhotoUrls: photos);
+      },
       '${event.itemIds.length} snag point${event.itemIds.length == 1 ? '' : 's'} closed',
+      journalAction: 'snag_item_bulk_close',
+      journalPayload: payload,
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_bulk_close',
-          entityId: list.id,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'listId': list.id,
-            'roundNumber': event.roundNumber,
-            'itemIds': event.itemIds,
-            if (event.remarks != null) 'remarks': event.remarks,
-            if (event.closurePhotoUrls != null) 'closurePhotoUrls': event.closurePhotoUrls,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_bulk_close', list.id, payload());
         return _updateItems(event.itemIds, (item) => item.copyWith(
           status: SnagItemStatus.closed,
           closureRemarks: event.remarks,
@@ -836,21 +882,17 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       emit,
       () => _api.holdSnagItem(projectId, event.itemId, holdReason: event.holdReason),
       'Snag point put on hold',
+      journalAction: 'snag_item_hold',
+      journalPayload: () => {'projectId': projectId, 'itemId': event.itemId, 'holdReason': event.holdReason},
       // Hold is a simple item-status flip with no round-level side effects
       // (unlike close-level/mark-ready, it can't change what the round's
       // active verifier level or gates are) — safe to apply optimistically.
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_hold',
-          entityId: event.itemId,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'itemId': event.itemId,
-            'holdReason': event.holdReason,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_hold', event.itemId, {
+          'projectId': projectId,
+          'itemId': event.itemId,
+          'holdReason': event.holdReason,
+        });
         return _updateItem(event.itemId, (item) => item.copyWith(
           status: SnagItemStatus.onHold,
           holdReason: event.holdReason,
@@ -897,21 +939,21 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       emit,
       () => _api.rejectSnagRectification(projectId, event.itemId, remarks: event.remarks),
       'Rectification marked not satisfactory',
+      journalAction: 'snag_item_reject_rectification',
+      journalPayload: () => {
+        'projectId': projectId,
+        'itemId': event.itemId,
+        if (event.remarks != null) 'remarks': event.remarks,
+      },
       // Like hold, this only flips the one item's own status/fields — it
       // doesn't change the round's active level or close/gate anything, so
       // it's safe to reflect locally before the server confirms it.
       onOffline: () async {
-        await _syncService.addToQueue(
-          entityType: 'snag_item_reject_rectification',
-          entityId: event.itemId,
-          operation: 'update',
-          payload: {
-            'projectId': projectId,
-            'itemId': event.itemId,
-            if (event.remarks != null) 'remarks': event.remarks,
-          },
-          priority: 2,
-        );
+        await _queue('snag_item_reject_rectification', event.itemId, {
+          'projectId': projectId,
+          'itemId': event.itemId,
+          if (event.remarks != null) 'remarks': event.remarks,
+        });
         return _updateItem(event.itemId, (item) => item.copyWith(
           status: SnagItemStatus.open,
           notSatisfactoryCount: item.notSatisfactoryCount + 1,
@@ -935,20 +977,91 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
 
   Future<void> _onCloseVerifierLevel(CloseVerifierLevelEvent event, Emitter<SnagDesnagState> emit) async {
     final projectId = _projectId;
-    if (projectId == null) return;
-    // Whether this was actually the final level (whole stage closes) or an
-    // intermediate one (next level opens) is known only after the backend
-    // responds — read it back off the refreshed round rather than guessing
-    // from the request, so the success message matches what really happened.
-    final wasFinal = _currentList?.activeRound?.canFinalCloseStage ?? false;
+    final list = _currentList;
+    if (projectId == null || list == null) return;
+    final round = list.rounds.where((r) => r.id == event.roundId).firstOrNull;
+    // `canFinalCloseStage` is false for a level with no points (the backend
+    // only sets it once points exist), so use the configured level list.
+    final isFinal = round?.isActiveLevelLast ?? false;
+    final successMessage = isFinal
+        ? (event.withoutPoints
+            ? 'Snag closed without points — unit marked de-snagged and ready for the next step'
+            : 'Snag stage closed — unit marked de-snagged and ready for the next step')
+        : (event.withoutPoints
+            ? 'Level ${event.levelOrder} closed without points — next level is now open'
+            : 'Level ${event.levelOrder} closed — next level is now open');
+    Map<String, dynamic> payload() => {
+          'projectId': projectId,
+          'listId': list.id,
+          'roundId': event.roundId,
+          'roundNumber': round?.roundNumber,
+          'levelOrder': event.levelOrder,
+          'unitLabel': list.unitLabel,
+          if (event.remarks != null) 'remarks': event.remarks,
+          if (event.signatureData != null) 'signatureData': event.signatureData,
+          'closeWithoutPoints': event.withoutPoints,
+          'signedAt': DateTime.now().toIso8601String(),
+        };
     await _runMutation(
       emit,
       () => _api.closeSnagVerifierLevel(
         projectId, event.roundId, event.levelOrder,
-        remarks: event.remarks, signatureData: event.signatureData,
+        remarks: event.remarks,
+        signatureData: event.signatureData,
+        closeWithoutPoints: event.withoutPoints,
       ),
-      wasFinal ? 'Snag stage finally closed' : 'Verifier level closed — next level is now open',
+      successMessage,
+      journalAction: 'snag_level_close',
+      journalPayload: payload,
+      offlineMessage: 'Closure signed and saved offline — it will sync automatically when back online',
+      onOffline: () async {
+        // Lower priority than item actions (2) so any de-snag confirmations
+        // made offline reach the server before this closure does.
+        await _queue('snag_level_close', event.roundId, payload(), priority: 1);
+        return _withUpdatedRound(event.roundId, (r) => r.copyWith(pendingLevelClosureOrder: event.levelOrder));
+      },
     );
+  }
+
+  /// Queues [payload] for [SyncService] and writes the same record to the
+  /// on-device backup journal.
+  Future<int> _queue(
+    String entityType,
+    int entityId,
+    Map<String, dynamic> payload, {
+    String operation = 'update',
+    int priority = 2,
+  }) async {
+    final queueId = await _syncService.enqueue(
+      entityType: entityType,
+      entityId: entityId,
+      operation: operation,
+      payload: payload,
+      priority: priority,
+    );
+    await SnagOfflineJournal.record(
+      action: entityType,
+      status: 'queued_offline',
+      queueId: queueId,
+      payload: payload,
+    );
+    return queueId;
+  }
+
+  /// The API client rejects with a [DioException] whose `error` is the
+  /// [ApiException] built by its error interceptor — unwrap it so callers
+  /// can match on the specific subtype.
+  Object _unwrap(Object e) => e is DioException && e.error is ApiException ? e.error! : e;
+
+  bool _isNetwork(Object e) {
+    final inner = _unwrap(e);
+    if (inner is NetworkException) return true;
+    return e is DioException &&
+        e.response == null &&
+        (e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.sendTimeout ||
+            e.type == DioExceptionType.receiveTimeout);
   }
 
   Future<void> _onResetReady(ResetSnagReadyEvent event, Emitter<SnagDesnagState> emit) async {
@@ -1013,7 +1126,8 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   /// strategy rejections and phase-state validation errors are already
   /// written for end users. Falls back to the handoff's suggested copy
   /// only when the backend gives a bare, unhelpful message.
-  String _friendlyError(Object e) {
+  String _friendlyError(Object error) {
+    final e = _unwrap(error);
     if (e is UnauthorizedException) return 'Session expired. Please log in again.';
     if (e is NetworkException) return 'No connection. Check your network and try again.';
     if (e is ForbiddenException) {
@@ -1021,7 +1135,21 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
           ? 'You are not assigned to approve this desnag release.'
           : e.message;
     }
-    if (e is BadRequestException) return e.message;
-    return 'An error occurred. Please try again.';
+    if (e is BadRequestException) {
+      if (e.message.contains('At least one snag point is required')) {
+        return 'The server does not yet allow closing a level without snag points. '
+            'The backend update for "close without points" is pending.';
+      }
+      return e.message;
+    }
+    if (e is NotFoundException) return 'This snag record no longer exists on the server. Pull to refresh.';
+    if (e is ApiException) {
+      final msg = e.message.trim();
+      if (msg.isNotEmpty && msg != 'Server error' && msg != 'Unknown error' && msg != 'Internal server error') {
+        return msg;
+      }
+      return 'Server error${e.statusCode != null ? ' (${e.statusCode})' : ''}. Please try again.';
+    }
+    return 'Unexpected error: $e';
   }
 }

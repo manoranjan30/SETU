@@ -8,6 +8,7 @@ import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/network/network_info.dart';
 import 'package:setu_mobile/core/sync/delta_sync_cursors.dart';
+import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 
 /// Core offline-first sync engine for SETU.
 ///
@@ -495,10 +496,13 @@ class SyncService {
       'ehs_site_obs_create',
       'ehs_site_obs_rectify',
       'ehs_site_obs_close',
+      'ehs_incident_create',
       'clearance_attachment_upload',
     ];
     final queueItems = await (_database.select(_database.syncQueue)
-          ..where((t) => t.entityType.isNotIn(qualityEntityTypes))
+          ..where((t) =>
+              t.entityType.isNotIn(qualityEntityTypes) &
+              t.entityType.like('snag_%').not())
           ..orderBy([(t) => OrderingTerm.desc(t.priority)])
           ..limit(50))
         .get();
@@ -518,6 +522,9 @@ class SyncService {
           case 'photo':
             await _processPhotoQueueItem(item, payload);
             break;
+          default:
+            // Not handled here — must never be deleted as if it had synced.
+            continue;
         }
 
         // Remove from queue on success — the row is no longer needed because
@@ -677,14 +684,9 @@ class SyncService {
               t.entityType.equals('ehs_site_obs_create') |
               t.entityType.equals('ehs_site_obs_rectify') |
               t.entityType.equals('ehs_site_obs_close') |
+              t.entityType.equals('ehs_incident_create') |
               t.entityType.equals('clearance_attachment_upload') |
-              t.entityType.equals('snag_item_raise') |
-              t.entityType.equals('snag_item_rectify') |
-              t.entityType.equals('snag_item_bulk_rectify') |
-              t.entityType.equals('snag_item_close') |
-              t.entityType.equals('snag_item_bulk_close') |
-              t.entityType.equals('snag_item_hold') |
-              t.entityType.equals('snag_item_reject_rectification'))
+              t.entityType.like('snag_%'))
           ..orderBy([
             (t) => OrderingTerm.desc(t.priority),  // Highest priority first
             (t) => OrderingTerm.asc(t.createdAt),  // FIFO within same priority
@@ -910,6 +912,8 @@ class SyncService {
               defectTitle: payload['defectTitle'] as String,
               defectDescription: payload['defectDescription'] as String?,
               trade: payload['trade'] as String?,
+              vendorId: payload['vendorId'] as int?,
+              vendorName: payload['vendorName'] as String?,
               priority: payload['priority'] as String? ?? 'medium',
               linkedChecklistItemId: payload['linkedChecklistItemId'] as String?,
               beforePhotoUrls: rBeforePhotos,
@@ -983,6 +987,19 @@ class SyncService {
             );
             break;
 
+          case 'snag_level_close':
+            // Queued at a lower priority than item actions, so any item
+            // closures made offline reach the server before the level closure.
+            await _apiClient.closeSnagVerifierLevel(
+              payload['projectId'] as int,
+              payload['roundId'] as int,
+              payload['levelOrder'] as int,
+              remarks: payload['remarks'] as String?,
+              signatureData: payload['signatureData'] as String?,
+              closeWithoutPoints: payload['closeWithoutPoints'] as bool? ?? false,
+            );
+            break;
+
           case 'ehs_incident_create':
             // EHS incidents carry no photos — submit the payload directly.
             await _apiClient.createEhsIncident(
@@ -1016,8 +1033,26 @@ class SyncService {
             .go();
 
         _logger.i('Quality queue synced: ${item.entityType} #${item.id}');
+        if (item.entityType.startsWith('snag_')) {
+          await SnagOfflineJournal.record(
+            action: item.entityType,
+            status: 'synced',
+            queueId: item.id,
+          );
+        }
       } on DioException catch (e) {
         final statusCode = e.response?.statusCode ?? 0;
+
+        // No response at all (offline / timeout) or an expired session is
+        // not a verdict on the payload — keep the item's retry budget intact
+        // and stop this pass; the remaining items would fail the same way.
+        if (e.response == null || statusCode == 401) {
+          await (_database.update(_database.syncQueue)
+                ..where((t) => t.id.equals(item.id)))
+              .write(SyncQueueCompanion(lastAttemptAt: Value(DateTime.now())));
+          _logger.w('Quality sync paused (${statusCode == 401 ? 'session expired' : 'no connection'}) at ${item.entityType} #${item.id}');
+          break;
+        }
 
         // 409 Conflict — the approval was superseded by another user.
         // Treat as a permanent error with a human-readable message so the
@@ -1044,6 +1079,14 @@ class SyncService {
         ));
         _logger.e('Quality sync failed: ${item.entityType} #${item.id}',
             error: e);
+        if (item.entityType.startsWith('snag_')) {
+          await SnagOfflineJournal.record(
+            action: item.entityType,
+            status: 'sync_failed',
+            queueId: item.id,
+            error: '[$statusCode] $errorMsg',
+          );
+        }
       } catch (e) {
         // Non-Dio error (e.g. JSON parse failure) — increment retry count
         // and store the error message for debugging.
@@ -1074,7 +1117,24 @@ class SyncService {
     required Map<String, dynamic> payload,
     int priority = 0,
   }) async {
-    await _database.into(_database.syncQueue).insert(
+    await enqueue(
+      entityType: entityType,
+      entityId: entityId,
+      operation: operation,
+      payload: payload,
+      priority: priority,
+    );
+  }
+
+  /// [addToQueue] that also returns the new queue row id.
+  Future<int> enqueue({
+    required String entityType,
+    required int entityId,
+    required String operation,
+    required Map<String, dynamic> payload,
+    int priority = 0,
+  }) {
+    return _database.into(_database.syncQueue).insert(
           SyncQueueCompanion.insert(
             entityType: entityType,
             entityId: entityId,
@@ -1315,6 +1375,19 @@ class SyncService {
     await syncAll();
   }
 
+  /// Gives a [SyncQueue] row a fresh retry budget and syncs immediately —
+  /// for items that hit [maxRetryAttempts] or were rejected before a
+  /// backend fix was deployed.
+  Future<void> retryQueueItem(int queueId) async {
+    await (_database.update(_database.syncQueue)
+          ..where((t) => t.id.equals(queueId)))
+        .write(const SyncQueueCompanion(
+      retryCount: Value(0),
+      lastError: Value(null),
+    ));
+    await syncAll();
+  }
+
   /// Update sync status and notify listeners.
   ///
   /// Centralised to ensure [_currentStatus] and the [onStatusChanged] callback
@@ -1344,23 +1417,40 @@ class SyncService {
   /// This keeps the SyncService as the single responsibility owner for
   /// local→server photo migration — callers never need to know whether a
   /// stored photo is local or remote.
-  Future<List<String>> _resolvePhotos(List<dynamic> rawPhotos) async {
+  Future<List<String>> _resolvePhotos(List<dynamic> rawPhotos) =>
+      resolvePhotos(rawPhotos, deleteAfterUpload: true);
+
+  /// Public form of [_resolvePhotos] for feature blocs that submit online
+  /// with photos captured while an earlier upload failed. Pass
+  /// [deleteAfterUpload] `false` when the same local paths may still be
+  /// queued for a later retry.
+  Future<List<String>> resolvePhotos(
+    List<dynamic> rawPhotos, {
+    bool deleteAfterUpload = false,
+  }) async {
     final resolved = <String>[];
     for (final entry in rawPhotos) {
       final path = entry as String;
       if (path.startsWith('/') || path.startsWith('file://')) {
+        final localPath = path.replaceFirst('file://', '');
+        if (!File(localPath).existsSync()) {
+          // Already uploaded by an earlier attempt or removed — retrying
+          // forever on a missing file would block the critical record.
+          _logger.w('Skipping missing local photo: $localPath');
+          continue;
+        }
         // Local file — upload now.
         try {
-          final localPath = path.replaceFirst('file://', '');
           final result = await _apiClient.uploadFile(filePath: localPath);
           final url =
               result['url'] as String? ?? result['path'] as String? ?? '';
           if (url.isNotEmpty) {
             resolved.add(url);
-            // Clean up the local file after successful upload.
-            try {
-              await File(localPath).delete();
-            } catch (_) {}
+            if (deleteAfterUpload) {
+              try {
+                await File(localPath).delete();
+              } catch (_) {}
+            }
           }
         } catch (_) {
           // Upload failed — keep the local path so the item stays in the

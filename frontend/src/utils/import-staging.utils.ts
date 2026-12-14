@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import { read, utils } from "xlsx";
+import { formatSpreadsheetDate } from "./import-date.utils";
 import type {
   ImportColumnMapping,
   ImportFieldDefinition,
@@ -14,13 +15,7 @@ const normalizeText = (value: string) =>
     .trim();
 
 const toCellString = (value: unknown) => {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (value instanceof Date) return value.toISOString();
-  return JSON.stringify(value);
+  return formatSpreadsheetDate(value);
 };
 
 const toPreviewRow = (
