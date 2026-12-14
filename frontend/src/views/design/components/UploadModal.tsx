@@ -76,7 +76,7 @@ const UploadModal = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-overlay backdrop-blur-sm">
-      <div className="bg-surface-card rounded-xl shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div className="workspace-dialog bg-surface-card rounded-xl shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         <div className="px-6 py-4 border-b border-border-subtle flex items-center justify-between bg-surface-base">
           <div>
             <h3 className="text-lg font-semibold text-text-primary">

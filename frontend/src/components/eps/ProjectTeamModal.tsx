@@ -269,7 +269,7 @@ const ProjectTeamModal: React.FC<ProjectTeamModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-surface-base/80 backdrop-blur-sm flex items-center justify-center z-[999] p-4 isolate">
-      <div className="bg-surface-card border border-border-default rounded-2xl shadow-2xl w-full max-w-6xl max-h-[94vh] overflow-hidden flex flex-col">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card border border-border-default rounded-2xl shadow-2xl w-full max-w-6xl max-h-[94vh] overflow-hidden flex flex-col">
         {/* Header */}
         <div className="px-6 py-4 border-b border-border-default flex justify-between items-center bg-surface-card">
           <div className="flex items-center gap-2">

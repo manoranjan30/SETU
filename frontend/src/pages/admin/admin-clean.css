@@ -1,0 +1,173 @@
+.admin-clean {
+  color-scheme: light;
+  --color-surface-base: #f5f7f8;
+  --color-surface-card: #fff;
+  --color-surface-raised: #eef2f4;
+  --color-surface-sunken: #e7edef;
+  --color-border-default: #d4dce0;
+  --color-border-subtle: #e1e7ea;
+  --color-border-strong: #84959e;
+  --color-text-primary: #17252c;
+  --color-text-secondary: #31444e;
+  --color-text-muted: #52636b;
+  --color-text-disabled: #657780;
+  --color-text-on-primary: #fff;
+  --color-primary: #14625a;
+  --color-primary-dark: #0c4c44;
+  --color-primary-muted: #e5f2ee;
+  --color-secondary: #255f8e;
+  --color-secondary-muted: #e9f1f8;
+  --color-success: #216844;
+  --color-success-muted: #e8f4ed;
+  --color-warning: #8b5108;
+  --color-warning-muted: #fff1d9;
+  --color-error: #a33030;
+  --color-error-muted: #fcebec;
+  --card-shadow: none;
+  --card-shadow-hover: none;
+  background: var(--color-surface-base);
+  color: var(--color-text-primary);
+}
+
+.admin-clean :is(h1, h2, h3, th, [class*="tracking-"]) {
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-clean :is(.rounded-xl, .rounded-2xl, .rounded-3xl, .ui-card) {
+  border-radius: 6px;
+}
+
+.admin-clean :is(.shadow-sm, .shadow, .ui-card) {
+  box-shadow: none;
+}
+
+.admin-clean :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.admin-clean :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]) {
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  border-color: var(--color-border-default);
+  box-shadow: none;
+}
+
+.admin-clean :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.admin-clean :is(button.bg-primary, button.bg-secondary, .ui-btn-primary) {
+  background: var(--color-primary);
+  color: var(--color-text-on-primary);
+  box-shadow: none;
+}
+
+.admin-clean :is(button.bg-primary, button.bg-secondary, .ui-btn-primary):not(:disabled):hover {
+  background: var(--color-primary-dark);
+}
+
+.admin-clean .admin-clean-toolbar,
+.admin-clean .admin-role-tabs {
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.admin-clean :is(.admin-role-tabs, .admin-strategy-list) button[aria-pressed="true"] {
+  background: var(--color-primary-muted);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.admin-clean-directory {
+  padding: 1rem;
+}
+
+.admin-clean .admin-user-editor,
+.admin-clean .admin-table-frame {
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+.admin-clean .admin-table-frame {
+  overflow-x: auto;
+}
+
+.admin-clean .admin-table-frame :is(th, td) {
+  padding: 0.65rem 0.85rem;
+  vertical-align: middle;
+}
+
+.admin-clean .admin-table-frame th {
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  text-transform: none;
+  font-weight: 600;
+}
+
+.admin-clean .admin-table-frame td:not(:last-child) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.admin-clean .admin-table-frame tr:hover td {
+  background: var(--color-surface-raised);
+}
+
+.admin-clean span.rounded-full {
+  border-radius: 4px;
+}
+
+.admin-clean :is(.admin-table-frame, .admin-clean-strategy) [class*="text-green-"] {
+  color: var(--color-success);
+}
+
+.admin-clean-dialog {
+  background: var(--color-surface-card);
+  border-radius: 8px !important;
+}
+
+.admin-clean-strategy > section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-clean-strategy .admin-strategy-filter {
+  flex-wrap: wrap;
+}
+
+.admin-clean-strategy .admin-strategy-filter > div {
+  min-width: 8rem;
+}
+
+.admin-clean-strategy .admin-strategy-list button[aria-pressed] {
+  overflow-wrap: anywhere;
+}
+
+.admin-clean-roles .ui-title {
+  font-size: 1.5rem;
+}
+
+.admin-clean-roles .ui-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 80rem) {
+  .admin-clean-strategy {
+    grid-template-columns: minmax(13.5rem, 1fr) minmax(0, 3fr) minmax(13.5rem, 1.35fr);
+  }
+
+  .admin-clean-strategy > section {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 38rem) {
+  .admin-clean .admin-user-editor form > .flex:first-child {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+}

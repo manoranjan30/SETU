@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import api from "../api/axios";
 import { Plus, Trash, Edit, X, Search, Lock } from "lucide-react";
 import Modal from "../components/common/Modal";
+import { useTheme } from "../context/ThemeContext";
+import "./admin/admin-clean.css";
 
 interface User {
   id: number;
@@ -41,6 +43,7 @@ function getApiErrorMessage(error: unknown, fallback: string) {
 }
 
 const UserManagement = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [username, setUsername] = useState("");
@@ -226,11 +229,11 @@ const UserManagement = () => {
   };
 
   return (
-    <div>
+    <div className={cleanEnabled ? "admin-clean admin-clean-directory" : undefined}>
       <h2 className="text-2xl font-bold mb-4">User Management</h2>
 
-      <div className="bg-surface-card p-6 rounded shadow mb-6">
-        <div className="flex justify-between items-center mb-4">
+      <div className="admin-user-editor bg-surface-card p-6 rounded shadow mb-6">
+        <div className="admin-clean-toolbar flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold">
             {editingUser ? "Edit User" : "Create New User"}
           </h3>
@@ -280,6 +283,7 @@ const UserManagement = () => {
                   key={role.id}
                   type="button"
                   onClick={() => toggleRole(role.id)}
+                  aria-pressed={selectedRoles.includes(role.id)}
                   className={`px-3 py-1 rounded-full text-sm border font-medium transition-colors ${selectedRoles.includes(role.id) ? "bg-primary text-white border-primary" : "bg-surface-raised text-text-secondary border-border-strong hover:bg-gray-200"}`}
                 >
                   {role.name}
@@ -386,7 +390,7 @@ const UserManagement = () => {
         </form>
       </div>
 
-      <div className="bg-surface-card rounded shadow overflow-hidden">
+      <div className="admin-table-frame bg-surface-card rounded shadow overflow-hidden">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-surface-base">
             <tr>
@@ -499,6 +503,7 @@ const UserManagement = () => {
         onClose={closePasswordModal}
         title={`Update Password${passwordUser ? `: ${passwordUser.username}` : ""}`}
         size="medium"
+        appearanceClassName={cleanEnabled ? "admin-clean admin-clean-dialog" : undefined}
       >
         <div className="space-y-5">
           <p className="text-sm text-text-muted">

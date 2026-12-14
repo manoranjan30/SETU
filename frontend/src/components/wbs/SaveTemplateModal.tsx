@@ -46,7 +46,7 @@ const SaveTemplateModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex justify-center items-center z-50">
-      <div className="bg-surface-card rounded-lg shadow-xl w-full max-w-md mx-4">
+      <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg shadow-xl w-full max-w-md mx-4">
         <div className="flex justify-between items-center p-4 border-b">
           <h3 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
             <Save className="w-5 h-5 text-primary" />

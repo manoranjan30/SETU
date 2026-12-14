@@ -16,6 +16,8 @@ import {
   Eye,
 } from "lucide-react";
 import api from "../../api/axios";
+import { useTheme } from "../../context/ThemeContext";
+import "./ehs-register-clean.css";
 
 // Sub-views
 import EhsOverview from "./subviews/EhsOverview";
@@ -33,9 +35,11 @@ import EhsCompetency from "./subviews/EhsCompetency";
 const EhsProjectDashboard = () => {
   const { projectId } = useParams();
   const navigate = useNavigate();
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const [project, setProject] = useState<any>(null);
   const [activeTab, setActiveTab] = useState("overview");
   const [expiredComplianceCount, setExpiredComplianceCount] = useState(0);
+  const cleanRegister = cleanEnabled && ["legal", "machinery", "vehicle", "competency"].includes(activeTab);
 
   useEffect(() => {
     const fetchProject = async () => {
@@ -90,7 +94,7 @@ const EhsProjectDashboard = () => {
   ];
 
   return (
-    <div className="ui-shell flex flex-col h-full">
+    <div className={`ui-shell flex flex-col h-full${cleanRegister ? " ehs-register-clean" : ""}`}>
       {/* Header */}
       <div className="ui-page-header px-3 py-3 sm:px-6 sm:py-4">
         <div className="mb-4 flex min-w-0 items-center gap-3 sm:mb-6 sm:gap-4">

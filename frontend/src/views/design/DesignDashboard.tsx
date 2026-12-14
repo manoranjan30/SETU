@@ -1,16 +1,19 @@
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 import { useState } from "react";
 import { List, Box } from "lucide-react";
 import DrawingRegister from "./DrawingRegister";
 
 const DesignDashboard = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const [activeTab, setActiveTab] = useState("register");
 
   return (
-    <div className="h-full flex flex-col space-y-4 p-4">
+    <div className={`h-full flex flex-col space-y-4 p-4${cleanEnabled ? " workspace-clean workspace-design" : ""}`}>
       {/* Header */}
-      <div className="flex justify-between items-center bg-surface-card p-4 rounded-lg shadow-sm">
+      <div className="design-page-heading flex justify-between items-center bg-surface-card p-4 rounded-lg shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold text-gray-800">
+          <h1 className="workspace-heading text-2xl font-bold text-gray-800">
             Design Management
           </h1>
           <p className="text-sm text-text-muted">
@@ -40,9 +43,10 @@ const DesignDashboard = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex bg-surface-card rounded-lg shadow-sm border border-border-default w-fit">
+      <div className="design-view-tabs flex bg-surface-card rounded-lg shadow-sm border border-border-default w-fit">
         <button
           onClick={() => setActiveTab("register")}
+          aria-pressed={activeTab === "register"}
           className={`flex items-center gap-2 px-6 py-3 text-sm font-medium transition-colors ${
             activeTab === "register"
               ? "text-primary bg-primary-muted border-b-2 border-primary"
@@ -54,6 +58,7 @@ const DesignDashboard = () => {
         </button>
         <button
           onClick={() => setActiveTab("transmittals")}
+          aria-pressed={activeTab === "transmittals"}
           className={`flex items-center gap-2 px-6 py-3 text-sm font-medium transition-colors ${
             activeTab === "transmittals"
               ? "text-primary bg-primary-muted border-b-2 border-primary"

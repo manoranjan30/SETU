@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
 import { PermissionCode } from "../../config/permissions";
 import {
   ClipboardCheck,
@@ -40,6 +41,7 @@ import type {
   RelatedChecklistOption,
 } from "../../types/quality";
 import { QUALITY_OBSERVATION_RATINGS } from "../../config/qualityObservationRatings";
+import "./quality-clean.css";
 
 interface QualityInspection {
   id: number;
@@ -605,6 +607,7 @@ function downloadCsv(filename: string, headers: string[], rows: Array<unknown[]>
 }
 
 export default function QualityApprovalsPage() {
+  const { cleanDashboard: cleanRfi } = useTheme();
   const { projectId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -3221,7 +3224,7 @@ export default function QualityApprovalsPage() {
     <>
       <div
         ref={workspaceRef}
-        className="h-full flex flex-col bg-surface-base"
+        className={`h-full flex flex-col bg-surface-base${cleanRfi && selectedInspectionId ? " quality-clean rfi-clean" : ""}`}
         style={{
           backgroundColor: "var(--color-surface-base)",
           color: "var(--color-text-primary)",
@@ -4624,7 +4627,7 @@ export default function QualityApprovalsPage() {
             ) : inspectionDetail ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* RFI Info Header */}
-                <div className="bg-surface-card px-6 py-4 border-b shrink-0 flex items-start justify-between gap-4">
+                <div className="rfi-detail-header bg-surface-card px-6 py-4 border-b shrink-0 flex items-start justify-between gap-4">
                   <div>
                     <h2 className="text-xl font-bold text-text-primary mb-1.5">
                       {inspectionDetail.activity?.activityName}
@@ -4851,7 +4854,7 @@ export default function QualityApprovalsPage() {
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="rfi-detail-tools flex items-center gap-2.5 shrink-0">
                     {shouldShowConcreteCardsInApproval && (
                       <button
                         type="button"
@@ -4961,8 +4964,8 @@ export default function QualityApprovalsPage() {
 
                 {/* Workflow Status Indicator */}
                 {workflowState && (
-                  <div className="shrink-0 border-y border-border-subtle bg-surface-card px-4 py-2">
-                    <div className="flex flex-1 items-center gap-3">
+                  <div className="rfi-workflow-strip shrink-0 border-y border-border-subtle bg-surface-card px-4 py-2">
+                    <div className="rfi-workflow-content flex flex-1 items-center gap-3">
                       <button
                         type="button"
                         onClick={() =>
@@ -5074,7 +5077,7 @@ export default function QualityApprovalsPage() {
                 )}
 
                 {/* Checklist Area */}
-                <div className="flex-1 overflow-y-auto px-4 py-3 lg:px-6">
+                <div className="rfi-detail-body flex-1 overflow-y-auto px-4 py-3 lg:px-6">
                   <div className="mx-auto w-full max-w-[1500px] space-y-4">
                     {(inspectionDetail.goDetails ||
                       inspectionDetail.relatedChecklistInspections?.length ||
@@ -6697,7 +6700,7 @@ export default function QualityApprovalsPage() {
 
                     {activeApproverSummary && (
                       <div className="grid gap-4 xl:grid-cols-[1.35fr_1fr]">
-                        <div className="rounded-xl border bg-surface-card p-4">
+                        <div className="rfi-approver-panel rounded-xl border bg-surface-card p-4">
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                               <div className="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">
@@ -6735,7 +6738,7 @@ export default function QualityApprovalsPage() {
                           ) : null}
                         </div>
 
-                        <div className="rounded-xl border bg-surface-card p-4">
+                        <div className="rfi-approver-panel rounded-xl border bg-surface-card p-4">
                           <div className="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">
                             Your Standing
                           </div>
@@ -7332,7 +7335,7 @@ export default function QualityApprovalsPage() {
                   inspectionDetail.status,
                 ) &&
                   (!inspectionDetail.isLocked || isAdmin) && (
-                  <div className="border-t border-border-default bg-surface-card px-4 py-2.5">
+                  <div className="rfi-action-bar border-t border-border-default bg-surface-card px-4 py-2.5">
                     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                       <div className="text-xs min-h-5">
                         <span className="text-text-secondary font-medium flex items-center gap-1.5">

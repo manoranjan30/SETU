@@ -1,3 +1,5 @@
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 import { useEffect, useState, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../../api/axios";
@@ -24,6 +26,7 @@ import ActivityLaborAllocation from "../../components/labor/ActivityLaborAllocat
 
 const ProgressEntry = () => {
   const { projectId } = useParams<{ projectId: string }>();
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const navigate = useNavigate();
 
   // Layout State
@@ -342,7 +345,7 @@ const ProgressEntry = () => {
   return (
     <div className="flex h-full flex-col bg-surface-base text-sm">
       {/* Header */}
-      <div className="bg-surface-card border-b border-border-default px-4 py-3 flex items-center justify-between shadow-sm z-20">
+      <div className={`bg-surface-card border-b border-border-default px-4 py-3 flex items-center justify-between shadow-sm z-20${cleanEnabled ? " workspace-clean workspace-toolbar" : ""}`}>
         <div className="flex items-center gap-4">
           <button
             onClick={() => navigate(-1)}

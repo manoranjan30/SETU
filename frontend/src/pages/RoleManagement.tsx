@@ -20,6 +20,8 @@ import {
   Zap,
 } from "lucide-react";
 import api from "../api/axios";
+import { useTheme } from "../context/ThemeContext";
+import "./admin/admin-clean.css";
 
 interface Permission {
   id: number;
@@ -127,6 +129,7 @@ const emptyTemplateForm = {
 };
 
 const RoleManagement: React.FC = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const [activeTab, setActiveTab] = useState<ActiveTab>("builder");
   const [roles, setRoles] = useState<Role[]>([]);
   const [permissions, setPermissions] = useState<Permission[]>([]);
@@ -457,7 +460,7 @@ const RoleManagement: React.FC = () => {
   }
 
   return (
-    <div className="ui-shell p-6 space-y-6">
+    <div className={`ui-shell p-6 space-y-6${cleanEnabled ? " admin-clean admin-clean-roles" : ""}`}>
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="ui-title text-4xl">Role Authority</h1>
@@ -466,7 +469,7 @@ const RoleManagement: React.FC = () => {
             while keeping Admin fully protected.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="admin-role-tabs flex gap-2">
           {[
             { key: "builder", label: "Role Builder", icon: ShieldCheck },
             { key: "presets", label: "Action Presets", icon: Zap },
@@ -474,6 +477,7 @@ const RoleManagement: React.FC = () => {
           ].map(({ key, label, icon: Icon }) => (
             <button
               key={key}
+              aria-pressed={activeTab === key}
               onClick={() => setActiveTab(key as ActiveTab)}
               className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition-colors ${
                 activeTab === key

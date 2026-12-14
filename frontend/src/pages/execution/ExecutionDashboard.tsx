@@ -1,3 +1,5 @@
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../api/axios";
@@ -6,6 +8,7 @@ import ProjectProgress3DPanel from "../../components/planning/ProjectProgress3DP
 import { filterOperationalProjects } from "../../utils/project-lifecycle.utils";
 
 const ExecutionDashboard = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const navigate = useNavigate();
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -38,9 +41,9 @@ const ExecutionDashboard = () => {
   };
 
   return (
-    <div className="ui-shell h-full overflow-auto">
+    <div className={`ui-shell h-full overflow-auto${cleanEnabled ? " workspace-clean workspace-execution" : ""}`}>
       <div className="p-8 max-w-7xl mx-auto ui-animate-page">
-        <h1 className="ui-title text-3xl mb-2">Site Execution</h1>
+        <h1 className="workspace-heading ui-title text-3xl mb-2">Site Execution</h1>
         <p className="text-text-muted mb-8">
           Select a project to enter progress and measurements.
         </p>
@@ -54,7 +57,7 @@ const ExecutionDashboard = () => {
         ) : (
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-[360px_1fr]">
             <div className="space-y-4">
-              <div className="rounded-2xl border border-border-default bg-surface-card p-4">
+              <div className="execution-project-list rounded-2xl border border-border-default bg-surface-card p-4">
                 <div className="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">
                   Project List
                 </div>
@@ -63,14 +66,15 @@ const ExecutionDashboard = () => {
                     <div
                       key={project.id}
                       onMouseEnter={() => setSelectedProjectId(project.id)}
-                      className={`ui-card ui-animate-card p-5 transition-all ${
+                      data-preview-active={selectedProjectId === project.id}
+                      className={`execution-project-tile ui-card ui-animate-card p-5 transition-all ${
                         selectedProjectId === project.id
                           ? "border-primary shadow-lg"
                           : "hover:border-primary hover:shadow-xl"
                       }`}
                     >
                       <div className="flex items-start justify-between mb-4">
-                        <div className="p-3 bg-primary-muted rounded-lg text-primary">
+                        <div className="workspace-icon p-3 bg-primary-muted rounded-lg text-primary">
                           <Folder className="w-6 h-6" />
                         </div>
                         <button

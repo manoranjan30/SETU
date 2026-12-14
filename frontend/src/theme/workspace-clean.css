@@ -1,0 +1,274 @@
+.workspace-clean {
+  --clean-base: #f5f7f8;
+  --clean-surface: #fff;
+  --clean-raised: #eef2f4;
+  --clean-border: #d4dce0;
+  --clean-ink: #17252c;
+  --clean-muted: #52636b;
+  --clean-accent: #14625a;
+  --clean-selection: #e5f2ee;
+}
+
+/* Only named chrome is styled. Grid and viewer tokens still come from the standard theme. */
+.workspace-execution,
+.workspace-design {
+  background: var(--clean-base);
+}
+
+.workspace-clean :is(.workspace-heading, .design-register-toolbar h2, .execution-approval-toolbar h1) {
+  color: var(--clean-ink);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-clean .workspace-icon {
+  background: var(--clean-selection);
+  color: var(--clean-accent);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.workspace-clean :is(.execution-project-list, .execution-project-tile, .design-page-heading, .design-view-tabs, .design-register-frame, .execution-approval-summary > div) {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.workspace-clean :is(.execution-project-list, .execution-project-tile, .design-page-heading, .design-view-tabs, .execution-approval-summary > div) {
+  background: var(--clean-surface);
+  border-color: var(--clean-border);
+}
+
+.workspace-clean .execution-project-tile[data-preview-active="true"] {
+  background: var(--clean-selection);
+  border-color: var(--clean-accent);
+}
+
+.workspace-clean :is(.execution-project-list, .design-page-heading, .execution-approval-summary) .text-text-muted,
+.workspace-clean > :first-child > p {
+  color: var(--clean-muted);
+  letter-spacing: 0;
+}
+
+.workspace-clean .execution-project-tile h3 {
+  color: var(--clean-ink);
+  overflow-wrap: anywhere;
+}
+
+.workspace-clean :is(.execution-project-tile button, .design-register-toolbar button) {
+  background: var(--clean-surface);
+  border: 1px solid var(--clean-border);
+  color: var(--clean-ink);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.workspace-clean :is(.execution-project-tile button, .design-register-toolbar button):hover {
+  background: var(--clean-raised);
+}
+
+.workspace-clean .design-register-toolbar button.bg-primary {
+  background: var(--clean-accent);
+  border-color: var(--clean-accent);
+  color: #fff;
+}
+
+.workspace-clean .design-register-toolbar button.bg-primary:hover {
+  background: #0c4c44;
+}
+
+.workspace-clean:is(.workspace-toolbar),
+.workspace-clean .design-register-toolbar {
+  background: var(--clean-surface);
+  border-color: var(--clean-border);
+  box-shadow: none;
+}
+
+.workspace-clean:is(.workspace-toolbar),
+.workspace-clean :is(.design-page-heading, .execution-project-list, .design-register-toolbar, .execution-approval-summary) {
+  color-scheme: light;
+  --color-text-primary: var(--clean-ink);
+  --color-text-secondary: #31444e;
+  --color-text-muted: var(--clean-muted);
+  --color-surface-base: var(--clean-base);
+  --color-surface-raised: var(--clean-raised);
+  --color-border-default: var(--clean-border);
+  --color-primary: var(--clean-accent);
+  --color-primary-muted: var(--clean-selection);
+}
+
+.workspace-clean.workspace-toolbar h1 {
+  color: var(--clean-ink);
+  letter-spacing: 0;
+}
+
+.workspace-clean.workspace-toolbar > .flex:first-child {
+  min-width: 0;
+}
+
+.workspace-clean .design-register-toolbar,
+.workspace-clean .design-page-heading,
+.workspace-clean.workspace-toolbar > .flex,
+.workspace-clean .design-register-actions {
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.workspace-clean .design-view-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.workspace-clean :is(.design-view-tabs button, .ui-tab) {
+  color: var(--clean-muted);
+  background: transparent;
+  box-shadow: none;
+}
+
+.workspace-clean :is(.design-view-tabs button, .ui-tab)[aria-pressed="true"] {
+  color: var(--clean-accent);
+  background: var(--clean-selection);
+  border-color: var(--clean-accent);
+}
+
+.workspace-clean .ui-tab-rail {
+  background: var(--clean-raised);
+  border-color: var(--clean-border);
+  border-radius: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-clean .execution-approval-summary .text-3xl {
+  font-size: 1.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-clean .workspace-dialog {
+  color-scheme: light;
+  --color-surface-card: var(--clean-surface);
+  --color-surface-base: var(--clean-base);
+  --color-surface-raised: var(--clean-raised);
+  --color-text-primary: var(--clean-ink);
+  --color-text-secondary: #31444e;
+  --color-text-muted: var(--clean-muted);
+  --color-text-disabled: #657780;
+  --color-border-default: var(--clean-border);
+  --color-border-subtle: #e1e7ea;
+  --color-primary: var(--clean-accent);
+  --color-primary-muted: var(--clean-selection);
+  color: var(--clean-ink);
+  border: 1px solid var(--clean-border);
+  border-radius: 8px;
+}
+
+.workspace-clean .workspace-dialog h3 { color: var(--clean-ink); }
+
+.workspace-design .workspace-dialog:not(.workspace-history) {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+.workspace-clean :is(.execution-project-tile, .design-view-tabs, .design-register-toolbar, .workspace-dialog, .execution-approval-toolbar) :is(button, input, select, textarea, a):focus-visible,
+.workspace-clean.workspace-toolbar :is(button, input):focus-visible {
+  outline: 2px solid var(--clean-accent);
+  outline-offset: 2px;
+}
+
+.workspace-clean.project-clean {
+  background: var(--clean-base);
+}
+
+.project-clean .project-clean-toolbar {
+  color-scheme: light;
+  --color-text-primary: var(--clean-ink);
+  --color-text-secondary: #31444e;
+  --color-text-muted: var(--clean-muted);
+  --color-text-disabled: #657780;
+  --color-surface-card: var(--clean-surface);
+  --color-surface-base: var(--clean-base);
+  --color-surface-raised: var(--clean-raised);
+  --color-border-default: var(--clean-border);
+  --color-primary: var(--clean-accent);
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  background: var(--clean-surface);
+  border-color: var(--clean-border);
+  backdrop-filter: none;
+}
+
+.project-clean .project-clean-sticky {
+  padding-inline: 0.75rem;
+}
+
+.project-clean .project-clean-toolbar :is(h1, h2) {
+  color: var(--clean-ink);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-clean .project-clean-toolbar h1 {
+  font-size: 1.375rem;
+}
+
+.project-clean :is(.project-clean-actions, .project-clean-tabs, .project-clean-tabs > div) {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.project-clean .project-clean-search {
+  max-width: 100%;
+}
+
+.project-clean .project-clean-search input {
+  color: var(--clean-ink);
+  background: var(--clean-surface);
+  border-color: var(--clean-border);
+}
+
+.project-clean .project-clean-actions :is(button, label) {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.project-clean .project-clean-actions :is(button, label).bg-success {
+  color: var(--clean-ink);
+  background: var(--clean-raised);
+  border: 1px solid var(--clean-border);
+}
+
+.project-clean .project-clean-actions button.bg-primary {
+  color: #fff;
+  background: var(--clean-accent);
+}
+
+.project-clean .project-clean-actions button.bg-primary:not(:disabled):hover {
+  background: #0c4c44;
+}
+
+.project-clean .project-clean-actions button.bg-warning {
+  color: #784506;
+  background: #fff1d9;
+  border: 1px solid #e9cc9b;
+}
+
+.project-clean .project-clean-tabs button[aria-pressed="true"] {
+  color: var(--clean-accent);
+  background: var(--clean-selection);
+  border-color: var(--clean-accent);
+}
+
+.project-clean .project-clean-tree-frame {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.project-clean .project-clean-dialog {
+  max-width: calc(100% - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+.project-clean :is(.project-clean-toolbar, .project-clean-dialog) :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--clean-accent);
+  outline-offset: 2px;
+}

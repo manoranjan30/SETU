@@ -1,3 +1,5 @@
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import {
@@ -22,6 +24,7 @@ import ApprovalsPage from "../../pages/execution/ApprovalsPage";
 type ActiveTab = "dashboard" | "entry" | "approvals";
 
 const ProgressDashboard = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const { projectId } = useParams();
   const { hasPermission } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -130,11 +133,11 @@ const ProgressDashboard = () => {
   return (
     <div className="ui-shell h-full flex flex-col ui-animate-page">
       {/* Header */}
-      <div className="ui-page-header px-8 py-5">
+      <div className={`ui-page-header px-8 py-5${cleanEnabled ? " workspace-clean workspace-toolbar" : ""}`}>
         <div className="flex justify-between items-center">
           <div>
-            <h2 className="ui-title text-3xl flex items-center gap-3">
-              <div className="p-2 bg-secondary rounded-xl text-white shadow-lg">
+            <h2 className="workspace-heading ui-title text-3xl flex items-center gap-3">
+              <div className="workspace-icon p-2 bg-secondary rounded-xl text-white shadow-lg">
                 <BarChart3 className="w-6 h-6" />
               </div>
               Project Progress
@@ -152,6 +155,7 @@ const ProgressDashboard = () => {
               {canViewDashboard && (
                 <button
                   onClick={() => setActiveTab("dashboard")}
+                  aria-pressed={activeTab === "dashboard"}
                   className={`ui-tab ${
                     activeTab === "dashboard" ? "ui-tab-active" : ""
                   }`}
@@ -165,6 +169,7 @@ const ProgressDashboard = () => {
               {canCreateEntry && (
                 <button
                   onClick={() => setActiveTab("entry")}
+                  aria-pressed={activeTab === "entry"}
                   className={`ui-tab ${
                     activeTab === "entry" ? "ui-tab-active" : ""
                   }`}
@@ -178,6 +183,7 @@ const ProgressDashboard = () => {
               {canApprove && (
                 <button
                   onClick={() => setActiveTab("approvals")}
+                  aria-pressed={activeTab === "approvals"}
                   className={`ui-tab relative ${
                     activeTab === "approvals" ? "ui-tab-active" : ""
                   }`}

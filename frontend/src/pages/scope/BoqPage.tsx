@@ -30,6 +30,8 @@ import { formatIndianNumber } from "../../utils/format";
 import ResourcesView from "../../components/boq/resources/ResourcesView";
 import { exportUtils } from "../../utils/export.utils";
 import { resolveRegisteredExportFileName } from "../../utils/export.registry";
+import { useTheme } from "../../context/ThemeContext";
+import "../../theme/workspace-clean.css";
 
 const getApiErrorMessage = (error: unknown, fallback: string) => {
   if (
@@ -46,6 +48,7 @@ const getApiErrorMessage = (error: unknown, fallback: string) => {
 };
 
 const BoqPage = () => {
+  const { cleanDashboard: cleanEnabled } = useTheme();
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"BOQ" | "RESOURCES">("BOQ");
@@ -315,10 +318,10 @@ const BoqPage = () => {
   };
 
   return (
-    <div className="p-6 h-full flex flex-col bg-surface-base">
+    <div className={`p-6 h-full flex flex-col bg-surface-base${cleanEnabled ? " workspace-clean project-clean" : ""}`}>
       {/* Header */}
-      <div className="sticky top-0 z-20 mb-4 border-b border-border-subtle bg-surface-base/95 py-4 backdrop-blur-sm">
-        <div className="flex justify-between items-center gap-4">
+      <div className="project-clean-toolbar project-clean-sticky sticky top-0 z-20 mb-4 border-b border-border-subtle bg-surface-base/95 py-4 backdrop-blur-sm">
+        <div className="project-clean-actions flex justify-between items-center gap-4">
         <div className="flex items-center gap-4">
           <button
             onClick={() => navigate(-1)}
@@ -338,16 +341,18 @@ const BoqPage = () => {
         </div>
 
         {/* Tabs & Actions */}
-        <div className="flex items-center gap-3">
-          <div className="bg-surface-card border border-border-default rounded-lg p-1 flex">
+        <div className="project-clean-actions flex items-center gap-3">
+          <div className="project-clean-tabs bg-surface-card border border-border-default rounded-lg p-1 flex">
             <button
               onClick={() => setActiveTab("BOQ")}
+              aria-pressed={activeTab === "BOQ"}
               className={`px-4 py-2 text-sm font-semibold rounded-md ${activeTab === "BOQ" ? "bg-secondary-muted text-secondary" : "text-text-secondary hover:bg-surface-base"}`}
             >
               BOQ Items
             </button>
             <button
               onClick={() => setActiveTab("RESOURCES")}
+              aria-pressed={activeTab === "RESOURCES"}
               className={`px-4 py-2 text-sm font-semibold rounded-md ${activeTab === "RESOURCES" ? "bg-secondary-muted text-secondary" : "text-text-secondary hover:bg-surface-base"}`}
             >
               Define Resources
@@ -413,8 +418,8 @@ const BoqPage = () => {
       {activeTab === "BOQ" && (
         <div className="flex-1 bg-surface-card rounded-lg border border-border-default flex flex-col overflow-hidden">
           {/* Toolbar */}
-          <div className="p-4 border-b border-border-subtle flex justify-between items-center bg-surface-card">
-            <div className="relative w-72">
+          <div className="project-clean-toolbar p-4 border-b border-border-subtle flex justify-between items-center bg-surface-card">
+            <div className="project-clean-search relative w-72">
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-text-disabled w-4 h-4" />
               <input
                 type="text"
@@ -836,7 +841,7 @@ const BoqPage = () => {
       {/* Create Sub-item Modal */}
       {createSubItemModal && (
         <div className="fixed inset-0 bg-surface-overlay flex items-center justify-center z-50">
-          <div className="bg-surface-card rounded-lg p-6 w-[400px] shadow-2xl scale-in-center">
+          <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-lg p-6 w-[400px] shadow-2xl scale-in-center">
             <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
               <Plus className="w-5 h-5 text-secondary" />
               Add Sub-item
@@ -935,7 +940,7 @@ const BoqPage = () => {
 
       {isCreateModalOpen && (
         <div className="fixed inset-0 bg-surface-base/80 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-surface-card rounded-xl p-6 w-96 border border-border-default shadow-xl">
+          <div className="workspace-dialog project-clean-dialog bg-surface-card rounded-xl p-6 w-96 border border-border-default shadow-xl">
             <h2 className="text-lg font-bold mb-4">Add BOQ Item</h2>
             <div className="space-y-4">
               <input
