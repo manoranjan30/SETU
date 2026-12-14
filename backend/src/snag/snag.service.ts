@@ -1,6 +1,6 @@
-import { randomUUID } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
-import { resolve, sep } from 'path';
+import { createHash, randomUUID } from 'crypto';
+import { readFileSync, realpathSync } from 'fs';
+import { isAbsolute, relative, resolve, sep } from 'path';
 import { PassThrough } from 'stream';
 import {
   BadRequestException,
@@ -10,7 +10,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Repository } from 'typeorm';
+import { EntityManager, In, MoreThanOrEqual, Repository } from 'typeorm';
 import PDFDocument from 'pdfkit';
 import { EpsNodeType } from '../eps/eps.entity';
 import { ProjectProfile } from '../eps/project-profile.entity';
@@ -34,6 +34,7 @@ import {
   SnagRoundSnagPhaseStatus,
 } from './entities/snag-round.entity';
 import { SnagItem, SnagItemStatus } from './entities/snag-item.entity';
+import { SnagCreateOperation } from './entities/snag-create-operation.entity';
 import { SnagPhoto, SnagPhotoType } from './entities/snag-photo.entity';
 import {
   SnagReleaseApproval,
@@ -401,8 +402,12 @@ export class SnagService {
     projectId: number,
     round: SnagRound,
     fallbackUserId?: number | null,
+    manager?: EntityManager,
   ) {
-    let approval = await this.approvalRepo.findOne({
+    const approvals = manager?.getRepository(SnagReleaseApproval) ?? this.approvalRepo;
+    const stepsRepo = manager?.getRepository(SnagReleaseApprovalStep) ?? this.approvalStepRepo;
+    const rounds = manager?.getRepository(SnagRound) ?? this.snagRoundRepo;
+    let approval = await approvals.findOne({
       where: { snagRoundId: round.id },
       relations: ['steps'],
     });
@@ -444,8 +449,8 @@ export class SnagService {
             : SnagReleaseApprovalStepStatus.WAITING,
       }));
 
-      approval = await this.approvalRepo.save(
-        this.approvalRepo.create({
+      approval = await approvals.save(
+        approvals.create({
           snagRoundId: round.id,
           projectId,
           currentStepOrder: resolvedSteps[0]?.stepOrder ?? 1,
@@ -457,9 +462,9 @@ export class SnagService {
         }),
       );
 
-      await this.approvalStepRepo.save(
+      await stepsRepo.save(
         resolvedSteps.map((step) =>
-          this.approvalStepRepo.create({
+          stepsRepo.create({
             approvalId: approval!.id,
             stepOrder: step.stepOrder,
             stepName: step.stepName,
@@ -471,7 +476,7 @@ export class SnagService {
         ),
       );
 
-      approval = await this.approvalRepo.findOne({
+      approval = await approvals.findOne({
         where: { id: approval.id },
         relations: ['steps'],
       });
@@ -501,7 +506,7 @@ export class SnagService {
         changed = true;
       }
       if (changed) {
-        await this.snagRoundRepo.save(round);
+        await rounds.save(round);
       }
     }
 
@@ -512,11 +517,13 @@ export class SnagService {
     projectId: number,
     round: SnagRound,
     userId: number,
+    manager?: EntityManager,
   ) {
     const workflow = await this.ensureRoundVerifierWorkflow(
       projectId,
       round,
       userId,
+      manager,
     );
     if (!workflow.activeStep) {
       throw new BadRequestException('No active snag checker level is configured');
@@ -1056,8 +1063,68 @@ export class SnagService {
     dto: CreateSnagItemDto,
     userId: number,
   ) {
-    const snagList = await this.requireList(projectId, listId);
-    const round = await this.requireRound(snagList.id, roundNumber);
+    if (dto.operationId != null &&
+        (typeof dto.operationId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dto.operationId))) {
+      throw new BadRequestException('operationId must be a UUID v4');
+    }
+    if (dto.expectedVerifierLevel != null &&
+        (!Number.isInteger(dto.expectedVerifierLevel) || dto.expectedVerifierLevel < 1)) {
+      throw new BadRequestException('expectedVerifierLevel must be a positive integer');
+    }
+    const { itemId, replayed } = await this.snagItemRepo.manager.transaction(async (manager) => {
+      const lists = manager.getRepository(SnagList);
+      const snagList = await lists.findOne({
+        where: { id: listId, projectId },
+        lock: { mode: 'for_no_key_update' },
+      });
+      if (!snagList) throw new NotFoundException('Snag list not found');
+      const round = await manager.getRepository(SnagRound).findOne({
+        where: { snagListId: listId, roundNumber },
+        lock: { mode: 'for_no_key_update' },
+      });
+      if (!round) throw new NotFoundException('Snag round not found');
+      return this.persistSnagItem(manager, projectId, snagList, round, dto, userId);
+    });
+    return {
+      ...(await this.getListDetail(projectId, listId)),
+      createdSnagItemId: itemId,
+      replayed,
+    };
+  }
+
+  private async persistSnagItem(
+    manager: EntityManager,
+    projectId: number,
+    snagList: SnagList,
+    round: SnagRound,
+    dto: CreateSnagItemDto,
+    userId: number,
+  ) {
+    const operationId = dto.operationId?.toLowerCase();
+    const operations = manager.getRepository(SnagCreateOperation);
+    const operationKey = operationId
+      ? { roundId: round.id, actorId: userId, operationId }
+      : null;
+    const fingerprint = createHash('sha256').update(JSON.stringify([
+      dto.qualityRoomId ?? null, dto.roomLabel ?? null, dto.defectTitle,
+      dto.defectDescription ?? null, dto.trade ?? null, dto.vendorId ?? null,
+      dto.vendorName ?? null, dto.priority ?? 'medium', dto.linkedChecklistItemId ?? null,
+      dto.beforePhotoUrls ?? [],
+      dto.expectedVerifierLevel ?? null,
+    ])).digest('hex');
+    if (operationKey) {
+      const previous = await operations.findOneBy(operationKey);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          throw new ConflictException('Snag operation ID was already used with different data');
+        }
+        if (previous.itemId === null) {
+          throw new ConflictException('The snag point for this operation was deleted or reset');
+        }
+        return { itemId: previous.itemId, replayed: true };
+      }
+    }
     const photoConfig = await this.getPhotoRequirementConfig(
       projectId,
       round.roundNumber,
@@ -1096,23 +1163,24 @@ export class SnagService {
       );
     }
 
+    const activeStep = await this.requireActiveVerifierStep(projectId, round, userId, manager);
+    if (dto.expectedVerifierLevel != null && dto.expectedVerifierLevel !== activeStep.stepOrder) {
+      throw new ConflictException('The active checker level changed. Refresh and review the queued snag point.');
+    }
+    const lists = manager.getRepository(SnagList);
+    const rounds = manager.getRepository(SnagRound);
+    const items = manager.getRepository(SnagItem);
     if (
       snagList.overallStatus === SnagListStatus.READY_FOR_SNAG ||
       snagList.overallStatus === SnagListStatus.DESNAGGING
     ) {
       snagList.overallStatus = SnagListStatus.SNAGGING;
-      await this.snagListRepo.save(snagList);
+      await lists.save(snagList);
     }
 
     if (round.snagPhaseStatus !== SnagRoundSnagPhaseStatus.OPEN) {
-      await this.reopenRoundForAdditionalSnags(round);
+      await this.reopenRoundForAdditionalSnags(round, rounds);
     }
-
-    const activeStep = await this.requireActiveVerifierStep(
-      projectId,
-      round,
-      userId,
-    );
 
     const room = await this.resolveRoomForList(snagList, dto.qualityRoomId);
     const vendor = dto.vendorId
@@ -1122,8 +1190,8 @@ export class SnagService {
       throw new BadRequestException('Selected vendor was not found');
     }
     const vendorName = vendor?.name || dto.vendorName?.trim() || null;
-    const item = await this.snagItemRepo.save(
-      this.snagItemRepo.create({
+    const item = await items.save(
+      items.create({
         snagListId: snagList.id,
         snagRoundId: round.id,
         qualityRoomId: room?.id ?? null,
@@ -1145,9 +1213,9 @@ export class SnagService {
     round.levelStatus = SnagRoundLevelStatus.SNAGGING;
     round.currentVerifierLevel = activeStep.stepOrder;
     round.currentVerifierLevelName = activeStep.stepName;
-    await this.snagRoundRepo.save(round);
+    await rounds.save(round);
 
-    await this.savePhotos(item.id, dto.beforePhotoUrls || [], SnagPhotoType.BEFORE);
+    await this.savePhotos(item.id, dto.beforePhotoUrls || [], SnagPhotoType.BEFORE, manager.getRepository(SnagPhoto));
 
     if (dto.linkedChecklistItemId) {
       await this.attachChecklistItemToSnag(
@@ -1155,10 +1223,11 @@ export class SnagService {
         dto.linkedChecklistItemId,
         item.id,
         userId,
+        lists,
       );
     }
-
-    return this.getListDetail(projectId, listId);
+    if (operationKey) await operations.insert({ ...operationKey, fingerprint, itemId: item.id });
+    return { itemId: item.id, replayed: false };
   }
 
   async bulkRectifyItems(
@@ -1684,11 +1753,46 @@ export class SnagService {
     userId: number,
     requestedLevelOrder?: number,
   ) {
-    const round = await this.requireRoundById(projectId, roundId);
-    const snagList = round.snagList || (await this.requireList(projectId, round.snagListId));
+    const { snagListId } = await this.requireRoundById(projectId, roundId);
     const isAdmin = await this.isAdminUser(userId);
+    const event = await this.snagRoundRepo.manager.transaction(async (manager) => {
+      const snagList = await manager.getRepository(SnagList).findOne({
+        where: { id: snagListId, projectId },
+        lock: { mode: 'for_no_key_update' },
+      });
+      const round = await manager.getRepository(SnagRound).findOne({
+        where: { id: roundId, snagListId },
+        lock: { mode: 'for_no_key_update' },
+      });
+      if (!round || !snagList) throw new NotFoundException('Snag round not found');
+      return this.persistVerifierClosure(
+        manager, projectId, round, snagList, dto, userId, isAdmin, requestedLevelOrder,
+      );
+    });
+    if (event) {
+      this.triggerMilestoneRefresh(projectId);
+      await this.logAdminSnagOverride(userId, projectId, event.action, roundId, event.details);
+    }
+    return this.getListDetail(projectId, snagListId);
+  }
+
+  private async persistVerifierClosure(
+    manager: EntityManager,
+    projectId: number,
+    round: SnagRound,
+    snagList: SnagList,
+    dto: FinalClosureSnagRoundDto,
+    userId: number,
+    isAdmin: boolean,
+    requestedLevelOrder?: number,
+  ) {
+    const closures = manager.getRepository(SnagRoundLevelClosure);
+    const steps = manager.getRepository(SnagReleaseApprovalStep);
+    const approvals = manager.getRepository(SnagReleaseApproval);
+    const rounds = manager.getRepository(SnagRound);
+    const lists = manager.getRepository(SnagList);
     if (requestedLevelOrder !== undefined) {
-      const previous = await this.levelClosureRepo.findOneBy({
+      const previous = await closures.findOneBy({
         snagRoundId: round.id,
         levelOrder: requestedLevelOrder,
       });
@@ -1698,7 +1802,7 @@ export class SnagService {
         const signature = dto.signatureData?.trim();
         if (previous.closedAt && previous.closedById === userId &&
             previous.remarks === remarks && (!signature || previous.signatureData === signature)) {
-          return this.getListDetail(projectId, snagList.id);
+          return null;
         }
         throw new ConflictException('This checker level is already closed');
       }
@@ -1715,7 +1819,7 @@ export class SnagService {
       throw new BadRequestException('Skipped snag cycles do not need level closure');
     }
 
-    const workflow = await this.ensureRoundVerifierWorkflow(projectId, round, userId);
+    const workflow = await this.ensureRoundVerifierWorkflow(projectId, round, userId, manager);
     const activeStep = workflow.activeStep;
     if (!activeStep) {
       throw new BadRequestException('No active checker level is configured');
@@ -1733,7 +1837,7 @@ export class SnagService {
       );
     }
 
-    const items = await this.snagItemRepo.find({
+    const items = await manager.getRepository(SnagItem).find({
       where: { snagRoundId: round.id },
     });
     const levelItems = items.filter(
@@ -1773,7 +1877,7 @@ export class SnagService {
       signer?.signatureData ||
       signer?.signatureImageUrl ||
       null;
-    await this.levelClosureRepo.upsert(
+    await closures.upsert(
       {
         snagRoundId: round.id,
         levelOrder: activeStep.stepOrder,
@@ -1790,7 +1894,7 @@ export class SnagService {
     activeStep.actedAt = round.levelClosedAt;
     activeStep.actedByUserId = userId || null;
     activeStep.comments = closureRemarks;
-    await this.approvalStepRepo.save(activeStep);
+    await steps.save(activeStep);
 
     const nextStep = workflow.steps.find(
       (step) => step.stepOrder > activeStep.stepOrder,
@@ -1799,9 +1903,9 @@ export class SnagService {
       nextStep.status = SnagReleaseApprovalStepStatus.PENDING;
       if (workflow.approval) {
         workflow.approval.currentStepOrder = nextStep.stepOrder;
-        await this.approvalRepo.save(workflow.approval);
+        await approvals.save(workflow.approval);
       }
-      await this.approvalStepRepo.save(nextStep);
+      await steps.save(nextStep);
       round.currentVerifierLevel = nextStep.stepOrder;
       round.currentVerifierLevelName = nextStep.stepName;
       round.levelStatus = SnagRoundLevelStatus.READY_PENDING;
@@ -1810,11 +1914,10 @@ export class SnagService {
       round.levelClosureSignatureData = null;
       round.snagPhaseStatus = SnagRoundSnagPhaseStatus.OPEN;
       round.desnagPhaseStatus = SnagRoundDesnagPhaseStatus.LOCKED;
-      await this.snagRoundRepo.save(round);
+      await rounds.save(round);
       snagList.overallStatus = SnagListStatus.READY_FOR_SNAG;
-      await this.snagListRepo.save(snagList);
-      this.triggerMilestoneRefresh(projectId);
-      await this.logAdminSnagOverride(userId, projectId, 'CLOSE_LEVEL', round.id, {
+      await lists.save(snagList);
+      return { action: 'CLOSE_LEVEL', details: {
         snagListId: snagList.id,
         roundNumber: round.roundNumber,
         closedLevelOrder: activeStep.stepOrder,
@@ -1823,8 +1926,7 @@ export class SnagService {
         nextLevelName: nextStep.stepName,
         closedWithoutPoints,
         actedAsAssignedChecker: !isAdmin ? true : false,
-      });
-      return this.getListDetail(projectId, snagList.id);
+      } };
     }
 
     round.desnagPhaseStatus = SnagRoundDesnagPhaseStatus.APPROVED;
@@ -1833,11 +1935,11 @@ export class SnagService {
     round.finalClosureSignedById = userId || null;
     round.finalClosureSignatureData = round.levelClosureSignatureData;
     round.finalClosureRemarks = closureRemarks;
-    await this.snagRoundRepo.save(round);
+    await rounds.save(round);
 
     if (workflow.approval) {
       workflow.approval.status = SnagReleaseApprovalStatus.APPROVED;
-      await this.approvalRepo.save(workflow.approval);
+      await approvals.save(workflow.approval);
     }
 
     const maxRoundNumber = await this.getMaxRoundNumber(projectId);
@@ -1849,9 +1951,8 @@ export class SnagService {
       snagList.overallStatus = SnagListStatus.RELEASED;
     }
 
-    await this.snagListRepo.save(snagList);
-    this.triggerMilestoneRefresh(projectId);
-    await this.logAdminSnagOverride(userId, projectId, 'FINAL_CLOSE_STAGE', round.id, {
+    await lists.save(snagList);
+    return { action: 'FINAL_CLOSE_STAGE', details: {
       snagListId: snagList.id,
       roundNumber: round.roundNumber,
       closedLevelOrder: activeStep.stepOrder,
@@ -1859,8 +1960,7 @@ export class SnagService {
       finalStatus: snagList.overallStatus,
       closedWithoutPoints,
       actedAsAssignedChecker: !isAdmin ? true : false,
-    });
-    return this.getListDetail(projectId, snagList.id);
+    } };
   }
 
   async skipRound(
@@ -2264,9 +2364,8 @@ export class SnagService {
     const projectProfile = await this.projectProfileRepo.findOne({
       where: { epsNode: { id: projectId } },
     });
-    const logoPath =
-      this.resolveUploadPath(projectProfile?.companyLogoUrl) ||
-      this.resolveUploadPath(projectProfile?.projectLogoUrl);
+    const companyLogo = this.resolveUploadPath(projectProfile?.companyLogoUrl);
+    const projectLogo = this.resolveUploadPath(projectProfile?.projectLogoUrl);
 
     return this.buildPdfBuffer((doc) => {
       this.writeSnagStatusHeader(doc, {
@@ -2280,10 +2379,10 @@ export class SnagService {
           .join(' / '),
         contractor: this.getRoundVendorNames(round),
         date: this.formatDate(new Date()),
-        logoPath,
+        logoPath: companyLogo || projectLogo,
+        rightLogoPath: companyLogo && projectLogo !== companyLogo ? projectLogo : null,
       });
       this.writeSnagStatusTable(doc, round);
-      this.writeSnagFinalClosure(doc, round);
     });
   }
 
@@ -2307,16 +2406,30 @@ export class SnagService {
 
   private resolveUploadPath(url?: string | null): string | null {
     if (!url) return null;
-    if (!url.startsWith('/uploads/') && !url.startsWith('uploads/')) {
+    try {
+      // Some clients persist a full URL. Read only the corresponding local upload.
+      const pathname = /^https?:\/\//i.test(url)
+        ? new URL(url).pathname
+        : url.split(/[?#]/, 1)[0];
+      const match = /^\/?uploads\/(.+)$/.exec(pathname);
+      if (!match) return null;
+      const file = decodeURIComponent(match[1]);
+      for (const uploadRoot of new Set([process.env.UPLOAD_DIR, resolve(process.cwd(), 'uploads')])) {
+        if (!uploadRoot) continue;
+        try {
+          const root = realpathSync(uploadRoot);
+          const candidate = realpathSync(resolve(root, file));
+          const relativePath = relative(root, candidate);
+          if (relativePath && relativePath !== '..' && !relativePath.startsWith('..' + sep) &&
+              !isAbsolute(relativePath)) return candidate;
+        } catch {
+          // Existing snag photos may still be in the original upload directory.
+        }
+      }
+      return null;
+    } catch {
       return null;
     }
-    const uploadsRoot = resolve(process.cwd(), 'uploads');
-    const relative = url.replace(/^\/?uploads\//, '');
-    const candidate = resolve(uploadsRoot, relative);
-    if (candidate !== uploadsRoot && !candidate.startsWith(uploadsRoot + sep)) {
-      return null;
-    }
-    return existsSync(candidate) ? candidate : null;
   }
 
   private formatPdfValue(value: unknown): string {
@@ -2339,13 +2452,13 @@ export class SnagService {
       contractor: string;
       date: string;
       logoPath: string | null;
+      rightLogoPath: string | null;
     },
   ) {
     const left = doc.page.margins.left;
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const top = 30;
 
-    doc.rect(left, top, width, 116).stroke('#111827');
     doc.rect(left, top, 92, 58).stroke('#111827');
     if (meta.logoPath) {
       try {
@@ -2362,6 +2475,8 @@ export class SnagService {
     }
 
     doc.rect(left + 92, top, width - 184, 58).stroke('#111827');
+    [21, 39].forEach((offset) => doc.moveTo(left + 92, top + offset)
+      .lineTo(left + width - 92, top + offset).stroke('#111827'));
     doc
       .font('Helvetica-Bold')
       .fontSize(10)
@@ -2381,41 +2496,42 @@ export class SnagService {
       });
 
     doc.rect(left + width - 92, top, 92, 58).stroke('#111827');
-    doc.font('Helvetica-Bold').fontSize(9).text('F-QA-09', left + width - 84, top + 13, {
-      width: 76,
-      align: 'center',
-    });
-    doc.font('Helvetica').fontSize(8).text('Rev. No:01', left + width - 84, top + 32, {
-      width: 76,
-      align: 'center',
-    });
+    if (meta.rightLogoPath) {
+      try {
+        doc.image(readFileSync(meta.rightLogoPath), left + width - 84, top + 8, {
+          fit: [76, 42], align: 'center', valign: 'center',
+        });
+      } catch {
+        // An unreadable optional logo does not block the report.
+      }
+    }
 
-    const metaTop = top + 58;
-    const rowHeight = 19.33;
-    const labelWidth = 72;
-    const rightLabelX = left + width - 142;
+    let y = top + 58;
     [
-      ['Project :', meta.projectName, '', ''],
+      ['Project :', meta.projectName, 'F-QA-09\nRev. No:01', ''],
       ['Location :', meta.location || '-', 'Date:', meta.date],
       ['Contractor :', meta.contractor, '', ''],
-    ].forEach((row, index) => {
-      const y = metaTop + rowHeight * index;
+    ].forEach((row) => {
+      const rightWidth = row[2] ? 108 : 0;
+      const labelWidth = 65;
+      const valueWidth = width - rightWidth - labelWidth - 5;
+      doc.font('Helvetica').fontSize(7.5);
+      const rowHeight = Math.max(row[2].includes('\n') ? 28 : 18,
+        doc.heightOfString(row[1], { width: valueWidth }) + 10);
       doc.rect(left, y, width, rowHeight).stroke('#111827');
-      doc.font('Helvetica-Bold').fontSize(7.5).text(row[0], left + 5, y + 6);
-      doc.font('Helvetica').fontSize(7.5).text(row[1], left + labelWidth, y + 6, {
-        width: rightLabelX - left - labelWidth - 8,
-      });
+      doc.font('Helvetica-Bold').text(row[0], left + 5, y + 5);
+      doc.font('Helvetica').text(row[1], left + labelWidth, y + 5, { width: valueWidth });
       if (row[2]) {
-        doc.font('Helvetica-Bold').text(row[2], rightLabelX, y + 6);
-        doc.font('Helvetica').text(row[3], rightLabelX + 36, y + 6, {
-          width: 96,
-        });
+        const divider = left + width - rightWidth;
+        doc.moveTo(divider, y).lineTo(divider, y + rowHeight).stroke('#111827');
+        doc.text([row[2], row[3]].filter(Boolean).join(' '), divider + 5, y + 5, { width: rightWidth - 10 });
       }
+      y += rowHeight;
     });
 
-    doc.y = top + 124;
-    doc.font('Helvetica').fontSize(7.5).text('Note : Please tick appropriate box as per requirements');
-    doc.moveDown(0.3);
+    doc.rect(left, y, width, 15).stroke('#111827');
+    doc.font('Helvetica').fontSize(7.5).text('Note : Please tick appropriate box as per requirements', left + 5, y + 4);
+    doc.y = y + 15;
   }
 
   private writeSnagStatusTable(doc: PDFKit.PDFDocument, round: SnagRound) {
@@ -2480,36 +2596,10 @@ export class SnagService {
       doc.fillColor('#000000');
       doc.y = sectionY + 34;
 
-      if (isFinalLevel) {
-        this.writeFinalLevelSnagTextTable(doc, levelItems, left, width);
-        this.writeFinalLevelPhotoComparisonTable(doc, levelItems, left, width);
-      } else {
-        this.drawSnagEvidenceTableHeader(doc, left, width);
-        if (!levelItems.length) {
-          this.drawSnagEvidenceEmptyRow(doc, left, width, 'No snag points raised at this level');
-        } else {
-          let serial = 1;
-          for (const item of levelItems) {
-            const rowHeight = this.estimateEvidenceRowHeight(doc, item, width);
-            if (doc.y + rowHeight > bottom) {
-              doc.addPage();
-              this.drawSnagEvidenceTableHeader(doc, left, width);
-            }
-            this.drawSnagEvidenceRow(
-              doc,
-              left,
-              width,
-              serial,
-              item,
-              makerLabel,
-              checkerLabel,
-              rowHeight,
-            );
-            serial += 1;
-          }
-        }
-      }
+      this.writeClearanceTable(doc, levelItems, left, width, makerLabel, checkerLabel);
+      this.writeFinalLevelPhotoComparisonTable(doc, levelItems, left, width);
       this.writeLevelClosureSignature(doc, level.closure || null, checkerLabel);
+      if (isFinalLevel) this.writeSnagFinalClosure(doc, round);
       doc.moveDown(0.6);
     });
   }
@@ -2525,151 +2615,145 @@ export class SnagService {
     return vendors.length ? vendors.join(', ') : '-';
   }
 
-  private writeFinalLevelSnagTextTable(
+  private writeClearanceTable(
     doc: PDFKit.PDFDocument,
     items: SnagItem[],
     left: number,
     width: number,
+    maker: string,
+    checker: string,
   ) {
     const bottom = doc.page.height - doc.page.margins.bottom;
-    const widths = [24, 78, 235, 66, 66, 66];
-    const groupedRows = this.buildFinalLevelSnagGroups(items);
+    const widths = [0.06, 0.46, 0.075, 0.075, 0.075, 0.075, 0.18].map((ratio) => width * ratio);
+    const xs = this.getTableXs(left, widths);
+    const border = '#111827';
     const drawHeader = () => {
       const y = doc.y;
-      const xs = this.getTableXs(left, widths);
-      doc.rect(left, y, width, 30).stroke('#111827');
-      xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + 30).stroke('#111827'));
-      [
-        'Sl',
-        'Room',
-        'Clearance Points / Rectification Points',
-        'Contractor Engineer Yes',
-        'Client QA & QC Yes',
-        'Client QA & QC No',
-      ].forEach((label, index) => {
-        doc.font('Helvetica-Bold').fontSize(6.3).text(label, xs[index] + 3, y + 6, {
-          width: widths[index] - 6,
-          align: index >= 3 ? 'center' : 'left',
+      doc.lineWidth(0.6).rect(left, y, width, 42).stroke(border);
+      [1, 2, 6].forEach((i) => doc.moveTo(xs[i], y).lineTo(xs[i], y + 42).stroke(border));
+      doc.moveTo(xs[2], y + 14).lineTo(xs[6], y + 14).stroke(border);
+      doc.moveTo(xs[2], y + 28).lineTo(xs[6], y + 28).stroke(border);
+      doc.moveTo(xs[4], y + 14).lineTo(xs[4], y + 42).stroke(border);
+      [3, 5].forEach((i) => doc.moveTo(xs[i], y + 28).lineTo(xs[i], y + 42).stroke(border));
+      const label = (text: string, i: number, span: number, top: number) =>
+        doc.font('Helvetica-Bold').fontSize(7).text(text, xs[i] + 2, y + top, {
+          width: widths.slice(i, i + span).reduce((sum, cell) => sum + cell, 0) - 4,
+          align: 'center',
+          lineBreak: false,
         });
-      });
-      doc.y = y + 30;
+      label('Sl No', 0, 1, 17);
+      label('Clearance Points / Rectification Points', 1, 1, 17);
+      label('Rectification Points attended to', 2, 4, 4);
+      label(maker, 2, 2, 18);
+      label(checker, 4, 2, 18);
+      ['Yes', 'No', 'Yes', 'No'].forEach((text, i) => label(text, i + 2, 1, 32));
+      label('Remarks', 6, 1, 17);
+      doc.y = y + 42;
     };
-
+    const pageBreak = () => { doc.addPage(); drawHeader(); };
+    if (doc.y + 68 > bottom) doc.addPage();
     drawHeader();
-    if (!groupedRows.length) {
+    if (!items.length) {
       this.drawSnagEvidenceEmptyRow(doc, left, width, 'No snag points raised at this level');
       return;
     }
 
-    groupedRows.forEach((group, index) => {
-      const pointsHeight = doc.heightOfString(group.pointsText, {
-        width: widths[2] - 8,
-      });
-      const activityHeight = doc.heightOfString(group.activity, {
-        width: widths[2] - 8,
-      });
-      const rowHeight = Math.max(56, pointsHeight + activityHeight + 22);
-      if (doc.y + rowHeight > bottom) {
-        doc.addPage();
-        drawHeader();
+    let lastRoom: string | undefined;
+    let lastActivity: string | undefined;
+    items.forEach((item, index) => {
+      const room = item.roomLabel || 'Common Area';
+      const activity = item.trade || 'Others';
+      const roomChanged = room !== lastRoom;
+      const heading = [
+        roomChanged ? { text: room, indent: 5 } : null,
+        roomChanged || activity !== lastActivity ? { text: activity, indent: 14 } : null,
+      ].filter((entry) => entry !== null);
+      lastRoom = room;
+      lastActivity = activity;
+
+      doc.font('Helvetica').fontSize(7.5);
+      const point = [item.defectTitle, item.defectDescription].filter(Boolean).join(' - ');
+      const remarks = [
+        item.rectificationNotes,
+        item.lastNotSatisfactoryRemarks && `Not satisfactory: ${item.lastNotSatisfactoryRemarks}`,
+        item.holdReason,
+        item.closureRemarks,
+      ].filter(Boolean).join('\n');
+      const points = this.wrapClearanceCell(doc, point, widths[1] - 28);
+      const notes = this.wrapClearanceCell(doc, remarks, widths[6] - 10);
+      const rectified = item.status === SnagItemStatus.RECTIFIED || item.status === SnagItemStatus.CLOSED;
+      const rejected = Boolean(item.lastNotSatisfactoryAt || item.lastNotSatisfactoryRemarks);
+      const marks = [rectified, !rectified && rejected, item.status === SnagItemStatus.CLOSED,
+        item.status !== SnagItemStatus.CLOSED && rejected];
+
+      let offset = 0;
+      const lineCount = Math.max(points.length, notes.length, 1);
+      while (offset < lineCount) {
+        const headings = offset === 0 ? heading : [];
+        doc.font('Helvetica-Bold').fontSize(7.5);
+        const headingLines = headings.flatMap(({ text, indent }) =>
+          this.wrapClearanceCell(doc, text, widths[1] - indent - 5).map((line) => ({ line, indent })),
+        );
+        const headingHeight = headingLines.length * 11;
+        if (bottom - doc.y < headingHeight + 28) pageBreak();
+        const slice = Math.min(lineCount - offset, Math.floor((bottom - doc.y - headingHeight - 10) / 11));
+        const y = doc.y;
+        const height = headingHeight + slice * 11 + 10;
+        doc.rect(left, y, width, height).stroke(border);
+        xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + height).stroke(border));
+        headingLines.forEach(({ line, indent }, i) =>
+          doc.font('Helvetica-Bold').text(line, xs[1] + indent, y + 5 + i * 11, { lineBreak: false }),
+        );
+        doc.font('Helvetica').fontSize(7.5);
+        const rowTop = y + headingHeight;
+        doc.text(String(index + 1), xs[0] + 2, rowTop + 5, { width: widths[0] - 4, align: 'center', lineBreak: false });
+        points.slice(offset, offset + slice).forEach((line, i) =>
+          doc.text(line, xs[1] + 23, rowTop + 5 + i * 11, { lineBreak: false }),
+        );
+        notes.slice(offset, offset + slice).forEach((line, i) =>
+          doc.text(line, xs[6] + 5, rowTop + 5 + i * 11, { lineBreak: false }),
+        );
+        if (offset === 0) marks.forEach((mark, i) => {
+          if (mark) this.drawPdfCheckbox(doc, xs[i + 2], rowTop - 2, widths[i + 2], true);
+        });
+        doc.y = y + height;
+        offset += slice;
+        if (offset < lineCount) pageBreak();
       }
-      this.drawFinalLevelSnagTextRow(doc, left, width, widths, index + 1, group, rowHeight);
     });
   }
 
-  private buildFinalLevelSnagGroups(items: SnagItem[]) {
-    const groups = new Map<
-      string,
-      {
-        room: string;
-        activity: string;
-        items: SnagItem[];
+  private wrapClearanceCell(doc: PDFKit.PDFDocument, text: string, width: number) {
+    const lines: string[] = [];
+    for (const paragraph of text.split(/\r?\n/)) {
+      let line = '';
+      for (const word of paragraph.trim().split(/\s+/)) {
+        if (line && doc.widthOfString(`${line} ${word}`) > width) {
+          lines.push(line);
+          line = '';
+        }
+        if (doc.widthOfString(word) <= width) {
+          line = line ? `${line} ${word}` : word;
+          continue;
+        }
+        for (const character of word) {
+          if (line && doc.widthOfString(line + character) > width) {
+            lines.push(line);
+            line = '';
+          }
+          line += character;
+        }
       }
-    >();
-
-    [...items]
-      .sort((a, b) => {
-        const room = this.formatPdfValue(a.roomLabel || 'Common Area').localeCompare(
-          this.formatPdfValue(b.roomLabel || 'Common Area'),
-          undefined,
-          { numeric: true, sensitivity: 'base' },
-        );
-        if (room !== 0) return room;
-        const activity = this.formatPdfValue(a.trade || 'Others').localeCompare(
-          this.formatPdfValue(b.trade || 'Others'),
-          undefined,
-          { numeric: true, sensitivity: 'base' },
-        );
-        if (activity !== 0) return activity;
-        return a.id - b.id;
-      })
-      .forEach((item) => {
-        const room = this.formatPdfValue(item.roomLabel || 'Common Area');
-        const activity = this.formatPdfValue(item.trade || 'Others');
-        const key = `${room}::${activity}`;
-        const group = groups.get(key) || { room, activity, items: [] };
-        group.items.push(item);
-        groups.set(key, group);
-      });
-
-    return Array.from(groups.values()).map((group) => ({
-      ...group,
-      pointsText: group.items
-        .map((item, index) => {
-          const text = item.defectDescription
-            ? `${item.defectTitle}: ${item.defectDescription}`
-            : item.defectTitle;
-          return `${index + 1}. ${this.formatPdfValue(text)}`;
-        })
-        .join('\n'),
-      contractorEngineerYes: group.items.every((item) =>
-        [SnagItemStatus.RECTIFIED, SnagItemStatus.CLOSED].includes(item.status),
-      ),
-      clientQaQcYes: group.items.every((item) => item.status === SnagItemStatus.CLOSED),
-      clientQaQcNo: group.items.some(
-        (item) => item.status !== SnagItemStatus.CLOSED && Boolean(item.lastNotSatisfactoryRemarks),
-      ),
-    }));
+      lines.push(line);
+    }
+    return lines;
   }
 
-  private drawFinalLevelSnagTextRow(
-    doc: PDFKit.PDFDocument,
-    left: number,
-    tableWidth: number,
-    widths: number[],
-    serial: number,
-    group: {
-      room: string;
-      activity: string;
-      pointsText: string;
-      contractorEngineerYes: boolean;
-      clientQaQcYes: boolean;
-      clientQaQcNo: boolean;
-    },
-    height: number,
-  ) {
+  private drawSnagEvidenceEmptyRow(doc: PDFKit.PDFDocument, left: number, width: number, text: string) {
     const y = doc.y;
-    const xs = this.getTableXs(left, widths);
-    doc.rect(left, y, tableWidth, height).stroke('#9ca3af');
-    xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + height).stroke('#9ca3af'));
-    doc.font('Helvetica').fontSize(6.7).text(String(serial), xs[0] + 3, y + 8, {
-      width: widths[0] - 6,
-      align: 'center',
-    });
-    doc.font('Helvetica-Bold').fontSize(6.8).text(group.room, xs[1] + 4, y + 8, {
-      width: widths[1] - 8,
-    });
-    doc.font('Helvetica-Bold').fontSize(6.6).text(group.activity, xs[2] + 4, y + 7, {
-      width: widths[2] - 8,
-    });
-    doc.font('Helvetica').fontSize(6.4).text(group.pointsText, xs[2] + 4, y + 20, {
-      width: widths[2] - 8,
-      height: height - 24,
-    });
-    this.drawPdfCheckbox(doc, xs[3], y + 5, widths[3], group.contractorEngineerYes);
-    this.drawPdfCheckbox(doc, xs[4], y + 5, widths[4], group.clientQaQcYes);
-    this.drawPdfCheckbox(doc, xs[5], y + 5, widths[5], group.clientQaQcNo);
-    doc.y = y + height;
+    doc.rect(left, y, width, 26).stroke('#111827');
+    doc.font('Helvetica-Oblique').fontSize(7).text(text, left + 8, y + 9, { width: width - 16 });
+    doc.y = y + 26;
   }
 
   private writeFinalLevelPhotoComparisonTable(
@@ -2678,17 +2762,17 @@ export class SnagService {
     left: number,
     width: number,
   ) {
-    const itemsWithPhotos = items.filter(
-      (item) =>
-        this.getItemPhotos(item, SnagPhotoType.BEFORE).length ||
-        this.getItemPhotos(item, SnagPhotoType.AFTER).length ||
-        this.getItemPhotos(item, SnagPhotoType.CLOSURE).length,
-    );
+    const itemsWithPhotos = items.map((item, index) => ({
+      item,
+      serial: index + 1,
+      photos: [SnagPhotoType.BEFORE, SnagPhotoType.AFTER, SnagPhotoType.CLOSURE]
+        .map((type) => this.getItemPhotos(item, type)),
+    })).filter(({ photos }) => photos.some((group) => group.length));
     if (!itemsWithPhotos.length) return;
     const bottom = doc.page.height - doc.page.margins.bottom;
-    const widths = [28, 141, 122, 122, 122];
+    const widths = [28, 141, (width - 169) / 3, (width - 169) / 3, (width - 169) / 3];
     const drawHeader = () => {
-      if (doc.y + 48 > bottom) doc.addPage();
+      if (doc.y + 115 > bottom) doc.addPage();
       doc.moveDown(0.7);
       doc.font('Helvetica-Bold').fontSize(8).text('Photo Comparison', left, doc.y, {
         width,
@@ -2710,31 +2794,21 @@ export class SnagService {
     };
 
     drawHeader();
-    itemsWithPhotos
-      .sort((a, b) => {
-        const room = this.formatPdfValue(a.roomLabel || 'Common Area').localeCompare(
-          this.formatPdfValue(b.roomLabel || 'Common Area'),
-          undefined,
-          { numeric: true, sensitivity: 'base' },
-        );
-        if (room !== 0) return room;
-        const activity = this.formatPdfValue(a.trade || 'Others').localeCompare(
-          this.formatPdfValue(b.trade || 'Others'),
-          undefined,
-          { numeric: true, sensitivity: 'base' },
-        );
-        if (activity !== 0) return activity;
-        return a.id - b.id;
-      })
-      .forEach((item, index) => {
-        const y = doc.y;
+    for (const { item, serial, photos } of itemsWithPhotos) {
+      const maxPhotos = Math.max(...photos.map((group) => group.length));
+      for (let offset = 0; offset < maxPhotos; offset += 3) {
         const rowHeight = 70;
-        if (y + rowHeight > bottom) {
+        if (doc.y + rowHeight > bottom) {
           doc.addPage();
           drawHeader();
         }
-        this.drawFinalPhotoComparisonRow(doc, left, width, widths, index + 1, item, rowHeight);
-      });
+        this.drawFinalPhotoComparisonRow(
+          doc, left, width, widths, serial, item,
+          photos.map((group) => group.slice(offset, offset + 3)),
+          rowHeight,
+        );
+      }
+    }
   }
 
   private drawFinalPhotoComparisonRow(
@@ -2744,6 +2818,7 @@ export class SnagService {
     widths: number[],
     serial: number,
     item: SnagItem,
+    photos: SnagPhoto[][],
     height: number,
   ) {
     const y = doc.y;
@@ -2764,172 +2839,15 @@ export class SnagService {
     doc.font('Helvetica').fontSize(6.2).text(label, xs[1] + 4, y + 7, {
       width: widths[1] - 8,
       height: height - 12,
+      ellipsis: true,
     });
-    this.drawPdfPhotoGrid(doc, this.getItemPhotos(item, SnagPhotoType.BEFORE), xs[2] + 4, y + 8, widths[2] - 8, height - 16);
-    this.drawPdfPhotoGrid(doc, this.getItemPhotos(item, SnagPhotoType.AFTER), xs[3] + 4, y + 8, widths[3] - 8, height - 16);
-    this.drawPdfPhotoGrid(doc, this.getItemPhotos(item, SnagPhotoType.CLOSURE), xs[4] + 4, y + 8, widths[4] - 8, height - 16);
-    doc.y = y + height;
-  }
-
-  private drawSnagEvidenceTableHeader(
-    doc: PDFKit.PDFDocument,
-    left: number,
-    width: number,
-  ) {
-    const widths = [24, 118, 131, 131, 131];
-    const y = doc.y;
-    const xs = this.getTableXs(left, widths);
-    doc.rect(left, y, width, 26).stroke('#111827');
-    xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + 26).stroke('#111827'));
-    ['Sl', 'Room / Activity / Snag Point', 'Snagged', 'Rectified', 'De-snag Confirmed'].forEach(
-      (label, index) => {
-        doc.font('Helvetica-Bold').fontSize(6.7).text(label, xs[index] + 3, y + 8, {
-          width: widths[index] - 6,
-          align: index === 0 ? 'center' : 'left',
-        });
-      },
-    );
-    doc.y = y + 26;
-  }
-
-  private drawSnagEvidenceEmptyRow(
-    doc: PDFKit.PDFDocument,
-    left: number,
-    width: number,
-    text: string,
-  ) {
-    const y = doc.y;
-    doc.rect(left, y, width, 26).stroke('#9ca3af');
-    doc.font('Helvetica-Oblique').fontSize(7).text(text, left + 8, y + 9, {
-      width: width - 16,
-    });
-    doc.y = y + 26;
-  }
-
-  private estimateEvidenceRowHeight(
-    doc: PDFKit.PDFDocument,
-    item: SnagItem,
-    tableWidth: number,
-  ) {
-    const textWidth = 112;
-    const title = [
-      item.roomLabel || 'Common Area',
-      item.trade || 'General',
-      item.vendorName || item.vendor?.name
-        ? `Vendor: ${item.vendorName || item.vendor?.name}`
-        : null,
-      item.defectDescription
-        ? `${item.defectTitle} - ${item.defectDescription}`
-        : item.defectTitle,
-    ].filter(Boolean).join('\n');
-    const textHeight = doc.heightOfString(title, { width: textWidth });
-    const maxPhotos = Math.max(
-      this.getItemPhotos(item, SnagPhotoType.BEFORE).length,
-      this.getItemPhotos(item, SnagPhotoType.AFTER).length,
-      this.getItemPhotos(item, SnagPhotoType.CLOSURE).length,
-    );
-    const photoRows = Math.ceil(Math.min(maxPhotos, 6) / 3);
-    return Math.max(96, textHeight + 18, 48 + photoRows * 28);
-  }
-
-  private drawSnagEvidenceRow(
-    doc: PDFKit.PDFDocument,
-    left: number,
-    tableWidth: number,
-    serial: number,
-    item: SnagItem,
-    makerLabel: string,
-    checkerLabel: string,
-    height: number,
-  ) {
-    const widths = [24, 118, 131, 131, 131];
-    const y = doc.y;
-    const xs = this.getTableXs(left, widths);
-    doc.rect(left, y, tableWidth, height).stroke('#9ca3af');
-    xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + height).stroke('#9ca3af'));
-
-    doc.font('Helvetica').fontSize(6.7).text(String(serial), xs[0] + 3, y + 8, {
-      width: widths[0] - 6,
-      align: 'center',
-    });
-    doc.font('Helvetica-Bold').fontSize(6.8).text(item.roomLabel || 'Common Area', xs[1] + 4, y + 6, {
-      width: widths[1] - 8,
-    });
-    doc.font('Helvetica').fontSize(6.5).text(item.trade || 'General', xs[1] + 4, y + 20, {
-      width: widths[1] - 8,
-    });
-    const defectTextY = item.vendorName || item.vendor?.name ? y + 48 : y + 34;
-    if (item.vendorName || item.vendor?.name) {
-      doc.font('Helvetica').fontSize(6.3).text(`Vendor: ${item.vendorName || item.vendor?.name}`, xs[1] + 4, y + 34, {
-        width: widths[1] - 8,
-      });
-    }
-    doc.text(
-      item.defectDescription
-        ? `${item.defectTitle} - ${item.defectDescription}`
-        : item.defectTitle,
-      xs[1] + 4,
-      defectTextY,
-      { width: widths[1] - 8 },
-    );
-
-    this.drawEvidenceCell(doc, xs[2], y, widths[2], height, {
-      label: 'Snagged',
-      actorLabel: checkerLabel,
-      actor: this.getUserDisplayName(item.raisedBy),
-      date: this.formatDate(item.raisedAt),
-      remarks: item.defectDescription || item.defectTitle,
-      photos: this.getItemPhotos(item, SnagPhotoType.BEFORE),
-    });
-    this.drawEvidenceCell(doc, xs[3], y, widths[3], height, {
-      label: 'Rectified',
-      actorLabel: makerLabel,
-      actor: this.getUserDisplayName(item.rectifiedBy),
-      date: this.formatDate(item.rectifiedAt),
-      remarks: item.rectificationNotes || '',
-      photos: this.getItemPhotos(item, SnagPhotoType.AFTER),
-    });
-    this.drawEvidenceCell(doc, xs[4], y, widths[4], height, {
-      label: item.status === SnagItemStatus.CLOSED ? 'Confirmed' : 'Pending',
-      actorLabel: checkerLabel,
-      actor: this.getUserDisplayName(item.closedBy),
-      date: this.formatDate(item.closedAt),
-      remarks:
-        item.closureRemarks ||
-        item.lastNotSatisfactoryRemarks ||
-        item.holdReason ||
-        '',
-      photos: this.getItemPhotos(item, SnagPhotoType.CLOSURE),
+    photos.forEach((group, i) => {
+      this.drawPdfPhotoGrid(doc, group, xs[i + 2] + 4, y + 8, widths[i + 2] - 8, height - 16);
     });
     doc.y = y + height;
   }
 
-  private drawEvidenceCell(
-    doc: PDFKit.PDFDocument,
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-    cell: {
-      label: string;
-      actorLabel: string;
-      actor: string;
-      date: string;
-      remarks: string;
-      photos: SnagPhoto[];
-    },
-  ) {
-    doc.font('Helvetica-Bold').fontSize(6.4).text(cell.label, x + 4, y + 5, {
-      width: width - 8,
-    });
-    doc.font('Helvetica').fontSize(5.9).text(
-      `${cell.actorLabel}: ${cell.actor || '-'}\nDate: ${cell.date}\n${this.formatPdfValue(cell.remarks)}`,
-      x + 4,
-      y + 17,
-      { width: width - 8, height: Math.max(24, height - 54) },
-    );
-    this.drawPdfPhotoGrid(doc, cell.photos, x + 4, y + height - 34, width - 8, 28);
-  }
+
 
   private drawPdfPhotoGrid(
     doc: PDFKit.PDFDocument,
@@ -2939,8 +2857,7 @@ export class SnagService {
     width: number,
     height: number,
   ) {
-    const visible = photos.slice(0, 3);
-    if (!visible.length) {
+    if (!photos.length) {
       doc.font('Helvetica-Oblique').fontSize(5.8).text('No photos', x, y + 8, {
         width,
         align: 'center',
@@ -2949,7 +2866,7 @@ export class SnagService {
     }
     const gap = 3;
     const cellWidth = (width - gap * 2) / 3;
-    visible.forEach((photo, index) => {
+    photos.forEach((photo, index) => {
       const px = x + index * (cellWidth + gap);
       doc.rect(px, y, cellWidth, height).stroke('#d1d5db');
       const path = this.resolveUploadPath(photo.fileUrl);
@@ -2965,17 +2882,11 @@ export class SnagService {
           // fall through to text placeholder
         }
       }
-      doc.font('Helvetica').fontSize(5.2).text(`Photo ${index + 1}`, px + 2, y + 10, {
+      doc.font('Helvetica').fontSize(5.2).text('Photo unavailable', px + 2, y + 10, {
         width: cellWidth - 4,
         align: 'center',
       });
     });
-    if (photos.length > visible.length) {
-      doc.font('Helvetica').fontSize(5.4).text(`+${photos.length - visible.length}`, x, y + height - 7, {
-        width,
-        align: 'right',
-      });
-    }
   }
 
   private writeLevelClosureSignature(
@@ -2985,8 +2896,15 @@ export class SnagService {
   ) {
     const left = doc.page.margins.left;
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
-    const height = 58;
-    if (doc.y + height > doc.page.height - doc.page.margins.bottom) {
+    const identity = [
+      `Closed By: ${this.getUserDisplayName(closure?.closedBy)}`,
+      closure?.closedBy?.designation,
+      `Date: ${closure?.closedAt ? new Date(closure.closedAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '-'}`,
+      `Remarks: ${this.formatPdfValue(closure?.remarks)}`,
+    ].filter(Boolean).join('\n');
+    doc.font('Helvetica').fontSize(6.5);
+    const height = Math.min(160, Math.max(58, doc.heightOfString(identity, { width: width / 2 - 12 }) + 28));
+    if (doc.y + height + 4 > doc.page.height - doc.page.margins.bottom) {
       doc.addPage();
     }
     const y = doc.y + 4;
@@ -2995,10 +2913,10 @@ export class SnagService {
       width: width / 2,
     });
     doc.font('Helvetica').fontSize(6.5).text(
-      `Closed By: ${this.getUserDisplayName(closure?.closedBy)}\nDate: ${this.formatDate(closure?.closedAt)}\nRemarks: ${this.formatPdfValue(closure?.remarks)}`,
+      identity,
       left + 8,
       y + 22,
-      { width: width / 2 - 12 },
+      { width: width / 2 - 12, height: height - 25, ellipsis: true },
     );
     const signature = closure?.signatureData;
     const signaturePath = this.resolveUploadPath(signature);
@@ -3061,7 +2979,7 @@ export class SnagService {
     const left = doc.page.margins.left;
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const height = 88;
-    if (doc.y + height > doc.page.height - doc.page.margins.bottom) {
+    if (doc.y + height + 12 > doc.page.height - doc.page.margins.bottom) {
       doc.addPage();
     }
     const y = doc.y + 12;
@@ -3301,7 +3219,7 @@ export class SnagService {
     );
   }
 
-  private async reopenRoundForAdditionalSnags(round: SnagRound) {
+  private async reopenRoundForAdditionalSnags(round: SnagRound, rounds: Repository<SnagRound>) {
     round.snagPhaseStatus = SnagRoundSnagPhaseStatus.OPEN;
     round.snagSubmittedAt = null;
     round.snagSubmittedById = null;
@@ -3310,14 +3228,7 @@ export class SnagService {
     round.desnagReleasedAt = null;
     round.desnagReleaseComments =
       'Additional snag point raised before final closure';
-    await this.snagRoundRepo.save(round);
-
-    const approvals = await this.approvalRepo.find({
-      where: { snagRoundId: round.id },
-    });
-    if (approvals.length) {
-      await this.approvalRepo.delete(approvals.map((approval) => approval.id));
-    }
+    await rounds.save(round);
   }
 
   private async openNextRoundWithCarryForward(
@@ -3340,8 +3251,9 @@ export class SnagService {
     checklistItemId: string,
     snagItemId: number,
     userId: number,
+    lists = this.snagListRepo,
   ) {
-    const snagList = await this.snagListRepo.findOne({
+    const snagList = await lists.findOne({
       where: { id: snagListId },
     });
     if (!snagList) return;
@@ -3362,7 +3274,7 @@ export class SnagService {
     });
 
     if (changed) {
-      await this.snagListRepo.save(snagList);
+      await lists.save(snagList);
     }
   }
 
@@ -3495,11 +3407,12 @@ export class SnagService {
     snagItemId: number,
     urls: string[],
     type: SnagPhotoType,
+    photos = this.snagPhotoRepo,
   ) {
     if (!urls.length) return;
-    await this.snagPhotoRepo.save(
+    await photos.save(
       urls.map((url) =>
-        this.snagPhotoRepo.create({
+        photos.create({
           snagItemId,
           type,
           fileUrl: url,

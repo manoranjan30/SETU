@@ -154,10 +154,24 @@ class SnagProcessActivity extends Equatable {
 
   factory SnagProcessActivity.fromJson(Map<String, dynamic> j) {
     final activity = j['activity'] as Map<String, dynamic>?;
+    String? nonEmpty(dynamic v) {
+      final s = v?.toString().trim();
+      return (s == null || s.isEmpty) ? null : s;
+    }
+
     return SnagProcessActivity(
       id: j['id'] as int? ?? 0,
       activityId: j['activityId'] as int? ?? 0,
-      activityName: (activity?['name'] ?? activity?['activityName'] ?? 'Activity') as String,
+      // Snag activities configured on the web are often *custom* (typed
+      // name, no linked checklist activity): the name is in
+      // `customActivityName` and `activity` is null. Reading only
+      // `activity.name` made every such row show as "Activity".
+      activityName: nonEmpty(j['customActivityName']) ??
+          nonEmpty(activity?['activityName']) ??
+          nonEmpty(activity?['name']) ??
+          nonEmpty(j['activityName']) ??
+          nonEmpty(j['name']) ??
+          'Activity',
       commonPoints: (j['commonPoints'] as List<dynamic>?)
               ?.map((e) => SnagCommonPoint.fromJson(e as Map<String, dynamic>))
               .where((p) => p.title.isNotEmpty)

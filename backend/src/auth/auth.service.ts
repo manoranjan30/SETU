@@ -6,16 +6,21 @@ import {
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
-import { randomInt } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { expandPermissions } from './permission-config';
 import { ProjectAssignmentService } from '../projects/project-assignment.service';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
 import { Role } from '../roles/role.entity';
 import { AuthOtpChallenge } from './entities/auth-otp-challenge.entity';
 import { SystemSettingsService } from '../common/system-settings.service';
 import { EmailDeliveryService } from './email-delivery.service';
+import { AuthRefreshToken } from './entities/auth-refresh-token.entity';
+import { User } from '../users/user.entity';
+
+const DAY_SECONDS = 86400;
+const VALIDATED_PASSWORD = Symbol('validated password hash');
 
 @Injectable()
 export class AuthService {
@@ -34,30 +39,21 @@ export class AuthService {
   ) {}
 
   async validateUser(username: string, pass: string): Promise<any> {
-    console.log(`[AuthService] Validating user: '${username}'`);
     const user = await this.usersService.findOne(username);
 
     if (!user) {
-      console.log(`[AuthService] User not found in DB: '${username}'`);
       return null;
     }
 
     if (!user.isActive) {
-      console.log(`[AuthService] User '${username}' is deactivated.`);
       throw new UnauthorizedException('User account is deactivated');
     }
 
-    console.log(`[AuthService] User found: ${user.id} / ${user.username}`);
-    console.log(
-      `[AuthService] Stored Hash: ${user.passwordHash?.substring(0, 10)}...`,
-    );
-
     const isMatch = await bcrypt.compare(pass, user.passwordHash);
-    console.log(`[AuthService] Password '${pass}' match result: ${isMatch}`);
 
     if (isMatch) {
       const { passwordHash, ...result } = user;
-      return result;
+      return { ...result, [VALIDATED_PASSWORD]: passwordHash };
     }
 
     return null;
@@ -81,20 +77,26 @@ export class AuthService {
   async login(
     user: any,
     requestMeta?: { ipAddress?: string | null; userAgent?: string | null },
+    rememberMe = false,
   ) {
     const otpEnabled = await this.settingsService.getSettingBool(
       'AUTH_EMAIL_OTP_ENABLED',
     );
-    if (otpEnabled && !this.isAdminUser(user)) {
-      return this.createEmailOtpChallenge(user, requestMeta);
-    }
-
-    return this.issueLoginToken(user);
+    const requireOtp = otpEnabled && !this.isAdminUser(user);
+    if (requireOtp) return this.createEmailOtpChallenge(user, requestMeta, rememberMe);
+    return this.otpRepo.manager.transaction(async (manager) => {
+      const current = await this.lockUser(manager, user.id);
+      if (!current?.isActive || current.passwordHash !== user[VALIDATED_PASSWORD]) {
+        throw new UnauthorizedException('Please log in again');
+      }
+      return this.issueSession(manager, current, rememberMe);
+    });
   }
 
   private async createEmailOtpChallenge(
     user: any,
     requestMeta?: { ipAddress?: string | null; userAgent?: string | null },
+    rememberMe = false,
   ) {
     const email = String(user.email || '').trim();
     if (!email) {
@@ -114,8 +116,13 @@ export class AuthService {
     const otpHash = await bcrypt.hash(otp, 10);
     const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
 
-    const challenge = await this.otpRepo.save(
-      this.otpRepo.create({
+    const challenge = await this.otpRepo.manager.transaction(async (manager) => {
+      const current = await this.lockUser(manager, user.id);
+      if (!current?.isActive || current.passwordHash !== user[VALIDATED_PASSWORD]) {
+        throw new UnauthorizedException('Please log in again');
+      }
+      const challenges = manager.getRepository(AuthOtpChallenge);
+      return challenges.save(challenges.create({
         userId: user.id,
         deliveryChannel: 'EMAIL',
         destination: email,
@@ -123,10 +130,11 @@ export class AuthService {
         expiresAt,
         consumedAt: null,
         attemptCount: 0,
+        rememberMe,
         requestIp: requestMeta?.ipAddress || null,
         userAgent: requestMeta?.userAgent || null,
-      }),
-    );
+      }));
+    });
 
     await this.emailDeliveryService.sendLoginOtp(email, otp, ttlMinutes);
 
@@ -141,34 +149,124 @@ export class AuthService {
   }
 
   async verifyEmailOtp(challengeId: string, otp: string) {
-    const challenge = await this.otpRepo.findOne({
-      where: { id: challengeId },
-      relations: ['user', 'user.roles', 'user.roles.permissions', 'user.permissions'],
-    });
-    if (!challenge || challenge.consumedAt) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(challengeId)) {
       throw new UnauthorizedException('Invalid or already used OTP challenge.');
     }
-    if (new Date() > new Date(challenge.expiresAt)) {
-      throw new UnauthorizedException('OTP expired. Please login again.');
-    }
-    if (challenge.attemptCount >= 5) {
-      throw new UnauthorizedException('Too many OTP attempts. Please login again.');
-    }
-
-    const matches = await bcrypt.compare(String(otp || '').trim(), challenge.otpHash);
-    challenge.attemptCount += 1;
-    if (!matches) {
-      await this.otpRepo.save(challenge);
-      throw new UnauthorizedException('Invalid OTP.');
-    }
-
-    challenge.consumedAt = new Date();
-    await this.otpRepo.save(challenge);
-    const { passwordHash, ...user } = challenge.user as any;
-    return this.issueLoginToken(user);
+    const result = await this.otpRepo.manager.transaction(async (manager) => {
+      const challenges = manager.getRepository(AuthOtpChallenge);
+      const candidate = await challenges.findOneBy({ id: challengeId });
+      if (!candidate) throw new UnauthorizedException('Invalid OTP challenge.');
+      const user = await this.lockUser(manager, candidate.userId);
+      const challenge = await challenges.findOneBy({ id: challengeId });
+      if (!user?.isActive || !challenge || challenge.consumedAt) {
+        throw new UnauthorizedException('Invalid or already used OTP challenge.');
+      }
+      if (Date.now() >= challenge.expiresAt.getTime()) {
+        throw new UnauthorizedException('OTP expired. Please login again.');
+      }
+      if (challenge.attemptCount >= 5) {
+        throw new UnauthorizedException('Too many OTP attempts. Please login again.');
+      }
+      const matches = await bcrypt.compare(otp.trim(), challenge.otpHash);
+      await challenges.update(challengeId, {
+        attemptCount: challenge.attemptCount + 1,
+        ...(matches ? { consumedAt: new Date() } : {}),
+      });
+      return matches ? this.issueSession(manager, user, challenge.rememberMe) : null;
+    });
+    if (!result) throw new UnauthorizedException('Invalid OTP.');
+    return result;
   }
 
-  private async issueLoginToken(user: any) {
+  private lockUser(manager: EntityManager, id: number) {
+    return manager.getRepository(User).findOne({
+      where: { id },
+      lock: { mode: 'for_no_key_update' },
+    });
+  }
+
+  private tokenHash(token: unknown) {
+    return typeof token === 'string' && /^[0-9a-f]{64}$/.test(token)
+      ? createHash('sha256').update(token).digest('hex')
+      : null;
+  }
+
+  async refresh(token: unknown) {
+    const tokenHash = this.tokenHash(token);
+    if (!tokenHash) throw new UnauthorizedException('Invalid refresh token');
+    const result = await this.otpRepo.manager.transaction(async (manager) => {
+      const sessions = manager.getRepository(AuthRefreshToken);
+      const candidate = await sessions.findOneBy({ tokenHash });
+      if (!candidate) return null;
+      const user = await this.lockUser(manager, candidate.userId);
+      if (!user?.isActive) return null;
+      const session = await sessions.findOneBy({ tokenHash });
+      const now = new Date();
+      if (!session || session.expiresAt <= now) return null;
+      if (session.rotatedAt) {
+        await sessions.update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: now });
+        return null;
+      }
+      if (session.revokedAt) return null;
+      const next = await this.issueSession(manager, user, session.rememberMe);
+      await sessions.update(tokenHash, { revokedAt: now, rotatedAt: now });
+      return next;
+    });
+    if (!result) throw new UnauthorizedException('Refresh token invalid or expired');
+    return result;
+  }
+
+  async logout(token: unknown) {
+    const tokenHash = this.tokenHash(token);
+    if (!tokenHash) return;
+    await this.otpRepo.manager.transaction(async (manager) => {
+      const sessions = manager.getRepository(AuthRefreshToken);
+      const candidate = await sessions.findOneBy({ tokenHash });
+      if (!candidate || !(await this.lockUser(manager, candidate.userId))) return;
+      await sessions.update({ tokenHash, revokedAt: IsNull() }, { revokedAt: new Date() });
+    });
+  }
+
+  private async issueSession(manager: EntityManager, account: User, rememberMe: boolean) {
+    const user = await manager.getRepository(User).findOneOrFail({
+      where: { id: account.id },
+      relations: ['roles', 'roles.permissions', 'permissions'],
+    });
+    const tempUser = user.isTempUser
+      ? await this.tempUserRepo.findOne({
+          where: { user: { id: user.id } },
+          relations: ['tempRoleTemplate', 'workOrder'],
+          order: { id: 'DESC' },
+        })
+      : null;
+    const response = await this.issueLoginToken(user, tempUser, rememberMe);
+    const token = randomBytes(32).toString('hex');
+    await manager.getRepository(AuthRefreshToken).insert({
+      tokenHash: this.tokenHash(token)!,
+      userId: user.id,
+      rememberMe,
+      expiresAt: new Date(Date.now() + response.refresh_expires_in * 1000),
+    });
+    return { ...response, refresh_token: token };
+  }
+
+  private async issueLoginToken(user: User, activeTempUser: TempUser | null, rememberMe: boolean) {
+    let accessSeconds = DAY_SECONDS;
+    let refreshSeconds = (rememberMe ? 30 : 1) * DAY_SECONDS;
+    if (user.isTempUser) {
+      const workOrder = activeTempUser?.workOrder;
+      const remainingSeconds = Math.floor((Math.min(
+        activeTempUser?.expiryDate ? new Date(activeTempUser.expiryDate).getTime() : NaN,
+        workOrder?.orderValidityEnd ? new Date(workOrder.orderValidityEnd).getTime() : NaN,
+      ) - Date.now()) / 1000);
+      if (activeTempUser?.status !== 'ACTIVE' ||
+          !workOrder || !['ACTIVE', 'IN_PROGRESS'].includes(workOrder.status) ||
+          !Number.isFinite(remainingSeconds) || remainingSeconds <= 0) {
+        throw new UnauthorizedException('TEMP_EXPIRED');
+      }
+      accessSeconds = Math.min(8 * 3600, remainingSeconds);
+      refreshSeconds = Math.min(refreshSeconds, remainingSeconds);
+    }
     // Flatten permissions from all roles
     const rawPermissions = new Set<string>();
     if (user.permissions) {
@@ -198,12 +296,6 @@ export class AuthService {
     });
 
     if (user.isTempUser) {
-      const activeTempUser = await this.tempUserRepo.findOne({
-        where: { user: { id: user.id }, status: 'ACTIVE' },
-        relations: ['tempRoleTemplate'],
-        order: { id: 'DESC' },
-      });
-
       if (activeTempUser && assignedProjectIds.length === 0) {
         await this.ensureTempUserProjectAssignment(activeTempUser);
         assignments = await this.assignmentService.getUserAssignments(user.id);
@@ -236,13 +328,10 @@ export class AuthService {
       isFirstLogin: user.isFirstLogin,
     };
 
-    const tokenOptions: any = {};
-    if (user.isTempUser) {
-      tokenOptions.expiresIn = '8h';
-    }
-
     return {
-      access_token: this.jwtService.sign(payload, tokenOptions),
+      access_token: this.jwtService.sign(payload, { expiresIn: accessSeconds }),
+      expires_in: accessSeconds,
+      refresh_expires_in: refreshSeconds,
       user: {
         id: user.id,
         username: user.username,

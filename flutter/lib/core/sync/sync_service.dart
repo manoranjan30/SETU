@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:drift/drift.dart';
 import 'package:dio/dio.dart';
 import 'package:logger/logger.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/network/network_info.dart';
@@ -77,8 +78,54 @@ class SyncService {
   /// Processes progress entries, daily logs, and both the generic and
   /// quality-specific sync queues in sequence. Returns a [SyncResult]
   /// summarising how many items were synced or failed.
+  /// The pass currently running, if any. Two overlapping passes (a bloc's
+  /// save + the connectivity listener / periodic retry) would both send the
+  /// same queue rows — on weak signal that produces duplicate submissions —
+  /// so passes are serialised.
+  Future<SyncResult>? _inFlight;
+
+  /// Set when a pass stopped early because the network dropped / timed out
+  /// (weak signal) or the session expired. Items stay queued untouched.
+  bool _pausedForNetwork = false;
+
   Future<SyncResult> syncAll({int? projectId}) async {
+    // Wait for any running pass, then start a fresh one so items enqueued
+    // after that pass selected its rows are still sent now.
+    while (_inFlight != null) {
+      try {
+        await _inFlight;
+      } catch (_) {}
+    }
+    final pass = _syncAllOnce(projectId: projectId);
+    _inFlight = pass;
+    try {
+      return await pass;
+    } finally {
+      if (identical(_inFlight, pass)) _inFlight = null;
+    }
+  }
+
+  /// True when [e] means "could not talk to the server" rather than "the
+  /// server rejected this data": no response (offline, weak-signal timeout,
+  /// connection reset) or an expired session (401). Such failures must never
+  /// burn an item's retry budget or mark it as a permanent error.
+  static bool isConnectivityFailure(Object e) {
+    if (e is DioException) {
+      final code = e.response?.statusCode;
+      // 502/503/504 come from a proxy/gateway when the backend itself is
+      // down or restarting — "unreachable", not a verdict on the data.
+      return e.response == null ||
+          code == 401 ||
+          code == 502 ||
+          code == 503 ||
+          code == 504;
+    }
+    return e is SocketException || e is HttpException;
+  }
+
+  Future<SyncResult> _syncAllOnce({int? projectId}) async {
     final result = SyncResult();
+    _pausedForNetwork = false;
 
     // Check connectivity first — no point building payloads or updating
     // row state if we know there is no network.
@@ -96,28 +143,40 @@ class SyncService {
       result.progressSynced = progressResult.synced;
       result.progressFailed = progressResult.failed;
 
+      // Each stage is skipped once the network has dropped — every request
+      // would just wait out its own timeout on a dead/weak link.
+
       // Sync daily logs
-      final logsResult = await _syncDailyLogs();
-      result.logsSynced = logsResult.synced;
-      result.logsFailed = logsResult.failed;
+      if (!_pausedForNetwork) {
+        final logsResult = await _syncDailyLogs();
+        result.logsSynced = logsResult.synced;
+        result.logsFailed = logsResult.failed;
+      }
 
       // Process sync queue (general)
-      await _processSyncQueue();
+      if (!_pausedForNetwork) await _processSyncQueue();
 
       // Process quality-specific queue items
-      await _processQualityQueue();
+      if (!_pausedForNetwork) await _processQualityQueue();
 
       // Pull server changes (delta sync) — runs after push to avoid overwriting
       // data we just uploaded.
-      if (projectId != null) {
+      if (projectId != null && !_pausedForNetwork) {
         await _deltaSync(projectId);
       }
 
-      result.success = true;
+      // A network pause means some items were NOT sent — callers show
+      // "saved offline, will sync automatically" instead of "submitted".
+      result.success = !_pausedForNetwork;
+      if (_pausedForNetwork) {
+        result.error = 'Weak or no network — saved on this phone, will sync automatically';
+      }
 
       // Determine the post-sync UI state based on what remains in the queue.
       final pendingCount = await getPendingSyncCount();
-      if (pendingCount > 0) {
+      if (_pausedForNetwork) {
+        _updateStatus(SyncStatusInfo.partial(pendingCount));
+      } else if (pendingCount > 0) {
         // Some items could not be synced this cycle (e.g. hit the 100-item
         // cap) — show a "partial" badge so the user knows to expect another
         // sync attempt.
@@ -147,10 +206,13 @@ class SyncService {
     // Include rows in `syncing` state in case the app was killed mid-sync —
     // those rows need to be retried because we cannot know if the server
     // received the previous request.
+    // `failed` (transient 5xx) rows are included too — previously they were
+    // only picked up again after a manual "Retry", so they sat forever.
     final pendingEntries = await (_database.select(_database.progressEntries)
           ..where((t) =>
               t.syncStatus.equals(SyncStatus.pending.value) |
-              t.syncStatus.equals(SyncStatus.syncing.value))
+              t.syncStatus.equals(SyncStatus.syncing.value) |
+              t.syncStatus.equals(SyncStatus.failed.value))
           ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]) // FIFO
           ..limit(100)) // Cap per cycle to stay responsive
         .get();
@@ -244,11 +306,21 @@ class SyncService {
         );
 
         result.synced++;
-      } on DioException catch (e) {
-        await _handleSyncError(entry.id, e, 'progress');
-        result.failed++;
       } catch (e) {
-        await _handleSyncError(entry.id, e, 'progress');
+        if (isConnectivityFailure(e)) {
+          // Weak/no signal or expired session: put the row back exactly as
+          // it was (pending, same retry budget) and stop this pass.
+          await (_database.update(_database.progressEntries)
+                ..where((t) => t.id.equals(entry.id)))
+              .write(ProgressEntriesCompanion(
+            syncStatus: Value(SyncStatus.pending.value),
+          ));
+          _pausedForNetwork = true;
+          _logger.w('Progress sync paused (network) at entry ${entry.id}');
+          break;
+        }
+        await _handleSyncError(entry.id, e, 'progress',
+            retryCount: entry.retryCount);
         result.failed++;
         _logger.e('Failed to sync progress entry ${entry.id}', error: e);
       }
@@ -267,7 +339,8 @@ class SyncService {
     final pendingLogs = await (_database.select(_database.dailyLogs)
           ..where((t) =>
               t.syncStatus.equals(SyncStatus.pending.value) |
-              t.syncStatus.equals(SyncStatus.syncing.value))
+              t.syncStatus.equals(SyncStatus.syncing.value) |
+              t.syncStatus.equals(SyncStatus.failed.value))
           ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
           ..limit(100))
         .get();
@@ -315,10 +388,17 @@ class SyncService {
         );
 
         result.synced++;
-      } on DioException catch (e) {
-        await _handleDailyLogSyncError(log.id, e);
-        result.failed++;
       } catch (e) {
+        if (isConnectivityFailure(e)) {
+          await (_database.update(_database.dailyLogs)
+                ..where((t) => t.id.equals(log.id)))
+              .write(DailyLogsCompanion(
+            syncStatus: Value(SyncStatus.pending.value),
+          ));
+          _pausedForNetwork = true;
+          _logger.w('Daily log sync paused (network) at log ${log.id}');
+          break;
+        }
         await _handleDailyLogSyncError(log.id, e);
         result.failed++;
         _logger.e('Failed to sync daily log ${log.id}', error: e);
@@ -337,7 +417,8 @@ class SyncService {
   ///   the row as [SyncStatus.error] and surface it to the user.
   /// - 5xx / network → transient failure. We mark the row as
   ///   [SyncStatus.failed] so that the next sync cycle retries it.
-  Future<void> _handleSyncError(int entryId, dynamic error, String type) async {
+  Future<void> _handleSyncError(int entryId, dynamic error, String type,
+      {int retryCount = 0}) async {
     if (error is DioException) {
       final statusCode = error.response?.statusCode;
 
@@ -348,18 +429,15 @@ class SyncService {
         return;
       }
 
-      // 5xx errors or network errors — retry with backoff.
-      // Note: `retryCount` is set to 1 here rather than incremented because
-      // the update DSL does not support `SET retry_count = retry_count + 1`
-      // directly; the increment logic relies on the current DB value being
-      // read before the write in the calling loop.
+      // 5xx — retry on later passes; the caller passes the row's current
+      // count so the [maxRetryAttempts] cap actually works.
       await (_database.update(_database.progressEntries)
             ..where((t) => t.id.equals(entryId)))
           .write(
         ProgressEntriesCompanion(
           syncStatus: Value(SyncStatus.failed.value),
           syncError: Value(error.toString()),
-          retryCount: const Value(1), // Increment will be handled by query
+          retryCount: Value(retryCount + 1),
         ),
       );
     } else {
@@ -533,6 +611,14 @@ class SyncService {
               ..where((t) => t.id.equals(item.id)))
             .go();
       } catch (e) {
+        if (isConnectivityFailure(e)) {
+          // Weak/no signal — keep the retry budget, try again next pass.
+          await (_database.update(_database.syncQueue)
+                ..where((t) => t.id.equals(item.id)))
+              .write(SyncQueueCompanion(lastAttemptAt: Value(DateTime.now())));
+          _pausedForNetwork = true;
+          break;
+        }
         // Update retry info so the next sync cycle knows how many times this
         // item has been attempted and when it was last tried.
         await (_database.update(_database.syncQueue)
@@ -1046,10 +1132,11 @@ class SyncService {
         // No response at all (offline / timeout) or an expired session is
         // not a verdict on the payload — keep the item's retry budget intact
         // and stop this pass; the remaining items would fail the same way.
-        if (e.response == null || statusCode == 401) {
+        if (isConnectivityFailure(e)) {
           await (_database.update(_database.syncQueue)
                 ..where((t) => t.id.equals(item.id)))
               .write(SyncQueueCompanion(lastAttemptAt: Value(DateTime.now())));
+          _pausedForNetwork = true;
           _logger.w('Quality sync paused (${statusCode == 401 ? 'session expired' : 'no connection'}) at ${item.entityType} #${item.id}');
           break;
         }
@@ -1088,6 +1175,12 @@ class SyncService {
           );
         }
       } catch (e) {
+        if (isConnectivityFailure(e)) {
+          // Socket error raised outside Dio (e.g. while reading a photo
+          // upload stream) — same as no connection.
+          _pausedForNetwork = true;
+          break;
+        }
         // Non-Dio error (e.g. JSON parse failure) — increment retry count
         // and store the error message for debugging.
         await (_database.update(_database.syncQueue)
@@ -1159,7 +1252,7 @@ class SyncService {
   Future<void> _deltaSync(int projectId) async {
     if (!await _networkInfo.isConnected) return;
 
-    final cursors = await DeltaSyncCursors.create();
+    final cursors = await DeltaSyncCursors.create(projectId: projectId);
 
     // ── Progress delta ──────────────────────────────────────────────────────
     try {
@@ -1306,7 +1399,15 @@ class SyncService {
         .get()
         .then((list) => list.length);
 
-    return progressCount + logsCount;
+    // Queue rows (quality, EHS, snag, …) that exhausted their retries or
+    // were rejected by the server. Previously not counted at all, so the
+    // Sync Queue header said "All Synced" while these sat unsynced.
+    final queueErrors = await (_database.select(_database.syncQueue)
+          ..where((t) => t.retryCount.isBiggerOrEqualValue(maxRetryAttempts)))
+        .get()
+        .then((list) => list.length);
+
+    return progressCount + logsCount + queueErrors;
   }
 
   /// Retry failed syncs.
@@ -1375,6 +1476,16 @@ class SyncService {
     await syncAll();
   }
 
+  /// Queue rows still waiting to reach the server whose entity type starts
+  /// with [prefix], oldest first — screens overlay these on server/cached
+  /// data so offline work stays visible after a reload.
+  Future<List<SyncQueueData>> pendingQueueItems({required String prefix}) {
+    return (_database.select(_database.syncQueue)
+          ..where((t) => t.entityType.like('$prefix%'))
+          ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+        .get();
+  }
+
   /// Gives a [SyncQueue] row a fresh retry budget and syncs immediately —
   /// for items that hit [maxRetryAttempts] or were rejected before a
   /// backend fix was deployed.
@@ -1429,13 +1540,22 @@ class SyncService {
     bool deleteAfterUpload = false,
   }) async {
     final resolved = <String>[];
+    final uploaded = await _loadUploadedPhotoMap();
     for (final entry in rawPhotos) {
       final path = entry as String;
       if (path.startsWith('/') || path.startsWith('file://')) {
         final localPath = path.replaceFirst('file://', '');
+        // Uploaded on an earlier attempt whose parent request then failed
+        // (e.g. signal dropped between photo 2 and photo 3) — reuse the URL
+        // instead of losing the photo because its local file was deleted.
+        final known = uploaded[localPath];
+        if (known != null) {
+          resolved.add(known);
+          continue;
+        }
         if (!File(localPath).existsSync()) {
-          // Already uploaded by an earlier attempt or removed — retrying
-          // forever on a missing file would block the critical record.
+          // Removed and never uploaded — retrying forever on a missing file
+          // would block the critical record.
           _logger.w('Skipping missing local photo: $localPath');
           continue;
         }
@@ -1446,6 +1566,8 @@ class SyncService {
               result['url'] as String? ?? result['path'] as String? ?? '';
           if (url.isNotEmpty) {
             resolved.add(url);
+            // Persist BEFORE deleting the file — survives app restarts.
+            await _rememberUploadedPhoto(uploaded, localPath, url);
             if (deleteAfterUpload) {
               try {
                 await File(localPath).delete();
@@ -1463,6 +1585,35 @@ class SyncService {
       }
     }
     return resolved;
+  }
+
+  static const _kUploadedPhotoMap = 'sync_uploaded_photo_map_v1';
+  static const _maxUploadedPhotoEntries = 3000;
+
+  Future<Map<String, String>> _loadUploadedPhotoMap() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kUploadedPhotoMap);
+      if (raw == null) return <String, String>{};
+      return Map<String, String>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  Future<void> _rememberUploadedPhoto(
+      Map<String, String> map, String localPath, String url) async {
+    map[localPath] = url;
+    // Insertion-ordered map: drop the oldest entries beyond the cap.
+    while (map.length > _maxUploadedPhotoEntries) {
+      map.remove(map.keys.first);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kUploadedPhotoMap, jsonEncode(map));
+    } catch (e) {
+      _logger.w('Could not persist uploaded photo map: $e');
+    }
   }
 }
 

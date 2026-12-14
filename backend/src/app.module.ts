@@ -45,6 +45,8 @@ import { SystemSetting } from './common/entities/system-setting.entity';
 import { ExportPreset } from './common/entities/export-preset.entity';
 import { ExportHistory } from './common/entities/export-history.entity';
 import { AuthOtpChallenge } from './auth/entities/auth-otp-challenge.entity';
+import { AuthRefreshToken } from './auth/entities/auth-refresh-token.entity';
+import { SnagCreateOperation } from './snag/entities/snag-create-operation.entity';
 import { PlanningModule } from './planning/planning.module';
 import { WoActivityPlan } from './planning/entities/wo-activity-plan.entity';
 import { RecoveryPlan } from './planning/entities/recovery-plan.entity';
@@ -400,6 +402,8 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
         DrawingOpenReceipt,
         SystemSetting,
         AuthOtpChallenge,
+        AuthRefreshToken,
+        SnagCreateOperation,
         // WorkDoc
         Vendor,
         WorkOrder,

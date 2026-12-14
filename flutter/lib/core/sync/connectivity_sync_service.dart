@@ -113,18 +113,11 @@ class ConnectivitySyncService extends ChangeNotifier {
     // the app was already online between auto-sync cycles. Also handles the
     // case where the server became reachable without a connectivity event
     // (e.g. backend started while device already had a network interface).
-    _retryTimer = Timer.periodic(const Duration(minutes: 5), (_) async {
-      if (_isSyncing || _pendingCount == 0) return;
-      if (!_isOnline) {
-        // Re-probe silently — server may have come back without interface change.
-        _networkInfo.invalidateProbe();
-        final reachable = await _networkInfo.isServerReachable;
-        if (!reachable) return;
-        _isOnline = true;
-        notifyListeners();
-      }
-      _logger.i('Periodic retry: syncing $_pendingCount pending items…');
-      syncNow();
+    // 2 minutes (was 5): on weak site signal the connection comes and goes
+    // without any interface-change event, so a short poll is what actually
+    // gets queued work up during a brief good-signal window.
+    _retryTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      syncIfPending();
     });
 
     _logger.i(
@@ -167,10 +160,7 @@ class ConnectivitySyncService extends ChangeNotifier {
       _logger.i('Connection restored (server confirmed). Triggering actions…');
 
       // 1. Sync any pending mutations up to the server.
-      if (_pendingCount > 0) {
-        _logger.i('Auto-syncing $_pendingCount pending items…');
-        await syncNow();
-      }
+      await syncIfPending();
 
       // 2. Pre-cache fresh server data for offline use (EPS tree, project list,
       //    etc.) so the next time the device goes offline the data is not stale.
@@ -274,6 +264,22 @@ class ConnectivitySyncService extends ChangeNotifier {
     }
   }
 
+  /// Syncs if anything is waiting in any queue. Re-reads the pending count
+  /// from the database first — blocs enqueue directly through [SyncService],
+  /// so the cached [_pendingCount] can be stale (it was 0 while items waited,
+  /// which silently disabled the periodic retry). Safe to call often.
+  Future<void> syncIfPending() async {
+    if (_isSyncing) return;
+    try {
+      _pendingCount = await _syncService.getPendingSyncCount();
+    } catch (_) {
+      return;
+    }
+    if (_pendingCount == 0) return;
+    _logger.i('Retry: $_pendingCount pending item(s) waiting — attempting sync');
+    await syncNow();
+  }
+
   Future<void> retryFailed() async {
     if (!_isOnline) {
       _logger.w('Cannot retry: offline');
@@ -287,6 +293,14 @@ class ConnectivitySyncService extends ChangeNotifier {
     _pendingCount = await _syncService.getPendingSyncCount();
     _errorCount = await _syncService.getErrorSyncCount();
     notifyListeners();
+  }
+
+  /// Re-reads pending/error counts from the database. Screens that show
+  /// sync status call this on open so the header always matches the list.
+  Future<void> refreshCounts() async {
+    try {
+      await _refreshCounts();
+    } catch (_) {}
   }
 
   /// Called when a new progress entry is saved locally.

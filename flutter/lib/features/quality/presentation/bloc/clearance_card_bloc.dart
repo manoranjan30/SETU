@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
@@ -471,6 +472,11 @@ class ClearanceCardBloc extends Bloc<ClearanceCardEvent, ClearanceCardState> {
   /// those messages are already written for end users. See
   /// docs/mobile-handoff-quality-card-approval-release-strategy.md.
   String _friendlyError(Object e) {
+    // SetuApiClient errors arrive as DioException wrapping the ApiException.
+    if (e is DioException && e.error is ApiException) e = e.error!;
+    if (e is DioException && e.response == null) {
+      return 'No connection or weak signal. Check your network and try again.';
+    }
     if (e is UnauthorizedException) {
       return 'Session expired. Please log in again.';
     }

@@ -16,7 +16,7 @@ export class UploadController {
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({
-        destination: './uploads',
+        destination: process.env.UPLOAD_DIR || './uploads',
         filename: (req, file, callback) => {
           const uniqueSuffix = uuid();
           callback(null, `${uniqueSuffix}${extname(file.originalname)}`);

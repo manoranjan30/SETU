@@ -93,6 +93,9 @@ dependencies:
   # App version / build number (for update checks)
   package_info_plus: ^8.0.0
 
+  # Google Play in-app updates (playstore flavor)
+  in_app_update: ^4.2.3
+
   # Utilities
   intl: ^0.18.1
   uuid: ^4.2.2

@@ -22,7 +22,8 @@ class MediaCleanupService {
   /// 150 MB is chosen to balance offline usability (photos needed for
   /// inspection evidence) against device storage constraints on lower-end
   /// Android devices common on construction sites.
-  static const _maxCacheBytes = 150 * 1024 * 1024; // 150 MB
+  // Raised from 150 MB so downloaded snag evidence photos survive.
+  static const _maxCacheBytes = 300 * 1024 * 1024; // 300 MB
 
   /// Temp upload files older than 3 days are certainly orphaned (failed uploads).
   ///

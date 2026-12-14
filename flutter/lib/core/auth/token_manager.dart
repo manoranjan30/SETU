@@ -1,4 +1,20 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+/// Outcome of a session renewal attempt.
+enum SessionRenewal {
+  /// A fresh access token was stored.
+  renewed,
+
+  /// Could not reach the server — keep the session, try again later.
+  offline,
+
+  /// The server refused (password changed, account disabled, OTP needed,
+  /// or no way to renew) — the user must log in again.
+  rejected,
+}
 
 /// Manages JWT tokens using platform-secure storage (Android Keystore /
 /// iOS Keychain via [FlutterSecureStorage]).
@@ -51,7 +67,7 @@ class TokenManager {
   /// [SetuApiClient] calls this before every request to attach the
   /// Authorization header.
   Future<String?> getAccessToken() async {
-    return await _secureStorage.read(key: _accessTokenKey);
+    return await _safeRead(_accessTokenKey);
   }
 
   /// Retrieves the stored JWT refresh token, or null if none exists.
@@ -59,7 +75,7 @@ class TokenManager {
   /// Currently unused in production — kept for when token refresh is
   /// implemented in [refreshToken].
   Future<String?> getRefreshToken() async {
-    return await _secureStorage.read(key: _refreshTokenKey);
+    return await _safeRead(_refreshTokenKey);
   }
 
   /// Returns the numeric user ID that was stored at login time.
@@ -78,7 +94,7 @@ class TokenManager {
   /// as expired before the server would actually reject them — this avoids
   /// in-flight requests failing mid-operation when the clock is tight.
   Future<bool> isTokenExpired() async {
-    final expiryStr = await _secureStorage.read(key: _tokenExpiryKey);
+    final expiryStr = await _safeRead(_tokenExpiryKey);
     if (expiryStr == null) return true; // No expiry stored → treat as expired
 
     try {
@@ -103,36 +119,132 @@ class TokenManager {
     return !isExpired;
   }
 
-  /// Attempts to obtain a new access token using the stored refresh token.
-  ///
-  /// **Currently stubbed** — always returns false.  The intent is that when
-  /// a backend refresh endpoint (`POST /auth/refresh`) is available, this
-  /// method will call it, persist the new token via [updateAccessToken], and
-  /// return true.  Until then, any expired session requires re-login.
-  Future<bool> refreshToken() async {
-    final refreshToken = await getRefreshToken();
-    if (refreshToken == null) return false; // No refresh token stored
+  // ── Keep me logged in ─────────────────────────────────────────────────────
 
-    try {
-      // TODO: Call the refresh token API endpoint
-      // For now, return false to trigger re-login
-      // In production, this would call the backend's refresh endpoint
-      return false;
-    } catch (e) {
-      return false;
+  static const String _keepLoggedInKey = 'setu_keep_logged_in';
+  static const String _savedUsernameKey = 'setu_saved_username';
+  static const String _savedPasswordKey = 'setu_saved_password';
+  static const String _cachedUserKey = 'setu_cached_user';
+
+  /// Renews the session (refresh token, or silent re-login with the saved
+  /// credentials). Installed by [AuthService], which owns the API client.
+  Future<SessionRenewal> Function()? renewer;
+
+  Future<SessionRenewal>? _renewing;
+
+  /// Fires when the session is definitively over (credentials rejected) so
+  /// the app can return to the login screen.
+  final StreamController<void> _expiredCtrl = StreamController<void>.broadcast();
+  Stream<void> get onSessionExpired => _expiredCtrl.stream;
+
+  void notifySessionExpired() {
+    if (!_expiredCtrl.isClosed) _expiredCtrl.add(null);
+  }
+
+  Future<bool> get keepLoggedIn async =>
+      (await _safeRead(_keepLoggedInKey)) == 'true';
+
+  /// Saves the "keep me logged in" choice. The password is only stored
+  /// (Android Keystore–encrypted) while the backend issues no refresh token —
+  /// see [storePasswordForRenewal].
+  Future<void> setKeepLoggedIn({
+    required bool keep,
+    required String username,
+    String? password,
+  }) async {
+    await _secureStorage.write(key: _keepLoggedInKey, value: keep.toString());
+    await _secureStorage.write(key: _savedUsernameKey, value: username);
+    if (keep && password != null && password.isNotEmpty) {
+      await _secureStorage.write(key: _savedPasswordKey, value: password);
+    } else {
+      await _secureStorage.delete(key: _savedPasswordKey);
     }
   }
 
-  /// Deletes all four stored token values.
-  ///
-  /// Called by [AuthService.logout].  After this, [isLoggedIn] returns false
-  /// and [getAccessToken] returns null, so no authenticated API calls can
-  /// be made until the user logs in again.
-  Future<void> clearTokens() async {
+  Future<void> forgetSavedPassword() =>
+      _secureStorage.delete(key: _savedPasswordKey);
+
+  Future<String?> getSavedUsername() => _safeRead(_savedUsernameKey);
+
+  Future<({String username, String password})?> getSavedCredentials() async {
+    final u = await _safeRead(_savedUsernameKey);
+    final p = await _safeRead(_savedPasswordKey);
+    if (u == null || u.isEmpty || p == null || p.isEmpty) return null;
+    return (username: u, password: p);
+  }
+
+  /// Last known user profile — lets the app open straight into the home
+  /// screen (even offline) instead of waiting on `/auth/profile`.
+  Future<void> cacheUserJson(String json) =>
+      _secureStorage.write(key: _cachedUserKey, value: json);
+
+  Future<String?> getCachedUserJson() => _safeRead(_cachedUserKey);
+
+  /// True when a session exists that should be resumed on app start: a
+  /// valid token, or an expired one with "keep me logged in" on (it is
+  /// renewed silently on the first request that needs it).
+  Future<bool> hasResumableSession() async {
+    if (await getAccessToken() == null) return false;
+    if (!await isTokenExpired()) return true;
+    return keepLoggedIn;
+  }
+
+  /// Obtains a new access token. Concurrent callers (several requests
+  /// hitting 401 together) share one renewal instead of logging in N times.
+  Future<SessionRenewal> renewSession() {
+    final running = _renewing;
+    if (running != null) return running;
+    final fn = renewer;
+    if (fn == null) return Future.value(SessionRenewal.rejected);
+    final f = fn().whenComplete(() => _renewing = null);
+    _renewing = f;
+    return f;
+  }
+
+  /// Backwards-compatible wrapper: true only when a new token was obtained.
+  Future<bool> refreshToken() async =>
+      (await renewSession()) == SessionRenewal.renewed;
+
+  Future<String?> _safeRead(String key) async {
+    try {
+      return await _secureStorage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deletes the session tokens. "Keep me logged in" credentials are kept
+  /// unless [includeSavedLogin] — an explicit logout passes true.
+  Future<void> clearTokens({bool includeSavedLogin = false}) async {
     await _secureStorage.delete(key: _accessTokenKey);
     await _secureStorage.delete(key: _refreshTokenKey);
     await _secureStorage.delete(key: _tokenExpiryKey);
     await _secureStorage.delete(key: _userIdKey);
+    if (includeSavedLogin) {
+      await _secureStorage.delete(key: _savedPasswordKey);
+      await _secureStorage.delete(key: _keepLoggedInKey);
+      await _secureStorage.delete(key: _cachedUserKey);
+    }
+  }
+
+  /// Seconds until the JWT's own `exp` claim, or null if it can't be read.
+  /// The backend sends no `expires_in`, so this is the only accurate source
+  /// (the old 8 h fallback logged users out while the token had 16 h left).
+  static int? secondsUntilJwtExpiry(String jwt) {
+    try {
+      final parts = jwt.split('.');
+      if (parts.length != 3) return null;
+      final payload = jsonDecode(
+              utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))))
+          as Map<String, dynamic>;
+      final exp = payload['exp'];
+      if (exp is! num) return null;
+      final expiry =
+          DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
+      return expiry.difference(DateTime.now()).inSeconds;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Replaces the access token and its expiry after a successful token refresh.

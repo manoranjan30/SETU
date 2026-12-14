@@ -10,9 +10,27 @@ void main() {
 
   setUp(() {
     mockAuthService = MockAuthService();
+    when(mockAuthService.onSessionExpired)
+        .thenAnswer((_) => const Stream<void>.empty());
+    // No cached profile → the bloc falls back to getProfile().
+    when(mockAuthService.getCachedUser()).thenAnswer((_) async => null);
   });
 
   AuthBloc buildBloc() => AuthBloc(authService: mockAuthService);
+
+  blocTest<AuthBloc, AuthState>(
+    'CheckAuthStatus opens from the cached profile without the network',
+    build: () {
+      when(mockAuthService.hasResumableSession()).thenAnswer((_) async => true);
+      when(mockAuthService.getCachedUser()).thenAnswer((_) async => fakeUser);
+      // Offline: the background refresh fails — must NOT log out.
+      when(mockAuthService.getProfile()).thenThrow(Exception('offline'));
+      return buildBloc();
+    },
+    act: (bloc) => bloc.add(CheckAuthStatus()),
+    expect: () => [isA<AuthLoading>(), isA<AuthAuthenticated>()],
+    verify: (bloc) => expect(bloc.state, isA<AuthAuthenticated>()),
+  );
 
   // ── 1. Initial state ─────────────────────────────────────────────────────
 
@@ -27,7 +45,7 @@ void main() {
   blocTest<AuthBloc, AuthState>(
     'CheckAuthStatus emits [AuthLoading, AuthAuthenticated] when isLoggedIn=true',
     build: () {
-      when(mockAuthService.isLoggedIn()).thenAnswer((_) async => true);
+      when(mockAuthService.hasResumableSession()).thenAnswer((_) async => true);
       when(mockAuthService.getProfile()).thenAnswer((_) async => fakeUser);
       return buildBloc();
     },
@@ -43,7 +61,7 @@ void main() {
   blocTest<AuthBloc, AuthState>(
     'CheckAuthStatus emits [AuthLoading, AuthUnauthenticated] when isLoggedIn=false',
     build: () {
-      when(mockAuthService.isLoggedIn()).thenAnswer((_) async => false);
+      when(mockAuthService.hasResumableSession()).thenAnswer((_) async => false);
       return buildBloc();
     },
     act: (bloc) => bloc.add(CheckAuthStatus()),
@@ -58,7 +76,7 @@ void main() {
   blocTest<AuthBloc, AuthState>(
     'CheckAuthStatus emits [AuthLoading, AuthUnauthenticated] when isLoggedIn throws',
     build: () {
-      when(mockAuthService.isLoggedIn())
+      when(mockAuthService.hasResumableSession())
           .thenThrow(Exception('storage error'));
       return buildBloc();
     },
@@ -74,7 +92,7 @@ void main() {
   blocTest<AuthBloc, AuthState>(
     'AuthAuthenticated carries user with correct username',
     build: () {
-      when(mockAuthService.isLoggedIn()).thenAnswer((_) async => true);
+      when(mockAuthService.hasResumableSession()).thenAnswer((_) async => true);
       when(mockAuthService.getProfile()).thenAnswer((_) async => fakeUser);
       return buildBloc();
     },

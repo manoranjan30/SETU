@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/api_endpoints.dart';
+import 'package:setu_mobile/core/auth/auth_service.dart';
+import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/core/theme/app_colors.dart';
 import 'package:setu_mobile/core/theme/app_dimensions.dart';
 import 'package:setu_mobile/features/auth/presentation/bloc/auth_bloc.dart';
@@ -31,6 +33,20 @@ class _LoginPageState extends State<LoginPage> {
   // Mirrors AuthLoading state to disable the form while a request is in-flight
   bool _isLoading = false;
 
+  // "Keep me logged in" — on by default for field users.
+  bool _keepLoggedIn = true;
+
+  @override
+  void initState() {
+    super.initState();
+    // Prefill the last username so a re-login is just the password.
+    if (!sl.isRegistered<AuthService>()) return;
+    sl<AuthService>().getSavedUsername().then((u) {
+      if (!mounted || u == null || u.isEmpty) return;
+      if (_usernameController.text.isEmpty) _usernameController.text = u;
+    }).catchError((_) {});
+  }
+
   @override
   void dispose() {
     // Release text-editing resources when the page is removed from the tree
@@ -46,6 +62,7 @@ class _LoginPageState extends State<LoginPage> {
       context.read<AuthBloc>().add(Login(
             username: _usernameController.text.trim(),
             password: _passwordController.text,
+            keepLoggedIn: _keepLoggedIn,
           ));
     }
   }
@@ -285,7 +302,25 @@ class _LoginPageState extends State<LoginPage> {
                               validator: (v) =>
                                   (v == null || v.isEmpty) ? 'Required' : null,
                             ),
-                            const SizedBox(height: 28),
+                            const SizedBox(height: 8),
+
+                            // ── Keep me logged in ─────────────────────────────
+                            CheckboxListTile(
+                              value: _keepLoggedIn,
+                              onChanged: _isLoading
+                                  ? null
+                                  : (v) => setState(
+                                      () => _keepLoggedIn = v ?? true),
+                              title: const Text('Keep me logged in'),
+                              subtitle: const Text(
+                                'Stay signed in on this phone until you log out',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                            ),
+                            const SizedBox(height: 16),
 
                             // ── Login button ──────────────────────────────────
                             SizedBox(

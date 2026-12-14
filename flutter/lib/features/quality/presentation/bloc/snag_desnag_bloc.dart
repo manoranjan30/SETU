@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/database/app_database.dart' show SyncQueueData;
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -485,7 +488,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
 
     try {
       final data = await _api.getSnagListDetail(event.projectId, event.snagListId!);
-      final list = SnagList.fromJson(data);
+      final list = await _withPendingQueue(SnagList.fromJson(data));
       _currentList = list;
       emit(SnagUnitDetailLoaded(list));
       final cache = await SnagOfflineCache.create();
@@ -495,7 +498,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
         final cache = await SnagOfflineCache.create();
         final cachedData = cache.readListDetail(event.snagListId!);
         if (cachedData != null) {
-          final list = SnagList.fromJson(cachedData);
+          final list = await _withPendingQueue(SnagList.fromJson(cachedData));
           _currentList = list;
           emit(SnagUnitDetailLoaded(list, isFromCache: true));
           return;
@@ -563,7 +566,12 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       throw StateError('No snag unit is open — call OpenSnagUnit first.');
     }
     final data = await _api.getSnagListDetail(projectId, list.id);
-    final refreshed = SnagList.fromJson(data);
+    // Keep the offline snapshot current, and keep queued offline work
+    // visible on top of the fresh server copy.
+    try {
+      await (await SnagOfflineCache.create()).saveListDetail(list.id, data);
+    } catch (_) {}
+    final refreshed = await _withPendingQueue(SnagList.fromJson(data));
     _currentList = refreshed;
     return refreshed;
   }
@@ -696,6 +704,8 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
           'priority': event.priority,
           if (event.linkedChecklistItemId != null) 'linkedChecklistItemId': event.linkedChecklistItemId,
           'beforePhotoUrls': photos,
+          // Local display only (offline overlay); sync replay ignores it.
+          'verifierLevelOrder': round.activeLevelOrder,
         };
     await _runMutation(
       emit,
@@ -720,24 +730,9 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
       journalPayload: payload,
       onOffline: () async {
         await _queue('snag_item_raise', list.id, payload(), operation: 'create');
-        final optimisticItem = SnagItem(
-          // Negative, timestamp-derived id — never collides with a real
-          // (positive, DB-assigned) item id. Replaced once the queued
-          // mutation lands and the unit is next re-fetched.
-          id: -DateTime.now().millisecondsSinceEpoch,
-          snagRoundId: round.id,
-          qualityRoomId: event.qualityRoomId,
-          roomLabel: event.roomLabel,
-          defectTitle: event.defectTitle,
-          defectDescription: event.defectDescription,
-          trade: event.trade,
-          vendorId: event.vendorId,
-          vendorName: event.vendorName,
-          priority: event.priority,
-          raisedAt: DateTime.now(),
-          isPendingSync: true,
-        );
-        return _withUpdatedRound(round.id, (r) => r.copyWith(items: [...r.items, optimisticItem]));
+        // Rebuild from the queue (same path as a reload) so the new point
+        // gets the same stable id it will have after refresh/re-open.
+        return _withPendingQueue(_currentList!);
       },
     );
   }
@@ -1023,6 +1018,145 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     );
   }
 
+  /// Re-applies every snag action still waiting in the offline [SyncQueue]
+  /// to [base] — a list fresh from the server or the offline cache.
+  ///
+  /// Without this, points raised offline (and offline rectify/close/hold)
+  /// existed only in this bloc's memory: pulling to refresh, or leaving and
+  /// re-opening the unit, showed the server copy without them, as if they
+  /// were lost. The queue is the durable source of truth, so rebuilding the
+  /// overlay from it survives navigation and app restarts. Once a row syncs
+  /// it is deleted from the queue and the server copy takes over.
+  Future<SnagList> _withPendingQueue(SnagList base) async {
+    List<SyncQueueData> rows;
+    try {
+      rows = await _syncService.pendingQueueItems(prefix: 'snag_');
+    } catch (_) {
+      return base;
+    }
+    if (rows.isEmpty) return base;
+
+    var list = base;
+    SnagList mapItems(Set<int> ids, SnagItem Function(SnagItem) f) {
+      final rounds = list.rounds.map((r) {
+        if (!r.items.any((i) => ids.contains(i.id))) return r;
+        return r.copyWith(
+            items: r.items.map((i) => ids.contains(i.id) ? f(i) : i).toList());
+      }).toList();
+      return list.copyWith(rounds: rounds);
+    }
+
+    int? asInt(dynamic v) => v is num ? v.toInt() : int.tryParse('$v');
+    Set<int> idsOf(dynamic v) =>
+        (v as List<dynamic>? ?? const []).map(asInt).whereType<int>().toSet();
+
+    for (final row in rows) {
+      Map<String, dynamic> p;
+      try {
+        p = jsonDecode(row.payload) as Map<String, dynamic>;
+      } catch (_) {
+        continue;
+      }
+      final at = row.createdAt;
+      switch (row.entityType) {
+        case 'snag_item_raise':
+          if (asInt(p['listId']) != list.id) break;
+          final rn = asInt(p['roundNumber']);
+          final round = list.rounds.where((r) => r.roundNumber == rn).firstOrNull ??
+              list.activeRound;
+          if (round == null) break;
+          // Stable id per queue row (negative = not yet on the server), so
+          // repeated overlays never duplicate the point.
+          final id = -row.id;
+          if (round.items.any((i) => i.id == id)) break;
+          // Only server-hosted photos — the evidence viewer resolves URLs
+          // against the server, so a phone-local path would show broken.
+          final photos = (p['beforePhotoUrls'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .where((u) => u.startsWith('http') || u.startsWith('/uploads'))
+              .toList();
+          final item = SnagItem(
+            id: id,
+            snagRoundId: round.id,
+            qualityRoomId: asInt(p['qualityRoomId']),
+            roomLabel: p['roomLabel'] as String?,
+            defectTitle: p['defectTitle'] as String? ?? 'Snag point',
+            defectDescription: p['defectDescription'] as String?,
+            trade: p['trade'] as String?,
+            vendorId: asInt(p['vendorId']),
+            vendorName: p['vendorName'] as String?,
+            priority: p['priority'] as String? ?? 'medium',
+            raisedAt: at,
+            verifierLevelOrder: asInt(p['verifierLevelOrder']) ?? round.activeLevelOrder,
+            photos: [
+              for (var i = 0; i < photos.length; i++)
+                SnagPhoto(id: -(i + 1), type: SnagPhotoType.before, fileUrl: photos[i]),
+            ],
+            isPendingSync: true,
+          );
+          list = list.copyWith(
+            rounds: list.rounds
+                .map((r) => r.id == round.id ? r.copyWith(items: [...r.items, item]) : r)
+                .toList(),
+          );
+          break;
+        case 'snag_item_rectify':
+        case 'snag_item_bulk_rectify':
+          final ids = row.entityType == 'snag_item_rectify'
+              ? {asInt(p['itemId'])}.whereType<int>().toSet()
+              : idsOf(p['itemIds']);
+          list = mapItems(ids, (i) => i.copyWith(
+                status: SnagItemStatus.rectified,
+                rectificationNotes: p['rectificationNotes'] as String?,
+                rectifiedAt: at,
+                isPendingSync: true,
+              ));
+          break;
+        case 'snag_item_close':
+        case 'snag_item_bulk_close':
+          final ids = row.entityType == 'snag_item_close'
+              ? {asInt(p['itemId'])}.whereType<int>().toSet()
+              : idsOf(p['itemIds']);
+          list = mapItems(ids, (i) => i.copyWith(
+                status: SnagItemStatus.closed,
+                closureRemarks: p['remarks'] as String?,
+                closedAt: at,
+                isPendingSync: true,
+              ));
+          break;
+        case 'snag_item_hold':
+          list = mapItems({asInt(p['itemId'])}.whereType<int>().toSet(),
+              (i) => i.copyWith(
+                    status: SnagItemStatus.onHold,
+                    holdReason: p['holdReason'] as String?,
+                    isPendingSync: true,
+                  ));
+          break;
+        case 'snag_item_reject_rectification':
+          list = mapItems({asInt(p['itemId'])}.whereType<int>().toSet(),
+              (i) => i.copyWith(
+                    status: SnagItemStatus.open,
+                    notSatisfactoryCount: i.notSatisfactoryCount + 1,
+                    lastNotSatisfactoryRemarks: p['remarks'] as String?,
+                    lastNotSatisfactoryAt: at,
+                    isPendingSync: true,
+                  ));
+          break;
+        case 'snag_level_close':
+          final roundId = asInt(p['roundId']);
+          final level = asInt(p['levelOrder']);
+          if (roundId == null || level == null) break;
+          list = list.copyWith(
+            rounds: list.rounds
+                .map((r) => r.id == roundId ? r.copyWith(pendingLevelClosureOrder: level) : r)
+                .toList(),
+          );
+          break;
+      }
+    }
+    return list;
+  }
+
   /// Queues [payload] for [SyncService] and writes the same record to the
   /// on-device backup journal.
   Future<int> _queue(
@@ -1053,15 +1187,14 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   /// can match on the specific subtype.
   Object _unwrap(Object e) => e is DioException && e.error is ApiException ? e.error! : e;
 
+  /// Weak signal / offline / server unreachable → save offline instead of
+  /// failing. Same rule as the sync engine (includes `unknown`-type socket
+  /// errors and 502–504 gateway responses, which the old check missed).
   bool _isNetwork(Object e) {
     final inner = _unwrap(e);
     if (inner is NetworkException) return true;
-    return e is DioException &&
-        e.response == null &&
-        (e.type == DioExceptionType.connectionError ||
-            e.type == DioExceptionType.connectionTimeout ||
-            e.type == DioExceptionType.sendTimeout ||
-            e.type == DioExceptionType.receiveTimeout);
+    if (e is DioException && e.response?.statusCode == 401) return false;
+    return SyncService.isConnectivityFailure(e);
   }
 
   Future<void> _onResetReady(ResetSnagReadyEvent event, Emitter<SnagDesnagState> emit) async {

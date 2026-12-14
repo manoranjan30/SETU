@@ -24,6 +24,10 @@ import 'package:setu_mobile/core/auth/token_manager.dart';
 class SetuApiClient {
   final TokenManager _tokenManager;
 
+  /// Read-only access for services that need the cached session (e.g. the
+  /// offline downloader checking the user's permissions).
+  TokenManager get tokenManager => _tokenManager;
+
   // Shared in-memory cache store — lives for the lifetime of the process.
   // MemCacheStore is cleared on app restart, which is the right behavior:
   // fresh session → fresh data, but within a session back-navigation is instant.
@@ -80,6 +84,7 @@ class SetuApiClient {
     // 3. _ErrorInterceptor  — maps Dio errors to ApiException after response arrives.
     // 4. PrettyDioLogger    — only in debug builds; logs to console for developer inspection.
     _dio.interceptors.addAll([
+      _UploadTimeoutInterceptor(),
       DioCacheInterceptor(options: _cacheOptions),
       _MutationCacheInvalidationInterceptor(),
       _AuthInterceptor(_tokenManager, _dio),
@@ -123,12 +128,29 @@ class SetuApiClient {
   Future<Map<String, dynamic>> login({
     required String username,
     required String password,
+    bool rememberMe = false,
   }) async {
     final response = await _dio.post(
       ApiEndpoints.login,
-      data: {'username': username, 'password': password},
+      data: {
+        'username': username,
+        'password': password,
+        // Asks the backend for a long-lived refresh token (see
+        // .module_Plans/KEEP_LOGGED_IN_BACKEND_HANDOFF.md). Ignored today.
+        if (rememberMe) 'rememberMe': true,
+      },
     );
     return response.data;
+  }
+
+  /// Exchanges a refresh token for a new access token
+  /// (`POST /auth/refresh`). Returns the same shape as [login].
+  Future<Map<String, dynamic>> refreshSession(String refreshToken) async {
+    final response = await _dio.post(
+      ApiEndpoints.refreshToken,
+      data: {'refresh_token': refreshToken},
+    );
+    return response.data as Map<String, dynamic>;
   }
 
   /// Verifies an email OTP challenge returned by [login].
@@ -2622,8 +2644,17 @@ class _AuthInterceptor extends Interceptor {
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
     // The login endpoint sends credentials to obtain tokens — there is nothing
     // to inject yet, so skip it to avoid a circular dependency.
-    if (options.path.contains('/auth/login')) {
+    if (options.path.contains('/auth/login') ||
+        options.path.contains('/auth/refresh')) {
       return handler.next(options);
+    }
+
+    // Renew up-front when we already know the token has expired, rather than
+    // sending a request that is guaranteed to come back 401.
+    if (await _tokenManager.getAccessToken() != null &&
+        await _tokenManager.isTokenExpired() &&
+        await _tokenManager.keepLoggedIn) {
+      await _tokenManager.renewSession();
     }
 
     final token = await _tokenManager.getAccessToken();
@@ -2637,13 +2668,21 @@ class _AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    // Never try to renew on the auth endpoints themselves — a 401 there is
+    // the answer (wrong password / bad refresh token), and renewing from
+    // inside the renewal would loop.
+    final path = err.requestOptions.path;
+    final isAuthCall =
+        path.contains('/auth/login') || path.contains('/auth/refresh');
+
     // Only attempt refresh on 401 Unauthorized AND only if this is the first
     // attempt for this request. The `_retry` extra flag prevents a refresh
     // loop if the backend keeps returning 401 even with the new token.
     if (err.response?.statusCode == 401 &&
+        !isAuthCall &&
         err.requestOptions.extra['_retry'] != true) {
-      final refreshed = await _tokenManager.refreshToken();
-      if (refreshed) {
+      final renewal = await _tokenManager.renewSession();
+      if (renewal == SessionRenewal.renewed) {
         // Token refresh succeeded — update the failed request's headers and
         // mark it as a retry so the loop-guard above fires next time.
         final token = await _tokenManager.getAccessToken();
@@ -2660,14 +2699,41 @@ class _AuthInterceptor extends Interceptor {
           // to propagate the original error.
           return handler.next(err);
         }
-      } else {
-        // Refresh token is also expired or invalid — clear all stored tokens
-        // so the app's auth state guard redirects the user to the login screen.
+      } else if (renewal == SessionRenewal.rejected) {
+        // Renewal definitively refused — end the session and send the user
+        // to the login screen. An *offline* renewal failure keeps the
+        // session: the request just fails like any network error and the
+        // offline queue retries it later.
         await _tokenManager.clearTokens();
+        _tokenManager.notifySessionExpired();
       }
     }
     // For all other errors (or failed refresh), continue normal error handling.
     handler.next(err);
+  }
+}
+
+/// Gives multipart (file/photo) uploads longer timeouts than the global
+/// 10 s send / 15 s receive. A 2–3 MB site photo on weak 3G/4G takes well
+/// over 10 s to send, so with the default every upload timed out on site
+/// and queued photos could never sync. Only the *connect* timeout stays
+/// short, so a truly dead link still fails fast and falls back to offline.
+/// Per-request options that already set a longer timeout are respected.
+class _UploadTimeoutInterceptor extends Interceptor {
+  static const _send = Duration(minutes: 3);
+  static const _receive = Duration(seconds: 90);
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.data is FormData) {
+      if ((options.sendTimeout ?? Duration.zero) < _send) {
+        options.sendTimeout = _send;
+      }
+      if ((options.receiveTimeout ?? Duration.zero) < _receive) {
+        options.receiveTimeout = _receive;
+      }
+    }
+    handler.next(options);
   }
 }
 

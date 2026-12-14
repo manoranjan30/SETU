@@ -7,7 +7,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
+  Min,
 } from 'class-validator';
 import {
   SNAG_COMMON_CHECKLIST_STATUSES,
@@ -24,6 +26,15 @@ export class CreateSnagListDto {
 }
 
 export class CreateSnagItemDto {
+  @IsOptional()
+  @IsUUID('4')
+  operationId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedVerifierLevel?: number;
+
   @IsOptional()
   @IsInt()
   qualityRoomId?: number;
