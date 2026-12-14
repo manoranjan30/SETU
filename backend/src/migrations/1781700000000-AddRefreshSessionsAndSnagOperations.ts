@@ -25,7 +25,9 @@ export class AddRefreshSessionsAndSnagOperations1781700000000
         PRIMARY KEY ("round_id", "actor_id", "operation_id")
       );
       CREATE INDEX IF NOT EXISTS "IDX_snag_create_operation_item" ON "snag_create_operation" ("item_id");
-      CREATE FUNCTION setu_revoke_login_sessions() RETURNS trigger LANGUAGE plpgsql AS $$
+    `);
+    await queryRunner.query(`
+      CREATE FUNCTION setu_revoke_login_sessions() RETURNS trigger LANGUAGE plpgsql AS $setu_revoke$
       BEGIN
         UPDATE "auth_refresh_token" SET "revoked_at" = now()
           WHERE "user_id" = NEW."id" AND "revoked_at" IS NULL;
@@ -33,6 +35,9 @@ export class AddRefreshSessionsAndSnagOperations1781700000000
           WHERE "userId" = NEW."id" AND "consumedAt" IS NULL;
         RETURN NEW;
       END;
+      $setu_revoke$;
+    `);
+    await queryRunner.query(`
       CREATE TRIGGER setu_revoke_login_sessions
         AFTER UPDATE OF "passwordHash", "isActive" ON "user"
         FOR EACH ROW WHEN (
