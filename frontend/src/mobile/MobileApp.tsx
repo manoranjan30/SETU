@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Link,
   Navigate,
   NavLink,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -17,7 +18,6 @@ import {
   Building2,
   Camera,
   CalendarDays,
-  CheckCircle2,
   ChevronRight,
   ClipboardCheck,
   ClipboardList,
@@ -27,6 +27,7 @@ import {
   ListChecks,
   LogOut,
   MapPin,
+  MoreHorizontal,
   Paperclip,
   Plus,
   QrCode,
@@ -40,6 +41,8 @@ import {
   X,
 } from "lucide-react";
 import api from "../api/axios";
+import { MobileCardQueue, MobileDocument, MobileSignatureSession, qualityError } from "./MobileQualityCards";
+import { downloadBlob } from "../utils/file-download.utils";
 import { getPublicFileUrl } from "../api/baseUrl";
 import { PermissionCode } from "../config/permissions";
 import { useAuth } from "../context/AuthContext";
@@ -53,6 +56,7 @@ import {
   type SiteJournalEntry,
 } from "../services/planning-extension.service";
 import "./styles/mobile.css";
+import MobileSnagWorkspace from "./MobileSnagWorkspace";
 
 type EpsNode = {
   id: number;
@@ -394,16 +398,26 @@ function MobileShell({ title, subtitle, children }: { title: string; subtitle?: 
     <div className={`mobile-app mobile-theme-${theme} mobile-site-${siteMode}`}>
       <div className="mobile-shell">
         <header className="mobile-topbar">
-          <button className="mobile-icon-button" onClick={() => navigate(-1)} type="button">
+          <button className="mobile-icon-button" onClick={() => navigate(-1)} type="button" aria-label="Go back">
             <ArrowLeft size={19} />
           </button>
           <div style={{ flex: 1, minWidth: 0 }}>
             <h1 className="mobile-title">{title}</h1>
             {subtitle && <p className="mobile-subtitle">{subtitle}</p>}
           </div>
+          <button className="mobile-icon-button mobile-bell-button" onClick={() => setShowNotifications(true)} type="button" aria-label="Notifications">
+            <Bell size={18} />
+            {notifications.length > 0 && <span>{notifications.length}</span>}
+          </button>
+          <details className="mobile-topbar-menu">
+            <summary className="mobile-icon-button" aria-label="More options"><MoreHorizontal size={20} /></summary>
+            <div className="mobile-topbar-menu-items" onClick={(event) => {
+              if ((event.target as Element).closest("button, a")) {
+                event.currentTarget.closest("details")?.removeAttribute("open");
+              }
+            }}>
           {installPrompt && (
             <button
-              className="mobile-icon-button"
               type="button"
               title="Install app"
               onClick={async () => {
@@ -411,12 +425,11 @@ function MobileShell({ title, subtitle, children }: { title: string; subtitle?: 
                 setInstallPrompt(null);
               }}
             >
-              <Smartphone size={18} />
+              <Smartphone size={18} /> Install app
             </button>
           )}
           {canAskNotify && (
             <button
-              className="mobile-icon-button"
               type="button"
               title="Enable notifications"
               onClick={async () => {
@@ -424,24 +437,22 @@ function MobileShell({ title, subtitle, children }: { title: string; subtitle?: 
                 setCanAskNotify(false);
               }}
             >
-              <Bell size={18} />
+              <Bell size={18} /> Enable notifications
             </button>
           )}
-          <button className="mobile-icon-button mobile-bell-button" onClick={() => setShowNotifications(true)} type="button" title="Notifications">
-            <Bell size={18} />
-            {notifications.length > 0 && <span>{notifications.length}</span>}
-          </button>
-          <Link className="mobile-icon-button" to="/m/settings" title="Mobile settings">
-            <Settings size={18} />
+          <Link to="/m/settings">
+            <Settings size={18} /> Settings
           </Link>
-          <button className="mobile-icon-button" onClick={logout} type="button" title="Logout">
-            <LogOut size={18} />
+          <button onClick={logout} type="button">
+            <LogOut size={18} /> Log out
           </button>
+            </div>
+          </details>
         </header>
         <main className="mobile-page">{children}</main>
         <MobileQuickFab projectId={projectId} />
-        <nav className="mobile-bottom-nav">
-          <NavLink to="/m/projects">
+        <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+          <NavLink to="/m/projects" end>
             <Home size={19} />
             Projects
           </NavLink>
@@ -480,7 +491,13 @@ function ErrorCard({ message }: { message: string }) {
 
 function MobileLogin() {
   const { login, isAuthenticated } = useAuth();
+  const [theme] = useStoredMobileSetting<MobileTheme>("setu-mobile-theme", "light");
+  const [siteMode] = useStoredMobileSetting<MobileSiteMode>("setu-mobile-site-mode", "normal");
   const navigate = useNavigate();
+  const location = useLocation();
+  const signatureSearch = location.state?.mobileSignatureSearch;
+  const destination = typeof signatureSearch === "string" && signatureSearch.startsWith("?")
+    ? "/m/signature/confirm" + signatureSearch : "/m/projects";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [otpChallenge, setOtpChallenge] = useState<AnyRecord | null>(null);
@@ -488,14 +505,14 @@ function MobileLogin() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  if (isAuthenticated) return <Navigate to="/m/projects" replace />;
+  if (isAuthenticated) return <Navigate to={destination} replace />;
 
   const completeLogin = async (token: string) => {
     const profileRes = await api.get("/auth/profile", {
       headers: { Authorization: `Bearer ${token}` },
     });
     login(token, profileRes.data);
-    navigate("/m/projects", { replace: true });
+    navigate(destination, { replace: true });
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -535,23 +552,25 @@ function MobileLogin() {
   };
 
   return (
-    <div className="mobile-app">
+    <div className={`mobile-app mobile-theme-${theme} mobile-site-${siteMode}`}>
       <div className="mobile-login">
         <div className="mobile-login-card">
-          <div className="mobile-chip">SETU Mobile Web</div>
-          <h1 className="mobile-title" style={{ marginTop: 14, fontSize: 26 }}>
-            {otpChallenge ? "Verify OTP" : "Login"}
+          <div className="mobile-wordmark"><Building2 size={20} aria-hidden="true" /> SETU</div>
+          <h1 className="mobile-title">
+            {otpChallenge ? "Verify OTP" : "Sign in"}
           </h1>
           <p className="mobile-subtitle">
             {otpChallenge
               ? `OTP sent to ${otpChallenge.destinationMasked || "your email"}`
-              : "Field workflows in a phone-first web interface."}
+              : null}
           </p>
           <form className="mobile-stack" style={{ marginTop: 18 }} onSubmit={otpChallenge ? verifyOtp : submit}>
             {otpChallenge ? (
               <input
                 className="mobile-input"
                 inputMode="numeric"
+                aria-label="Verification code"
+                autoComplete="one-time-code"
                 maxLength={6}
                 placeholder="000000"
                 value={otp}
@@ -559,13 +578,17 @@ function MobileLogin() {
               />
             ) : (
               <>
-                <input className="mobile-input" placeholder="Username" value={username} onChange={(event) => setUsername(event.target.value)} />
-                <input className="mobile-input" type="password" placeholder="Password" value={password} onChange={(event) => setPassword(event.target.value)} />
+                <label className="mobile-login-field">Username
+                  <input className="mobile-input" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
+                </label>
+                <label className="mobile-login-field">Password
+                  <input className="mobile-input" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+                </label>
               </>
             )}
             {error && <div className="mobile-chip danger">{error}</div>}
             <button className="mobile-button" disabled={loading}>
-              {loading ? "Please wait..." : otpChallenge ? "Verify and continue" : "Login"}
+              {loading ? "Please wait..." : otpChallenge ? "Verify and continue" : "Sign in"}
             </button>
             {otpChallenge && (
               <button className="mobile-button secondary" type="button" onClick={() => setOtpChallenge(null)}>
@@ -613,22 +636,17 @@ function ProjectsPage() {
   return (
     <MobileShell title="Projects" subtitle="Select a project to continue">
       <div className="mobile-stack">
-        <div className="mobile-card mobile-card-pad mobile-row">
+        <div className="mobile-card mobile-card-pad mobile-row mobile-project-search">
           <Search size={18} className="mobile-muted" />
-          <input className="mobile-input" style={{ border: 0, minHeight: 32, padding: 0 }} placeholder="Search projects" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input className="mobile-input" aria-label="Search projects" placeholder="Search projects" value={search} onChange={(event) => setSearch(event.target.value)} />
         </div>
         {loading && <LoadingCard label="Loading projects..." />}
         {error && <ErrorCard message={error} />}
         {projects.map((project) => (
-          <Link key={project.id} className="mobile-card mobile-card-pad" to={`/m/projects/${project.id}`} style={{ textDecoration: "none", color: "inherit" }}>
-            <div className="mobile-row">
-              <div>
-                <div className="mobile-chip">Project</div>
-                <h2 className="mobile-title" style={{ marginTop: 8 }}>{project.name}</h2>
-                <p className="mobile-subtitle">Open field modules</p>
-              </div>
-              <Building2 color="#2e7d43" />
-            </div>
+          <Link key={project.id} className="mobile-project-row" to={`/m/projects/${project.id}`}>
+            <Building2 size={20} aria-hidden="true" />
+            <strong>{project.name}</strong>
+            <ChevronRight size={16} aria-hidden="true" />
           </Link>
         ))}
         {!loading && projects.length === 0 && <div className="mobile-card mobile-empty">No projects found.</div>}
@@ -652,16 +670,10 @@ function ProjectModulesPage() {
     { title: "Settings", subtitle: "Field mode and display", icon: Settings, to: "/m/settings", tone: "amber" },
   ];
   return (
-    <MobileShell title={project?.name || "Project"} subtitle={loading ? "Loading project..." : "App launcher"}>
+    <MobileShell title={project?.name || "Project"} subtitle={loading ? "Loading project..." : undefined}>
       <div className="mobile-stack">
-        <section className="mobile-os-hero">
-          <div>
-            <span>SETU FIELD OS</span>
-            <h2>{project?.name || "Project"}</h2>
-            <p>Open a module like an app. Actions and alerts stay available from the bottom bar and notification shade.</p>
-          </div>
-        </section>
-        <div className="mobile-app-grid">
+        <h2 className="mobile-section-title">Project modules</h2>
+        <div className="mobile-app-grid mobile-module-list">
         {modules.map((module) => (
           <Link key={module.title} className={`mobile-app-icon ${module.tone}`} to={module.to}>
             <div className="mobile-app-icon-glyph">
@@ -696,6 +708,8 @@ function useProjectInspections(projectId?: string) {
 }
 
 const normalizeStatus = (value?: string | null) => String(value || "").toUpperCase();
+const MobileEvidenceEditor = lazy(() => import("../components/quality/ImageAnnotationEditor"));
+const MobileQrReader = lazy(() => import("./MobileQrReader"));
 
 const isApprovedInspection = (item: AnyRecord) =>
   ["APPROVED", "PROVISIONALLY_APPROVED"].includes(normalizeStatus(item.status));
@@ -817,8 +831,14 @@ function QualityHomePage() {
     ...(hasPermission(PermissionCode.QUALITY_INSPECTION_RAISE)
       ? [{ title: "Raise RFI", subtitle: "Location tree", icon: MapPin, to: `/m/projects/${projectId}/quality/locations`, tone: "green" }]
       : []),
+    ...(hasPermission(PermissionCode.QUALITY_SNAG_READ)
+      ? [{ title: "Snag / De-snag", subtitle: "Unit clearance", icon: ListChecks, to: `/m/projects/${projectId}/quality/snag`, tone: "green" }]
+      : []),
     { title: "Search", subtitle: "All quality data", icon: Search, to: `/m/projects/${projectId}/search`, tone: "blue" },
     { title: "Approvals", subtitle: "My queue", icon: ClipboardCheck, to: `/m/projects/${projectId}/quality/approvals`, tone: "amber" },
+    ...(hasAnyPermission(hasPermission, [PermissionCode.QUALITY_POUR_CARD_APPROVE, PermissionCode.QUALITY_POUR_CLEARANCE_APPROVE])
+      ? [{ title: "Card Approvals", subtitle: "Pour and clearance", icon: ClipboardCheck, to: `/m/projects/${projectId}/quality/card-approvals`, tone: "amber" }]
+      : []),
     { title: "Observations", subtitle: "Quality issues", icon: AlertTriangle, to: `/m/projects/${projectId}/quality/observations`, tone: "red" },
     { title: "NC Register", subtitle: "Critical NCR", icon: FileText, to: `/m/projects/${projectId}/quality/ncr`, tone: "red" },
     { title: "Cube Tests", subtitle: "Material register", icon: Layers, to: `/m/projects/${projectId}/quality/materials/cubes`, tone: "blue" },
@@ -1207,10 +1227,18 @@ function RfiListPage({ approvals = false }: { approvals?: boolean }) {
   const { items, loading } = useProjectInspections(projectId);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState(approvals ? "PENDING" : "ALL");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [goFilter, setGoFilter] = useState("");
+  const floorFor = (item: AnyRecord) => String(item.floorName || item.floorLabel || item.locationPath || item.epsNode?.name || "");
+  const goFor = (item: AnyRecord) => String(item.goLabel || item.goName || item.goId || "");
+  const floors = [...new Set(items.map(floorFor).filter(Boolean))].sort();
+  const gos = [...new Set(items.map(goFor).filter(Boolean))].sort();
   const filtered = items
+    .filter((item) => (!locationFilter || floorFor(item) === locationFilter) && (!goFilter || goFor(item) === goFilter))
     .filter((item) => {
       if (filter === "PENDING") return isPendingInspection(item);
-      if (filter === "APPROVED") return isApprovedInspection(item);
+      if (filter === "APPROVED") return normalizeStatus(item.status) === "APPROVED";
+      if (filter === "PROVISIONAL") return normalizeStatus(item.status) === "PROVISIONALLY_APPROVED";
       if (filter === "REJECTED") return isRejectedInspection(item);
       return true;
     })
@@ -1225,11 +1253,15 @@ function RfiListPage({ approvals = false }: { approvals?: boolean }) {
           <input placeholder="Search RFI, GO, element, floor" value={search} onChange={(event) => setSearch(event.target.value)} />
         </div>
         <div className="mobile-pill-tabs">
-          {["PENDING", "ALL", "APPROVED", "REJECTED"].map((key) => (
+          {["PENDING", "ALL", "APPROVED", "PROVISIONAL", "REJECTED"].map((key) => (
             <button key={key} className={filter === key ? "active" : ""} type="button" onClick={() => setFilter(key)}>
               {key === "ALL" ? "All" : key.charAt(0) + key.slice(1).toLowerCase()}
             </button>
           ))}
+        </div>
+        <div className="mobile-quality-fields">
+          <label className="mobile-stack">Floor / location<select className="mobile-select" value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)}><option value="">All locations</option>{floors.map((floor) => <option key={floor}>{floor}</option>)}</select></label>
+          <label className="mobile-stack">GO<select className="mobile-select" value={goFilter} onChange={(event) => setGoFilter(event.target.value)}><option value="">All GOs</option>{gos.map((go) => <option key={go}>{go}</option>)}</select></label>
         </div>
         {!approvals && hasPermission(PermissionCode.QUALITY_INSPECTION_RAISE) && (
           <Link className="mobile-button" to="../locations"><Plus size={18} /> Raise by location</Link>
@@ -1576,6 +1608,9 @@ function RaiseRfiPage() {
   const [relatedOptions, setRelatedOptions] = useState<AnyRecord[]>([]);
   const [relatedIds, setRelatedIds] = useState<number[]>([]);
   const [drafts, setDrafts] = useState<AnyRecord[]>([]);
+  const [evidence, setEvidence] = useState<{ file: File; annotatedFile?: Blob; annotationData?: Record<string, unknown> } | null>(null);
+  const [annotating, setAnnotating] = useState(false);
+  const [uploadingEvidence, setUploadingEvidence] = useState(false);
   const [vendors, setVendors] = useState<AnyRecord[]>([]);
   const [previewRelated, setPreviewRelated] = useState<AnyRecord | null>(null);
   const [previewAttachments, setPreviewAttachments] = useState<AnyRecord[]>([]);
@@ -1670,12 +1705,19 @@ function RaiseRfiPage() {
   }, [filteredActivities]);
   const canRaiseInspection = hasPermission(PermissionCode.QUALITY_INSPECTION_RAISE);
 
-  const uploadDraft = async (file: File) => {
-    if (!projectId) return;
-    const draft = await qualityService.uploadInspectionAttachmentDraft(Number(projectId), file, {
-      attachmentType: file.type === "application/pdf" ? "SUPPORTING_DOCUMENT" : "DRAWING_MARKUP",
-    });
-    setDrafts((current) => [...current, draft]);
+  const uploadDraft = async () => {
+    if (!projectId || !evidence || uploadingEvidence) return;
+    setUploadingEvidence(true);
+    setMessage("");
+    try {
+      const draft = await qualityService.uploadInspectionAttachmentDraft(Number(projectId), evidence.file, {
+        attachmentType: evidence.file.type === "application/pdf" ? "SUPPORTING_DOCUMENT" : "DRAWING_MARKUP",
+        annotatedFile: evidence.annotatedFile,
+        annotationData: evidence.annotationData,
+      });
+      setDrafts((current) => [...current, draft]); setEvidence(null);
+    } catch (err) { setMessage(qualityError(err, "Upload failed. The file is still selected; retry when connected.")); }
+    finally { setUploadingEvidence(false); }
   };
 
   const submit = async () => {
@@ -1826,15 +1868,33 @@ function RaiseRfiPage() {
           <h3 className="mobile-title" style={{ marginTop: 8 }}>Attachments</h3>
           <label className="mobile-button secondary">
             <Camera size={18} /> Add image/PDF
-            <input hidden type="file" accept="image/*,.pdf" capture="environment" onChange={(e) => e.target.files?.[0] && uploadDraft(e.target.files[0])} />
+            <input hidden type="file" accept="image/*,.pdf" disabled={uploadingEvidence || !!evidence} onChange={(e) => {
+              const file = e.target.files?.[0]; e.target.value = "";
+              if (file) setEvidence({ file });
+            }} />
           </label>
+          {evidence && <div className="mobile-stack">
+            <p>{evidence.file.name}{evidence.annotatedFile ? " · Annotated" : ""}</p>
+            <div className="mobile-action-row">
+              <button className="mobile-button secondary" disabled={uploadingEvidence} onClick={() => setAnnotating(true)}>Annotate</button>
+              <button className="mobile-button" disabled={uploadingEvidence} onClick={() => void uploadDraft()}>{uploadingEvidence ? "Uploading…" : "Upload attachment"}</button>
+              <button className="mobile-button secondary" disabled={uploadingEvidence} onClick={() => setEvidence(null)}>Discard</button>
+            </div>
+          </div>}
           {drafts.map((draft) => <p key={draft.id} className="mobile-subtitle">{draft.originalName}</p>)}
         </div>
         {message && <div className={message.includes("success") ? "mobile-chip" : "mobile-chip danger"}>{message}</div>}
         {canRaiseInspection && (
-          <button className="mobile-button" onClick={submit} disabled={submitting}>{submitting ? "Submitting..." : "Submit RFI"}</button>
+          <button className="mobile-button" onClick={submit} disabled={submitting || !!evidence}>{submitting ? "Submitting..." : "Submit RFI"}</button>
         )}
       </div>
+      {annotating && evidence && <MobileSheet title="Annotate evidence" onClose={() => setAnnotating(false)}>
+        <Suspense fallback={<LoadingCard label="Loading annotation tools..." />}>
+          <MobileEvidenceEditor file={evidence.file} onCancel={() => setAnnotating(false)} onComplete={(annotatedFile, annotationData) => {
+            setEvidence({ ...evidence, annotatedFile, annotationData }); setAnnotating(false);
+          }} />
+        </Suspense>
+      </MobileSheet>}
       {activeSheet === "location" && (
         <MobileSheet title="Select location" onClose={() => setActiveSheet(null)}>
           <div className="mobile-stack">
@@ -2058,6 +2118,16 @@ function InspectionDetailPageFull() {
   const [linkedPreview, setLinkedPreview] = useState<AnyRecord | null>(null);
   const [linkedPreviewAttachments, setLinkedPreviewAttachments] = useState<AnyRecord[]>([]);
   const [linkedPreviewObservations, setLinkedPreviewObservations] = useState<AnyRecord[]>([]);
+  const [workflowAction, setWorkflowAction] = useState<"delegate" | "reverse" | null>(null);
+  const [delegateOptions, setDelegateOptions] = useState<AnyRecord[]>([]);
+  const [workflowBusy, setWorkflowBusy] = useState(false);
+  const activeApproval = workflow?.steps?.find((step: AnyRecord) => step.stepOrder === workflow.currentStepOrder);
+  const isAdmin = !!user?.roles.includes("Admin");
+  const allowDelegate = isPendingInspection(detail || {}) && workflow?.status === "IN_PROGRESS" && !!activeApproval &&
+    (activeApproval.canDelegate || isAdmin) && hasPermission(PermissionCode.QUALITY_INSPECTION_DELEGATE);
+  const allowReverse = !!workflow && !!detail && isAdmin && hasPermission(PermissionCode.QUALITY_INSPECTION_REVERSE) &&
+    (["APPROVED", "PROVISIONALLY_APPROVED", "PARTIALLY_APPROVED"].includes(normalizeStatus(detail.status)) ||
+      detail.stages?.some((stage: AnyRecord) => normalizeStatus(stage.status) === "APPROVED" || stage.isLocked));
 
   const activeStage = useMemo(() => {
     const stages = detail?.stages || [];
@@ -2322,6 +2392,25 @@ function InspectionDetailPageFull() {
               <p className="mobile-subtitle">Drawing: {detail.drawingNo || "Not entered"}</p>
               <p className="mobile-subtitle">Raised by: {pickName(detail.raisedBy || detail.createdByUser)}</p>
               <p className="mobile-subtitle">Workflow: {workflow?.status || "Not started"} {workflow?.currentStepOrder ? `/ Level ${workflow.currentStepOrder}` : ""}</p>
+              <div className="mobile-action-row">
+                <button className="mobile-button secondary" disabled={workflowBusy} onClick={async () => {
+                  setWorkflowBusy(true);
+                  try {
+                    const { data } = await api.get<Blob>(`/quality/inspections/${inspectionId}/report`, { responseType: "blob" });
+                    downloadBlob(data, `RFI-${inspectionId}.pdf`);
+                  } catch (err) { setActionMessage(qualityError(err, "Unable to download RFI report.")); }
+                  finally { setWorkflowBusy(false); }
+                }}>Download RFI report</button>
+                {allowDelegate && <button className="mobile-button secondary" disabled={workflowBusy} onClick={async () => {
+                  setWorkflowBusy(true);
+                  try {
+                    const { data } = await api.get<AnyRecord[]>("/quality/inspections/eligible-approvers/list", { params: { projectId } });
+                    setDelegateOptions(data.filter((actor) => Number(actor.userId) !== Number(user?.id))); setWorkflowAction("delegate");
+                  } catch (err) { setActionMessage(qualityError(err, "Unable to load eligible approvers.")); }
+                  finally { setWorkflowBusy(false); }
+                }}>Delegate approval</button>}
+                {allowReverse && <button className="mobile-button danger" disabled={workflowBusy} onClick={() => setWorkflowAction("reverse")}>Reverse approval</button>}
+              </div>
               {isRejectedInspection(detail) && (
                 <Link
                   className="mobile-button danger"
@@ -2337,6 +2426,31 @@ function InspectionDetailPageFull() {
               </div>
             </div>
 
+            {workflowAction && <MobileSheet title={workflowAction === "delegate" ? "Delegate approval" : "Reverse approval"} onClose={() => { if (!workflowBusy) setWorkflowAction(null); }}>
+              <form className="mobile-stack" onSubmit={async (event) => {
+                event.preventDefault();
+                if (workflowBusy) return;
+                const fields = new FormData(event.currentTarget);
+                const reason = String(fields.get("reason") || "").trim();
+                if (!reason) return;
+                setWorkflowBusy(true);
+                try {
+                  await api.post(`/quality/inspections/${inspectionId}/workflow/${workflowAction}`, workflowAction === "delegate"
+                    ? { targetUserId: Number(fields.get("delegate")), comments: reason } : { reason });
+                  setActionMessage(workflowAction === "delegate" ? "Approval delegated." : "RFI reopened at Level 1.");
+                  setWorkflowAction(null); await loadDetail();
+                } catch (err) { setActionMessage(qualityError(err, "Approval action failed.")); }
+                finally { setWorkflowBusy(false); }
+              }}>
+                {workflowAction === "delegate" && <label className="mobile-stack">Approver<select className="mobile-select" name="delegate" required>
+                  <option value="">Select approver</option>{delegateOptions.map((actor) => <option key={actor.userId} value={actor.userId}>{[actor.name, actor.company, actor.role].filter(Boolean).join(" · ")}</option>)}
+                </select></label>}
+                {workflowAction === "reverse" && <p>This reopens the RFI from Level 1 and preserves its previous approval history.</p>}
+                <label className="mobile-stack">Reason<textarea name="reason" className="mobile-textarea" required /></label>
+                {actionMessage && <p role="status">{actionMessage}</p>}
+                <button className="mobile-button" disabled={workflowBusy || (workflowAction === "delegate" && !delegateOptions.length)}>Confirm {workflowAction === "delegate" ? "delegation" : "reversal"}</button>
+              </form>
+            </MobileSheet>}
             {(detail.requiresPourCard || detail.requiresPourClearanceCard || detail.activity?.requiresPourCard || detail.activity?.requiresPourClearanceCard) && (
               <div className="mobile-card mobile-card-pad mobile-concrete-card">
                 <h3 className="mobile-title">Concrete Documents</h3>
@@ -2643,146 +2757,17 @@ function InspectionDetailPageFull() {
 
 function MobileConcreteDocumentPage({ type }: { type: "pour" | "clearance" }) {
   const { projectId, inspectionId } = useParams();
-  const { hasPermission } = useAuth();
-  const [card, setCard] = useState<AnyRecord | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState("");
-  const isPour = type === "pour";
-  const canSubmitDocument = isPour
-    ? hasPermission(PermissionCode.QUALITY_POUR_CARD_SUBMIT)
-    : hasPermission(PermissionCode.QUALITY_POUR_CLEARANCE_SUBMIT);
-  const canApproveDocument = isPour
-    ? hasPermission(PermissionCode.QUALITY_POUR_CARD_APPROVE)
-    : hasPermission(PermissionCode.QUALITY_POUR_CLEARANCE_APPROVE);
+  return <MobileShell title={type === "pour" ? "Pour Card" : "Pre-Pour Clearance"} subtitle={`RFI #${inspectionId}`}>
+    <div className="mobile-stack">
+      <MobileDocument key={`${inspectionId}-${type}`} inspectionId={Number(inspectionId)} isPour={type === "pour"} />
+      <Link className="mobile-button secondary" to={`/m/projects/${projectId}/quality/inspections/${inspectionId}`}>Back to RFI</Link>
+    </div>
+  </MobileShell>;
+}
 
-  const load = async () => {
-    if (!inspectionId) return;
-    setLoading(true);
-    try {
-      const data = isPour
-        ? await qualityService.getPourCard(Number(inspectionId))
-        : await qualityService.getPrePourClearanceCard(Number(inspectionId));
-      setCard(data || {});
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || "Unable to load document.");
-      setCard(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, [inspectionId, type]);
-
-  const submit = async () => {
-    if (!inspectionId) return;
-    try {
-      const data = isPour
-        ? await qualityService.submitPourCard(Number(inspectionId))
-        : await qualityService.submitPrePourClearanceCard(Number(inspectionId));
-      setCard(data);
-      setMessage("Submitted for approval.");
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || "Submit failed.");
-    }
-  };
-
-  const approve = async () => {
-    if (!inspectionId) return;
-    try {
-      const data = isPour
-        ? await qualityService.approvePourCard(Number(inspectionId), "Approved from mobile web")
-        : await qualityService.approvePrePourClearanceCard(Number(inspectionId), "Approved from mobile web");
-      setCard(data);
-      setMessage("Document approved.");
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || "Approval failed.");
-    }
-  };
-
-  const reject = async () => {
-    if (!inspectionId) return;
-    const remarks = window.prompt("Reason for rejection");
-    if (!remarks) return;
-    try {
-      const data = isPour
-        ? await qualityService.rejectPourCard(Number(inspectionId), remarks)
-        : await qualityService.rejectPrePourClearanceCard(Number(inspectionId), remarks);
-      setCard(data);
-      setMessage("Document rejected.");
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || "Reject failed.");
-    }
-  };
-
-  const status = card?.approvalStatus || card?.status || "DRAFT";
-  const importantRows = [
-    ["Project", card?.projectNameSnapshot || card?.projectName],
-    ["Location", card?.pourLocation || card?.locationText || card?.location],
-    ["Contractor", card?.contractorName || card?.contractor],
-    ["Pour Date", card?.pourDate],
-    ["Concrete Grade", card?.gradeOfConcrete || card?.concreteGrade],
-    ["GO Details", card?.goDetails],
-  ].filter(([, value]) => value);
-
-  return (
-    <MobileShell title={isPour ? "Pour Card" : "Pre-Pour Clearance"} subtitle={`RFI #${inspectionId}`}>
-      <div className="mobile-stack">
-        {loading && <LoadingCard label="Loading document..." />}
-        {message && <div className={message.includes("failed") || message.includes("Unable") ? "mobile-chip danger" : "mobile-chip"}>{message}</div>}
-        {card && (
-          <>
-            <div className="mobile-card mobile-card-pad mobile-concrete-card">
-              <span className={statusChipClass(status)}>{status}</span>
-              <h2 className="mobile-title" style={{ marginTop: 10 }}>{isPour ? "Concrete Pour Card" : "Pre-Pour Clearance Certificate"}</h2>
-              <p className="mobile-subtitle">Mobile view uses the same backend document saved from desktop approval flow.</p>
-              <div className="mobile-info-list">
-                {importantRows.map(([label, value]) => (
-                  <div key={label}>
-                    <span>{label}</span>
-                    <strong>{String(value)}</strong>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {!isPour && Array.isArray(card.signoffs) && (
-              <div className="mobile-card mobile-card-pad">
-                <h3 className="mobile-title">Signature List</h3>
-                <div className="mobile-stack" style={{ marginTop: 10 }}>
-                  {card.signoffs.map((signoff: AnyRecord, index: number) => (
-                    <div className="mobile-check-item" key={signoff.id || index}>
-                      <span className={statusChipClass(signoff.signedAt ? "APPROVED" : "PENDING")}>{signoff.signedAt ? "Signed" : "Pending"}</span>
-                      <p>{signoff.department || signoff.name || `Signoff ${index + 1}`}</p>
-                      <p className="mobile-subtitle">{signoff.designation || signoff.signedByDesignation || "Designation not set"}</p>
-                      {signoff.signedByName && <p className="mobile-subtitle">By {signoff.signedByName} / {dateText(signoff.signedAt)}</p>}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mobile-action-row">
-              <button className="mobile-button secondary" type="button" onClick={() => window.open(`/api/quality/inspections/${inspectionId}/${isPour ? "pour-card" : "pre-pour-clearance"}/pdf`, "_blank")}>
-                PDF
-              </button>
-              {canSubmitDocument && (
-                <button className="mobile-button secondary" type="button" onClick={submit}>Submit</button>
-              )}
-              {canApproveDocument && (
-                <>
-                  <button className="mobile-button" type="button" onClick={approve}>Approve</button>
-                  <button className="mobile-button danger" type="button" onClick={reject}>Reject</button>
-                </>
-              )}
-              <Link className="mobile-button secondary" to={`/m/projects/${projectId}/quality/inspections/${inspectionId}`}>Back to RFI</Link>
-            </div>
-          </>
-        )}
-      </div>
-    </MobileShell>
-  );
+function MobileCardApprovalsPage() {
+  const { projectId = "" } = useParams();
+  return <MobileShell title="Card Approvals"><MobileCardQueue key={projectId} projectId={projectId} /></MobileShell>;
 }
 
 function MyTasksPage() {
@@ -3221,69 +3206,35 @@ function QrEntryPage() {
   const [token, setToken] = useState("");
   const [message, setMessage] = useState("");
 
-  const openToken = () => {
-    const value = token.trim();
-    if (!value) {
-      setMessage("Paste a QR token or URL first.");
-      return;
-    }
+  function openToken(raw: string) {
+    const value = raw.trim();
+    let signatureToken = value;
     try {
       const parsed = new URL(value);
-      if (parsed.pathname.startsWith("/m/")) {
-        navigate(`${parsed.pathname}${parsed.search}`);
+      if (parsed.origin === window.location.origin && parsed.pathname.startsWith("/m/projects/")) {
+        navigate(parsed.pathname + parsed.search);
         return;
       }
-      const qrToken = parsed.searchParams.get("token") || parsed.pathname.split("/").filter(Boolean).pop();
-      if (qrToken) {
-        navigate(`/m/signature/confirm?token=${encodeURIComponent(qrToken)}`);
-        return;
-      }
-    } catch {
-      navigate(`/m/signature/confirm?token=${encodeURIComponent(value)}`);
+      signatureToken = parsed.searchParams.get("token") || "";
+    } catch { /* Raw tokens are supported. */ }
+    if (!/^[a-z0-9_-]{16,256}$/i.test(signatureToken)) {
+      setMessage("This QR does not contain a valid SETU signing token.");
       return;
     }
-    setMessage("Could not read this QR value.");
-  };
+    navigate(`/m/signature/confirm?token=${encodeURIComponent(signatureToken)}`);
+  }
 
-  return (
-    <MobileShell title="QR Scan" subtitle="Signature and checklist lookup">
-      <div className="mobile-stack">
-        <section className="mobile-os-hero">
-          <div>
-            <span>FIELD QR</span>
-            <h2>Scan or paste</h2>
-            <p>Use camera capture for QR images, paste copied links, or open signature confirmation tokens.</p>
-          </div>
-        </section>
-        <div className="mobile-card mobile-card-pad">
-          <h3 className="mobile-title">Camera / QR image</h3>
-          <p className="mobile-subtitle">Browser QR decoding will be added as a dedicated scanner engine. For now, paste the decoded token or URL below.</p>
-          <label className="mobile-button secondary" style={{ marginTop: 12 }}>
-            <Camera size={18} /> Capture QR image
-            <input hidden type="file" accept="image/*" capture="environment" onChange={() => setMessage("Image captured. QR decoding engine is pending implementation.")} />
-          </label>
-        </div>
-        <div className="mobile-card mobile-card-pad">
-          <h3 className="mobile-title">Paste QR token / URL</h3>
-          <textarea className="mobile-textarea" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Paste token or SETU QR URL" />
-          <button className="mobile-button" type="button" onClick={openToken}>Open QR Action</button>
-          {message && <div className={message.includes("pending") ? "mobile-chip warn" : "mobile-chip danger"}>{message}</div>}
-        </div>
-        <div className="mobile-action-grid">
-          <Link className="mobile-action-card" to={`/m/projects/${projectId}/quality/approvals`}>
-            <ClipboardCheck size={20} />
-            <span>Approval QR</span>
-            <small>Open pending approvals</small>
-          </Link>
-          <Link className="mobile-action-card" to="/m/signature/confirm">
-            <QrCode size={20} />
-            <span>Signature QR</span>
-            <small>Confirm a signing request</small>
-          </Link>
-        </div>
-      </div>
-    </MobileShell>
-  );
+  return <MobileShell title="QR Scan">
+    <div className="mobile-stack">
+      <Suspense fallback={<LoadingCard label="Loading QR scanner..." />}><MobileQrReader onValue={openToken} /></Suspense>
+      <form className="mobile-card mobile-card-pad mobile-stack" onSubmit={(event) => { event.preventDefault(); openToken(token); }}>
+        <label className="mobile-stack">QR token or link<input className="mobile-input" value={token} onChange={(event) => { setToken(event.target.value); setMessage(""); }} required /></label>
+        <button className="mobile-button">Open QR action</button>
+        {message && <p role="alert" className="mobile-chip danger">{message}</p>}
+      </form>
+      <Link className="mobile-button secondary" to={`/m/projects/${projectId}/quality/approvals`}>RFI approvals</Link>
+    </div>
+  </MobileShell>;
 }
 
 function QualityObservationsPage({ ncrOnly = false }: { ncrOnly?: boolean }) {
@@ -4324,15 +4275,9 @@ void InspectionDetailPage;
 void EhsListPage;
 
 function SignatureConfirmPage() {
-  return (
-    <MobileShell title="Signature QR" subtitle="Confirm scanned signature">
-      <div className="mobile-card mobile-card-pad">
-        <CheckCircle2 color="#2e7d43" />
-        <h2 className="mobile-title" style={{ marginTop: 8 }}>QR confirmation entry</h2>
-        <p className="mobile-subtitle">This route is ready for QR token handling. The confirmation action will use the existing backend signature session APIs.</p>
-      </div>
-    </MobileShell>
-  );
+  const [params] = useSearchParams();
+  const token = params.get("token") || "";
+  return <MobileShell title="Signature QR"><MobileSignatureSession key={token} token={token} /></MobileShell>;
 }
 
 function MobileSettingsPage() {
@@ -4358,7 +4303,7 @@ function MobileSettingsPage() {
           <p className="mobile-subtitle">These settings only affect the separate mobile web UI.</p>
           <div className="mobile-segmented" style={{ marginTop: 12 }}>
             {(["light", "dark", "contrast"] as MobileTheme[]).map((option) => (
-              <button key={option} className={theme === option ? "active" : ""} type="button" onClick={() => setTheme(option)}>
+              <button key={option} className={theme === option ? "active" : ""} aria-pressed={theme === option} type="button" onClick={() => setTheme(option)}>
                 {option === "light" ? "Light" : option === "dark" ? "Dark" : "High Contrast"}
               </button>
             ))}
@@ -4370,7 +4315,7 @@ function MobileSettingsPage() {
           <p className="mobile-subtitle">Large mode increases touch targets and spacing for site use.</p>
           <div className="mobile-segmented" style={{ marginTop: 12 }}>
             {(["normal", "large"] as MobileSiteMode[]).map((option) => (
-              <button key={option} className={siteMode === option ? "active" : ""} type="button" onClick={() => setSiteMode(option)}>
+              <button key={option} className={siteMode === option ? "active" : ""} aria-pressed={siteMode === option} type="button" onClick={() => setSiteMode(option)}>
                 {option === "normal" ? "Normal" : "Large"}
               </button>
             ))}
@@ -4418,6 +4363,15 @@ function MobileSettingsPage() {
   );
 }
 
+function MobileSnagPage() {
+  const { projectId } = useParams();
+  return (
+    <MobileShell title="Snag / De-snag">
+      <MobileSnagWorkspace key={projectId} projectId={Number(projectId)} />
+    </MobileShell>
+  );
+}
+
 export default function MobileApp() {
   return (
     <Routes>
@@ -4433,8 +4387,10 @@ export default function MobileApp() {
       <Route path="projects/:projectId/quality/requests" element={<RfiListPage />} />
       <Route path="projects/:projectId/quality/requests/new" element={<RaiseRfiPage />} />
       <Route path="projects/:projectId/quality/approvals" element={<RfiListPage approvals />} />
+      <Route path="projects/:projectId/quality/snag" element={<MobileSnagPage />} />
       <Route path="projects/:projectId/quality/inspections/:inspectionId" element={<InspectionDetailPageFull />} />
       <Route path="projects/:projectId/quality/inspections/:inspectionId/pour-card" element={<MobileConcreteDocumentPage type="pour" />} />
+      <Route path="projects/:projectId/quality/card-approvals" element={<MobileCardApprovalsPage />} />
       <Route path="projects/:projectId/quality/inspections/:inspectionId/pre-pour-clearance" element={<MobileConcreteDocumentPage type="clearance" />} />
       <Route path="projects/:projectId/quality/observations" element={<QualityObservationsPageFull />} />
       <Route path="projects/:projectId/quality/ncr" element={<QualityObservationsPage ncrOnly />} />

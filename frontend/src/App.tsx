@@ -87,6 +87,9 @@ const ProtectedRoute = ({ children, permission }: ProtectedRouteProps) => {
 
   if (isLoading) return <div>Loading...</div>;
   if (!isAuthenticated) {
+    if (location.pathname === "/m/signature/confirm") {
+      return <Navigate replace to="/m/login" state={{ mobileSignatureSearch: location.search }} />;
+    }
     return <Navigate to={location.pathname.startsWith("/m") ? "/m/login" : "/login"} />;
   }
 
