@@ -4,6 +4,7 @@ import { resolve, sep } from 'path';
 import { PassThrough } from 'stream';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -1686,6 +1687,25 @@ export class SnagService {
     const round = await this.requireRoundById(projectId, roundId);
     const snagList = round.snagList || (await this.requireList(projectId, round.snagListId));
     const isAdmin = await this.isAdminUser(userId);
+    if (requestedLevelOrder !== undefined) {
+      const previous = await this.levelClosureRepo.findOneBy({
+        snagRoundId: round.id,
+        levelOrder: requestedLevelOrder,
+      });
+      if (previous) {
+        const remarks = dto.remarks?.trim() ||
+          (dto.closeWithoutPoints === true ? 'Closed without snag points' : null);
+        const signature = dto.signatureData?.trim();
+        if (previous.closedAt && previous.closedById === userId &&
+            previous.remarks === remarks && (!signature || previous.signatureData === signature)) {
+          return this.getListDetail(projectId, snagList.id);
+        }
+        throw new ConflictException('This checker level is already closed');
+      }
+    }
+    if (round.finalClosureSignedAt) {
+      throw new ConflictException('This snag stage is already closed');
+    }
     if (snagList.currentRound !== round.roundNumber) {
       throw new BadRequestException(
         'Only the current snag cycle level can be closed',
@@ -1701,7 +1721,7 @@ export class SnagService {
       throw new BadRequestException('No active checker level is configured');
     }
     if (
-      requestedLevelOrder &&
+      requestedLevelOrder !== undefined &&
       Number(requestedLevelOrder) !== Number(activeStep.stepOrder)
     ) {
       throw new BadRequestException('Only the active checker level can be closed');
@@ -1719,11 +1739,15 @@ export class SnagService {
     const levelItems = items.filter(
       (item) => (item.verifierLevelOrder || 1) === activeStep.stepOrder,
     );
-    if (!levelItems.length) {
-      throw new BadRequestException(
-        'At least one snag point is required before level closure',
-      );
+    const closedWithoutPoints = levelItems.length === 0;
+    if (closedWithoutPoints && dto.closeWithoutPoints !== true) {
+      throw new BadRequestException('Confirm closeWithoutPoints to close this level without snag points');
     }
+    if (!closedWithoutPoints && dto.closeWithoutPoints === true) {
+      throw new ConflictException('Snag points now exist at this level. Refresh and review before closing.');
+    }
+    const closureRemarks = dto.remarks?.trim() ||
+      (closedWithoutPoints ? 'Closed without snag points' : null);
     const unresolved = levelItems.filter(
       (item) => item.status !== SnagItemStatus.CLOSED,
     );
@@ -1757,7 +1781,7 @@ export class SnagService {
         closedById: userId || null,
         closedAt: round.levelClosedAt,
         signatureData: round.levelClosureSignatureData,
-        remarks: dto.remarks?.trim() || null,
+        remarks: closureRemarks,
       },
       ['snagRoundId', 'levelOrder'],
     );
@@ -1765,7 +1789,7 @@ export class SnagService {
     activeStep.status = SnagReleaseApprovalStepStatus.APPROVED;
     activeStep.actedAt = round.levelClosedAt;
     activeStep.actedByUserId = userId || null;
-    activeStep.comments = dto.remarks?.trim() || null;
+    activeStep.comments = closureRemarks;
     await this.approvalStepRepo.save(activeStep);
 
     const nextStep = workflow.steps.find(
@@ -1797,6 +1821,7 @@ export class SnagService {
         closedLevelName: activeStep.stepName,
         nextLevelOrder: nextStep.stepOrder,
         nextLevelName: nextStep.stepName,
+        closedWithoutPoints,
         actedAsAssignedChecker: !isAdmin ? true : false,
       });
       return this.getListDetail(projectId, snagList.id);
@@ -1807,7 +1832,7 @@ export class SnagService {
     round.finalClosureSignedAt = round.levelClosedAt;
     round.finalClosureSignedById = userId || null;
     round.finalClosureSignatureData = round.levelClosureSignatureData;
-    round.finalClosureRemarks = dto.remarks?.trim() || null;
+    round.finalClosureRemarks = closureRemarks;
     await this.snagRoundRepo.save(round);
 
     if (workflow.approval) {
@@ -1832,6 +1857,7 @@ export class SnagService {
       closedLevelOrder: activeStep.stepOrder,
       closedLevelName: activeStep.stepName,
       finalStatus: snagList.overallStatus,
+      closedWithoutPoints,
       actedAsAssignedChecker: !isAdmin ? true : false,
     });
     return this.getListDetail(projectId, snagList.id);
@@ -3123,6 +3149,9 @@ export class SnagService {
         !round.isSkipped &&
         !round.finalClosureSignedAt &&
         activeLevelItems.some((item) => item.status === SnagItemStatus.RECTIFIED),
+      canCloseWithoutPoints:
+        !round.isSkipped && !round.finalClosureSignedAt &&
+        Boolean(activeVerifierLevel?.isActive) && !activeLevelHasItems,
       canCloseLevel: !round.isSkipped && !round.finalClosureSignedAt && activeLevelAllClosed,
       canFinalCloseStage:
         !round.isSkipped &&

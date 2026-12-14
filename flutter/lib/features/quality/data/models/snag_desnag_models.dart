@@ -812,6 +812,10 @@ class SnagRound extends Equatable {
   final bool canCloseLevel;
   final bool canFinalCloseStage;
 
+  /// Client-only: the level whose closure was signed while offline and is
+  /// waiting in the sync queue. Never sent by the backend.
+  final int? pendingLevelClosureOrder;
+
   const SnagRound({
     required this.id,
     required this.roundNumber,
@@ -837,9 +841,10 @@ class SnagRound extends Equatable {
     this.canConfirmDesnag = false,
     this.canCloseLevel = false,
     this.canFinalCloseStage = false,
+    this.pendingLevelClosureOrder,
   });
 
-  SnagRound copyWith({List<SnagItem>? items}) {
+  SnagRound copyWith({List<SnagItem>? items, int? pendingLevelClosureOrder}) {
     return SnagRound(
       id: id,
       roundNumber: roundNumber,
@@ -865,8 +870,43 @@ class SnagRound extends Equatable {
       canConfirmDesnag: canConfirmDesnag,
       canCloseLevel: canCloseLevel,
       canFinalCloseStage: canFinalCloseStage,
+      pendingLevelClosureOrder: pendingLevelClosureOrder ?? this.pendingLevelClosureOrder,
     );
   }
+
+  int get activeLevelOrder => activeVerifierLevel?.levelOrder ?? currentVerifierLevel;
+
+  List<SnagItem> get activeLevelItems =>
+      items.where((i) => i.verifierLevelOrder == activeLevelOrder).toList();
+
+  /// True when the active level is the last configured release-strategy
+  /// level — closing it closes the whole snag stage (de-snagged).
+  bool get isActiveLevelLast {
+    if (verifierLevels.isEmpty) return true;
+    final last = verifierLevels.map((l) => l.levelOrder).reduce((a, b) => a > b ? a : b);
+    return activeLevelOrder >= last;
+  }
+
+  bool get hasPendingLevelClosure => pendingLevelClosureOrder != null;
+
+  bool get _closable => !isSkipped && !isFinallyClosed && !hasPendingLevelClosure;
+
+  /// [canCloseLevel] from the backend, extended to the offline case where
+  /// every active-level point was de-snag confirmed locally and is still
+  /// waiting to sync (the backend flag can't know about those yet).
+  bool get canCloseLevelNow {
+    if (!_closable) return false;
+    if (canCloseLevel) return true;
+    final levelItems = activeLevelItems;
+    return levelItems.isNotEmpty &&
+        levelItems.every((i) => i.status == SnagItemStatus.closed) &&
+        levelItems.any((i) => i.isPendingSync);
+  }
+
+  /// No snag points were raised at the active level — the checker may close
+  /// it anyway after confirming the "close without points" warning.
+  bool get canCloseWithoutPoints =>
+      _closable && snagPhaseStatus == SnagRoundSnagPhaseStatus.open && activeLevelItems.isEmpty;
 
   int get openCount => items.where((i) => i.status == SnagItemStatus.open).length;
   int get rectifiedCount => items.where((i) => i.status == SnagItemStatus.rectified).length;
@@ -935,6 +975,7 @@ class SnagRound extends Equatable {
     id, roundNumber, snagPhaseStatus, desnagPhaseStatus, isSkipped, items, approvals, finalClosureSignedAt,
     verifierLevels, activeVerifierLevel, levelClosures,
     canRaiseSnag, canRectify, canConfirmDesnag, canCloseLevel, canFinalCloseStage,
+    pendingLevelClosureOrder,
   ];
 }
 

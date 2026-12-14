@@ -2280,18 +2280,24 @@ class SetuApiClient {
 
   /// Closes the round's currently-active verifier level, signed. See
   /// [ApiEndpoints.snagCloseVerifierLevel]'s doc comment.
+  ///
+  /// [closeWithoutPoints] is sent only when the checker has confirmed
+  /// closing a level at which no snag points were raised — the backend must
+  /// accept it to waive its "at least one snag point" rule.
   Future<Map<String, dynamic>> closeSnagVerifierLevel(
     int projectId,
     int roundId,
     int levelOrder, {
     String? remarks,
     String? signatureData,
+    bool closeWithoutPoints = false,
   }) async {
     final response = await _dio.post(
       ApiEndpoints.snagCloseVerifierLevel(projectId, roundId, levelOrder),
       data: {
         if (remarks != null) 'remarks': remarks,
         if (signatureData != null) 'signatureData': signatureData,
+        if (closeWithoutPoints) 'closeWithoutPoints': true,
       },
     );
     return response.data as Map<String, dynamic>;

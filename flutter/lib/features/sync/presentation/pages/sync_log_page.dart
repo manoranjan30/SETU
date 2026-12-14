@@ -95,6 +95,20 @@ String _entityTypeLabel(String entityType) {
       return 'Daily Log';
     case 'photo':
       return 'Photo Upload';
+    case 'snag_item_raise':
+      return 'Raise Snag Point';
+    case 'snag_item_rectify':
+    case 'snag_item_bulk_rectify':
+      return 'Snag Rectification';
+    case 'snag_item_close':
+    case 'snag_item_bulk_close':
+      return 'De-snag Confirmation';
+    case 'snag_item_hold':
+      return 'Snag Hold';
+    case 'snag_item_reject_rectification':
+      return 'Snag Not Satisfactory';
+    case 'snag_level_close':
+      return 'Snag Level Closure';
     default:
       return entityType.replaceAll('_', ' ').split(' ').map((w) {
         if (w.isEmpty) return w;
@@ -549,8 +563,7 @@ class _SyncLogPageState extends State<SyncLogPage> {
     } else if (item.type == _SyncItemType.dailyLog) {
       await syncService.retryErrorItem(item.id, isDailyLog: true);
     } else {
-      // Queue items — just trigger a full sync
-      await syncService.syncAll();
+      await syncService.retryQueueItem(item.id);
     }
     _loadItems();
   }
