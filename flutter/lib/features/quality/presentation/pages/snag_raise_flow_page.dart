@@ -5,8 +5,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/media/image_annotation_page.dart';
 import 'package:setu_mobile/core/media/photo_compressor.dart';
+import 'package:setu_mobile/core/media/photo_edit_helper.dart';
 import 'package:setu_mobile/core/media/photo_thumbnail_strip.dart';
+import 'package:setu_mobile/core/sync/sync_service.dart';
+import 'package:setu_mobile/features/quality/data/snag_point_suggestions.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/snag_desnag_bloc.dart';
 import 'package:setu_mobile/injection_container.dart';
@@ -60,6 +64,7 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   bool _isCustomPoint = false;
 
   final _titleCtrl = TextEditingController();
+  final _titleFocus = FocusNode();
   final _descCtrl = TextEditingController();
   String _priority = 'medium';
   final List<String> _photoUrls = [];
@@ -73,10 +78,37 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   SnagVendor? _selectedVendor;
   bool _vendorLoading = true;
 
+  // Previously used snag points across all units of the project — offered
+  // while typing the title so the same defect is worded consistently.
+  SnagPointSuggestions _suggestions = SnagPointSuggestions.of(const []);
+
   @override
   void initState() {
     super.initState();
     _loadVendors();
+    _loadSuggestions();
+  }
+
+  Future<void> _loadSuggestions() async {
+    final s = await SnagPointSuggestions.load(
+      projectId: widget.projectId,
+      syncService: sl.isRegistered<SyncService>() ? sl<SyncService>() : null,
+    );
+    if (mounted) setState(() => _suggestions = s);
+  }
+
+  /// Fills the form from a picked suggestion. Description/priority are only
+  /// filled when the user hasn't already set them.
+  void _applySuggestion(SnagPointSuggestion s) {
+    setState(() {
+      _titleCtrl.text = s.title;
+      if (_descCtrl.text.trim().isEmpty && s.description != null) {
+        _descCtrl.text = s.description!;
+      }
+      const allowed = {'low', 'medium', 'high'};
+      final pr = s.priority?.toLowerCase();
+      if (pr != null && allowed.contains(pr)) _priority = pr;
+    });
   }
 
   Future<void> _loadVendors() async {
@@ -119,6 +151,7 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   void dispose() {
     _customTradeCtrl.dispose();
     _titleCtrl.dispose();
+    _titleFocus.dispose();
     _descCtrl.dispose();
     super.dispose();
   }
@@ -339,10 +372,7 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        TextField(
-          controller: _titleCtrl,
-          decoration: const InputDecoration(labelText: 'Snag Title *', border: OutlineInputBorder(), isDense: true),
-        ),
+        _buildTitleField(),
         const SizedBox(height: 10),
         TextField(
           controller: _descCtrl,
@@ -391,6 +421,7 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
             photoUrls: _photoUrls,
             canDelete: true,
             onDelete: (url) => setState(() => _photoUrls.remove(url)),
+            onEdit: _editPhoto,
           ),
         const SizedBox(height: 24),
         FilledButton.icon(
@@ -402,6 +433,72 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
         ),
       ],
+    );
+  }
+
+  /// Snag title with "similar points" suggestions while typing.
+  Widget _buildTitleField() {
+    return RawAutocomplete<SnagPointSuggestion>(
+      textEditingController: _titleCtrl,
+      focusNode: _titleFocus,
+      displayStringForOption: (s) => s.title,
+      optionsBuilder: (value) => _suggestions.search(value.text),
+      onSelected: _applySuggestion,
+      fieldViewBuilder: (context, controller, focusNode, onSubmit) => TextField(
+        controller: controller,
+        focusNode: focusNode,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          labelText: 'Snag Title *',
+          helperText: 'Start typing to see similar points used before',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+      ),
+      optionsViewBuilder: (context, onSelected, options) {
+        final list = options.toList();
+        return Align(
+          alignment: Alignment.topLeft,
+          child: Material(
+            elevation: 6,
+            borderRadius: BorderRadius.circular(8),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: 280,
+                maxWidth: MediaQuery.of(context).size.width - 32,
+              ),
+              child: ListView.separated(
+                padding: EdgeInsets.zero,
+                shrinkWrap: true,
+                itemCount: list.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, i) {
+                  final s = list[i];
+                  final meta = [
+                    if (s.trade != null) s.trade!,
+                    if (s.uses > 0) 'used ${s.uses}×',
+                    if (s.isCommonPoint) 'common point',
+                  ].join(' • ');
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      s.isCommonPoint ? Icons.push_pin_outlined : Icons.history,
+                      size: 18,
+                      color: Colors.indigo,
+                    ),
+                    title: Text(s.title,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    subtitle: meta.isEmpty
+                        ? null
+                        : Text(meta, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                    onTap: () => onSelected(s),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -431,9 +528,15 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
     final photo = await ImagePicker().pickImage(source: source, imageQuality: 90);
     if (photo == null || !mounted) return;
 
+    // Markup editor (arrows, circles, text) — same as site observations.
+    // Skipping/cancelling it keeps the original photo.
+    final annotation = await ImageAnnotationPage.show(context, photo.path);
+    if (!mounted) return;
+    final sourcePath = annotation?.flattenedImagePath ?? photo.path;
+
     setState(() => _uploadingPhoto = true);
     try {
-      final compressed = await PhotoCompressor.compress(photo.path);
+      final compressed = await PhotoCompressor.compress(sourcePath);
       try {
         // Online path: upload immediately and store the server URL.
         final result = await sl<SetuApiClient>().uploadFile(filePath: compressed);
@@ -459,8 +562,17 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
         ));
       }
     } finally {
+      if (annotation != null) {
+        PhotoCompressor.deleteTempFile(annotation.flattenedImagePath);
+      }
       if (mounted) setState(() => _uploadingPhoto = false);
     }
+  }
+
+  /// Re-open an added photo in the markup editor before submitting.
+  Future<void> _editPhoto(int index, String url) async {
+    final newUrl = await editAddedPhoto(context, url);
+    if (newUrl != null && mounted) setState(() => _photoUrls[index] = newUrl);
   }
 
   /// Saves a photo to the app's pending-snag-photos directory so it survives

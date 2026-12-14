@@ -11,6 +11,8 @@ import { themeNames, type ThemeName } from "../theme/tokens";
 interface ThemeContextType {
   theme: ThemeName;
   setTheme: (theme: ThemeName) => void;
+  cleanDashboard: boolean;
+  setCleanDashboard: (enabled: boolean) => void;
   zoomLevel: number;
   setZoomLevel: (zoomLevel: number) => void;
   isDarkTheme: boolean;
@@ -23,7 +25,7 @@ const FALLBACK_THEME: ThemeName = "shadcn-admin";
 const ZOOM_LEVELS = [0.8, 0.9, 1] as const;
 const FALLBACK_ZOOM_LEVEL = 0.8;
 
-function getUserScopedStorageKey(setting: "theme" | "zoom"): string {
+function getUserScopedStorageKey(setting: "theme" | "zoom" | "clean-dashboard"): string {
   try {
     const rawUser = localStorage.getItem("user");
     if (!rawUser) return `setu.${setting}`;
@@ -59,6 +61,10 @@ function resolveInitialZoomLevel(): number {
     : FALLBACK_ZOOM_LEVEL;
 }
 
+function resolveCleanDashboard() {
+  return localStorage.getItem(getUserScopedStorageKey("clean-dashboard")) === "true";
+}
+
 function applyThemeClass(theme: ThemeName) {
   const root = document.documentElement;
   const classNames = Array.from(root.classList);
@@ -82,6 +88,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [zoomLevel, setZoomLevelState] = useState<number>(() =>
     resolveInitialZoomLevel(),
   );
+  const [cleanDashboard, setCleanDashboardState] = useState(resolveCleanDashboard);
+
+  const setCleanDashboard = React.useCallback((enabled: boolean) => {
+    localStorage.setItem(getUserScopedStorageKey("clean-dashboard"), String(enabled));
+    setCleanDashboardState(enabled);
+  }, []);
 
   useEffect(() => {
     applyThemeClass(theme);
@@ -103,6 +115,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
         const nextZoomLevel = resolveInitialZoomLevel();
         setThemeState(nextTheme);
         setZoomLevelState(nextZoomLevel);
+        setCleanDashboardState(resolveCleanDashboard());
+      } else if (event.key === getUserScopedStorageKey("clean-dashboard")) {
+        setCleanDashboardState(resolveCleanDashboard());
       }
     };
     const handleAuthChange = () => {
@@ -110,6 +125,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextZoomLevel = resolveInitialZoomLevel();
       setThemeState(nextTheme);
       setZoomLevelState(nextZoomLevel);
+      setCleanDashboardState(resolveCleanDashboard());
     };
     window.addEventListener("storage", handleStorage);
     window.addEventListener("setu-auth-changed", handleAuthChange);
@@ -123,11 +139,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
     () => ({
       theme,
       setTheme: setThemeState,
+      cleanDashboard,
+      setCleanDashboard,
       zoomLevel,
       setZoomLevel: setZoomLevelState,
       isDarkTheme: theme === "horizon-ui" || theme === "setu-modern-pro",
     }),
-    [theme, zoomLevel],
+    [theme, zoomLevel, cleanDashboard, setCleanDashboard],
   );
 
   return (

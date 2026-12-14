@@ -206,7 +206,7 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
               return _downloadingPdf
                   ? const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 14),
-                      child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                      child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
                     )
                   : IconButton(
                       icon: const Icon(Icons.picture_as_pdf_outlined),
@@ -226,9 +226,13 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
                 final list = _listFrom(state);
                 final hasItems = list?.activeRound?.items.isNotEmpty ?? false;
                 if (!hasItems) return const SizedBox.shrink();
-                return TextButton(
+                // App bar is light (AppColors.surface) — use the theme's
+                // primary colour; the old white text was invisible.
+                return TextButton.icon(
                   onPressed: _toggleBulkMode,
-                  child: Text(_bulkMode ? 'Cancel' : 'Select', style: const TextStyle(color: Colors.white)),
+                  icon: Icon(_bulkMode ? Icons.close : Icons.checklist_rounded, size: 18),
+                  label: Text(_bulkMode ? 'Cancel' : 'Select',
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
                 );
               },
             ),

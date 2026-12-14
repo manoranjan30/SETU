@@ -48,6 +48,20 @@ class SnagOfflineCache {
   Future<void> saveListDetail(int listId, Map<String, dynamic> data) =>
       _prefs.setString('$_listPrefix$listId', jsonEncode(data));
 
+  /// Every cached unit detail on this phone (all units, all projects).
+  List<Map<String, dynamic>> readAllListDetails() {
+    final out = <Map<String, dynamic>>[];
+    for (final key in _prefs.getKeys()) {
+      if (!key.startsWith(_listPrefix)) continue;
+      final raw = _prefs.getString(key);
+      if (raw == null) continue;
+      try {
+        out.add(jsonDecode(raw) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+    return out;
+  }
+
   Map<String, dynamic>? readListDetail(int listId) {
     final raw = _prefs.getString('$_listPrefix$listId');
     if (raw == null) return null;

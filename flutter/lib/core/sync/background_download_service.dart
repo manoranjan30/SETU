@@ -4,9 +4,11 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
+import 'package:setu_mobile/core/api/api_endpoints.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/media/photo_cache_manager.dart';
+import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 
 // ---------------------------------------------------------------------------
 // WorkManager top-level callback — runs in a separate isolate.
@@ -478,6 +480,28 @@ class BackgroundDownloadService {
       }
 
       if (bytesUsed < maxStorageBytes) {
+        // P13: Snag / de-snag unit board and unit details (was never
+        // downloaded — snag screens only worked offline for units the user
+        // had already opened while online).
+        _emit(DownloadProgress(
+            status: DownloadStatus.downloading,
+            stepLabel: 'Snag lists…',
+            bytesUsed: bytesUsed));
+        bytesUsed += await _downloadSnagData(bytesUsed);
+      }
+
+      if (bytesUsed < maxStorageBytes) {
+        // P13b: Snag evidence photos (snagged / rectified / de-snag
+        // confirmed) for every downloaded unit, so the evidence can be
+        // checked offline before rectifying or closing a point.
+        _emit(DownloadProgress(
+            status: DownloadStatus.downloading,
+            stepLabel: 'Snag photos…',
+            bytesUsed: bytesUsed));
+        bytesUsed += await _downloadSnagPhotos(bytesUsed);
+      }
+
+      if (bytesUsed < maxStorageBytes) {
         // P12: Pre-cache observation photos from recently downloaded obs data.
         // Field engineers frequently review past observations offline; this
         // ensures the photo thumbnails are available without a network call.
@@ -568,11 +592,15 @@ class BackgroundDownloadService {
   /// request flow (raise RFI, view checklist) works fully offline.
   Future<int> _downloadChecklistActivities(int alreadyUsedBytes) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
         final lists = await _database.getCachedActivityLists(projectId, null);
         for (final list in lists) {
+          // Smart: one call per checklist list — skip when the list's own
+          // server record (rawData, just refreshed in P2) is unchanged.
+          if (_unchanged(prefs, 'qlist_${list.id}', list.rawData)) continue;
           final raw = await _apiClient.getQualityListActivities(list.id);
           await _database.cacheQualityActivities(
             raw.cast<Map<String, dynamic>>(),
@@ -580,6 +608,7 @@ class BackgroundDownloadService {
             projectId,
             list.epsNodeId,
           );
+          await _remember(prefs, 'qlist_${list.id}', list.rawData);
           totalBytes += jsonEncode(raw).length;
           if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
         }
@@ -868,6 +897,14 @@ class BackgroundDownloadService {
             final inspectionId = inspection['id'] as int;
             final activityId = inspection['activityId'] as int;
 
+            // Smart: 3 API calls per inspection — skip when its list entry
+            // (status, stages, updatedAt…) is unchanged and already cached.
+            final summary = jsonEncode(inspection);
+            if (prefs.getString(inspectionDetailKey(inspectionId)) != null &&
+                _unchanged(prefs, 'insp_$inspectionId', summary)) {
+              continue;
+            }
+
             final results = await Future.wait([
               _apiClient.getQualityInspectionDetail(inspectionId),
               _apiClient.getActivityObservations(activityId, inspectionId: inspectionId),
@@ -880,6 +917,7 @@ class BackgroundDownloadService {
               'workflow': results[2],
             });
             await prefs.setString(inspectionDetailKey(inspectionId), encoded);
+            await _remember(prefs, 'insp_$inspectionId', summary);
             totalBytes += encoded.length;
           } catch (_) {
             // Skip this inspection and continue with the next.
@@ -934,6 +972,11 @@ class BackgroundDownloadService {
                 url = photo['url'] as String? ?? photo['photoUrl'] as String?;
               }
               if (url == null || url.isEmpty) continue;
+              // Smart: photos never change once uploaded — skip any already
+              // in the photo cache instead of downloading it every run.
+              try {
+                if (await cacheManager.getFileFromCache(url) != null) continue;
+              } catch (_) {}
               // Download into cache — failures are silently swallowed.
               try {
                 final file = await cacheManager.downloadFile(url);
@@ -953,6 +996,192 @@ class BackgroundDownloadService {
       }
       return totalBytes;
     } catch (_) {
+      return 0;
+    }
+  }
+
+  // ---- Change detection ("smart" download) -------------------------------
+
+  static const _fpPrefix = 'dl_fp_';
+
+  /// Stable FNV-1a hash of [content] (String.hashCode is not guaranteed to
+  /// be stable across app runs).
+  static String _hash(String content) {
+    var h = 0x811c9dc5;
+    for (final b in utf8.encode(content)) {
+      h ^= b;
+      h = (h * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16);
+  }
+
+  /// True when [content] for [key] is identical to what was stored last
+  /// time AND that was less than [maxAge] ago — the caller can skip the
+  /// fetch/write. [maxAge] is a safety net for changes the fingerprint
+  /// can't see (e.g. a field the summary doesn't include).
+  bool _unchanged(SharedPreferences prefs, String key, String content,
+      {Duration maxAge = const Duration(hours: 24)}) {
+    final stored = prefs.getString('$_fpPrefix$key');
+    if (stored == null) return false;
+    final parts = stored.split('|');
+    if (parts.length != 2 || parts[0] != _hash(content)) return false;
+    final at = int.tryParse(parts[1]) ?? 0;
+    return DateTime.now().millisecondsSinceEpoch - at < maxAge.inMilliseconds;
+  }
+
+  Future<void> _remember(SharedPreferences prefs, String key, String content) =>
+      prefs.setString('$_fpPrefix$key',
+          '${_hash(content)}|${DateTime.now().millisecondsSinceEpoch}');
+
+  /// Snag/de-snag: unit board + every started unit's detail, so the snag
+  /// screens open offline for units never visited while online.
+  ///
+  /// Smart: a unit's detail is re-downloaded only when its summary changed
+  /// (status/round) or the cached copy is older than 6 h. Points raised
+  /// offline are not affected — they live in the sync queue and are
+  /// overlaid on whatever is cached here.
+  Future<int> _downloadSnagData(int alreadyUsedBytes) async {
+    if (!await _userHasSnagAccess()) return 0;
+    final prefs = await SharedPreferences.getInstance();
+    final cache = await SnagOfflineCache.create();
+    final projectIds = await _database.selectOnlyDistinctProjectIds();
+    int totalBytes = 0;
+    for (final projectId in projectIds) {
+      List<dynamic> steps;
+      List<dynamic> units;
+      try {
+        steps = await _apiClient.getSnagProcessSteps(projectId);
+        units = await _apiClient.getSnagUnits(projectId);
+      } catch (_) {
+        continue; // project without snag access/config — skip it
+      }
+      final overview = jsonEncode({'s': steps, 'u': units});
+      if (!_unchanged(prefs, 'snag_overview_$projectId', overview)) {
+        await cache.saveOverview(projectId, processSteps: steps, units: units);
+        await _remember(prefs, 'snag_overview_$projectId', overview);
+        totalBytes += overview.length;
+      }
+
+      for (final u in units.whereType<Map<String, dynamic>>()) {
+        final listId = u['snagListId'];
+        if (listId is! int) continue; // unit not started — nothing to fetch
+        final summary = jsonEncode(u);
+        if (cache.readListDetail(listId) != null &&
+            _unchanged(prefs, 'snag_list_$listId', summary,
+                maxAge: const Duration(hours: 6))) {
+          continue;
+        }
+        try {
+          final detail = await _apiClient.getSnagListDetail(projectId, listId);
+          await cache.saveListDetail(listId, detail);
+          await _remember(prefs, 'snag_list_$listId', summary);
+          totalBytes += jsonEncode(detail).length;
+        } catch (_) {
+          // Per-unit failure is non-fatal.
+        }
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
+      }
+    }
+    return totalBytes;
+  }
+
+  /// Snag module is downloaded only for users who hold a snag permission
+  /// (`QUALITY.SNAG.*`). The server additionally scopes every snag call to
+  /// the projects/units the user can access — a 403 there just skips that
+  /// project. If the cached profile can't be read, the server decides.
+  Future<bool> _userHasSnagAccess() async {
+    try {
+      final raw = await _apiClient.tokenManager.getCachedUserJson();
+      if (raw == null) return true;
+      final perms = (jsonDecode(raw) as Map<String, dynamic>)['permissions'];
+      if (perms is! List) return true;
+      return perms.any((p) => p is String && p.startsWith('QUALITY.SNAG.'));
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Max snag evidence photos fetched per run (~200 KB each after upload
+  /// compression → ~300 MB worst case, also bounded by [maxStorageBytes]).
+  static const maxSnagPhotosPerRun = 1500;
+
+  /// Server photo URLs of every snag point in [lists] (cached unit
+  /// details), most useful first: photos of the current round's points
+  /// that are still open/rectified (needed to rectify or close), then the
+  /// rest of the current round, then older rounds.
+  static List<String> snagPhotoUrls(List<Map<String, dynamic>> lists) {
+    final tiers = <List<String>>[[], [], []];
+    final seen = <String>{};
+    for (final list in lists) {
+      final current = list['currentRound'];
+      for (final round in (list['rounds'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()) {
+        final isCurrent = round['roundNumber'] == current;
+        for (final item in (round['items'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+          final status = item['status'];
+          final pending = status != 'closed' && status != 'desnag_confirmed';
+          final tier = !isCurrent ? 2 : (pending ? 0 : 1);
+          for (final ph in (item['photos'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()) {
+            final url = ph['fileUrl'] as String?;
+            // Only server files — offline-raised points carry local paths.
+            if (url == null ||
+                !(url.startsWith('http') || url.startsWith('/uploads'))) {
+              continue;
+            }
+            if (seen.add(url)) tiers[tier].add(url);
+          }
+        }
+      }
+    }
+    return [...tiers[0], ...tiers[1], ...tiers[2]];
+  }
+
+  /// Downloads snag evidence photos into the shared photo cache — the same
+  /// cache the snag evidence viewer reads, so they show offline.
+  /// Smart: photos never change once uploaded, so any already cached are
+  /// skipped; only new evidence is fetched on later runs.
+  Future<int> _downloadSnagPhotos(int alreadyUsedBytes) async {
+    if (!await _userHasSnagAccess()) return 0;
+    try {
+      final projectIds = (await _database.selectOnlyDistinctProjectIds()).toSet();
+      final cache = await SnagOfflineCache.create();
+      final lists = cache.readAllListDetails().where((l) {
+        final pid = l['projectId'];
+        return pid is! int || projectIds.contains(pid);
+      }).toList();
+      final urls = snagPhotoUrls(lists);
+      if (urls.isEmpty) return 0;
+
+      final cacheManager = SetuPhotoCacheManager();
+      int totalBytes = 0;
+      int fetched = 0;
+      for (var i = 0; i < urls.length; i++) {
+        if (fetched >= maxSnagPhotosPerRun) break;
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
+        final url = ApiEndpoints.resolveUrl(urls[i]);
+        try {
+          if (await cacheManager.getFileFromCache(url) != null) continue;
+        } catch (_) {}
+        try {
+          final file = await cacheManager.downloadFile(url);
+          totalBytes += await file.file.length();
+          fetched++;
+        } catch (_) {
+          // Missing/unreachable file — skip it, try again next run.
+        }
+        if (fetched % 20 == 0 && fetched > 0) {
+          _emit(DownloadProgress(
+              status: DownloadStatus.downloading,
+              stepLabel: 'Snag photos ${i + 1}/${urls.length}…',
+              bytesUsed: alreadyUsedBytes + totalBytes));
+        }
+      }
+      _log.i('BackgroundDownload: snag photos — $fetched new of ${urls.length}');
+      return totalBytes;
+    } catch (e) {
+      _log.w('BackgroundDownload: snag photos failed: $e');
       return 0;
     }
   }
@@ -1032,5 +1261,10 @@ class BackgroundDownloadService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefTotalBytes);
     await prefs.remove(prefLastSyncMs);
+    // Forget change fingerprints too, or the next download would skip data
+    // as "unchanged" even though the cached copy was just cleared.
+    for (final k in prefs.getKeys().where((k) => k.startsWith(_fpPrefix)).toList()) {
+      await prefs.remove(k);
+    }
   }
 }

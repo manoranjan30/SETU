@@ -29,6 +29,7 @@ import {
 import { executiveDashboardApi } from "../../services/executive-dashboard.service";
 import { aiInsightsService } from "../../services/aiInsights.service";
 import { useTheme } from "../../context/ThemeContext";
+import "./executive-dashboard-clean.css";
 import ProjectProgress3DPanel from "../../components/planning/ProjectProgress3DPanel";
 import { filterOperationalProjects } from "../../utils/project-lifecycle.utils";
 import type {
@@ -211,7 +212,7 @@ function KpiChip({ metric, onClick }: { metric: ExecutiveMetric; onClick?: () =>
       type="button"
       disabled={!clickable}
       onClick={clickable ? onClick : undefined}
-      className="group relative flex min-w-[175px] flex-col gap-2 overflow-hidden rounded-2xl p-4 text-left transition"
+      className="exec-kpi group relative flex min-w-[175px] flex-col gap-2 overflow-hidden rounded-2xl p-4 text-left transition"
       style={{
         background: "var(--color-surface-card)",
         border: "1px solid var(--color-border-default)",
@@ -222,11 +223,11 @@ function KpiChip({ metric, onClick }: { metric: ExecutiveMetric; onClick?: () =>
       onMouseLeave={e => { (e.currentTarget as HTMLElement).style.boxShadow = "var(--card-shadow)"; }}
     >
       {/* Top accent line */}
-      <div className="absolute inset-x-0 top-0 h-0.5 rounded-t-2xl"
+      <div className="exec-decoration absolute inset-x-0 top-0 h-0.5 rounded-t-2xl"
         style={{ background: `linear-gradient(90deg, ${color}, transparent)` }} />
 
       {/* Live dot */}
-      <div className="absolute right-3 top-3 h-1.5 w-1.5 rounded-full"
+      <div className="exec-decoration absolute right-3 top-3 h-1.5 w-1.5 rounded-full"
         style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}` }} />
 
       <div className="text-[10px] font-semibold uppercase tracking-[0.2em] pr-4"
@@ -234,7 +235,7 @@ function KpiChip({ metric, onClick }: { metric: ExecutiveMetric; onClick?: () =>
         {metric.label}
       </div>
 
-      <div className="text-2xl font-black tracking-tight"
+      <div className="exec-metric-value text-2xl font-black tracking-tight"
         style={{ color }}>
         {formatValue(metric)}
       </div>
@@ -329,7 +330,7 @@ function AiInsightBulletinChip({
       type="button"
       disabled={!clickable}
       onClick={clickable ? onClick : undefined}
-      className="group relative flex h-[118px] w-full flex-col overflow-hidden rounded-2xl px-4 py-3 text-left transition"
+      className="exec-ai group relative flex h-[118px] w-full flex-col overflow-hidden rounded-2xl px-4 py-3 text-left transition"
       style={{
         background: "linear-gradient(135deg, rgba(15,118,110,0.08), rgba(59,130,246,0.08))",
         border: "1px solid var(--color-border-default)",
@@ -339,7 +340,7 @@ function AiInsightBulletinChip({
       onMouseEnter={e => { if (clickable) (e.currentTarget as HTMLElement).style.boxShadow = "var(--card-shadow-hover)"; }}
       onMouseLeave={e => { (e.currentTarget as HTMLElement).style.boxShadow = "var(--card-shadow)"; }}
     >
-      <div className="absolute inset-x-0 top-0 h-0.5 rounded-t-2xl"
+      <div className="exec-decoration absolute inset-x-0 top-0 h-0.5 rounded-t-2xl"
         style={{ background: "linear-gradient(90deg, var(--color-secondary), var(--color-primary))" }} />
       <div className="flex items-start justify-between gap-3">
         <div className="text-[10px] font-semibold uppercase tracking-[0.2em]"
@@ -401,7 +402,8 @@ function PillarKpiBar({ section, pillarKey }: {
   return (
     <div className="grid grid-cols-3 gap-2 mt-4">
       {kpis.slice(0, 3).map((m) => (
-        <div key={m.key} className="rounded-xl px-3 py-2.5"
+        <div key={m.key} className="exec-summary-metric rounded-xl px-3 py-2.5"
+          data-tone={m.tone}
           style={{
             background: "rgba(255,255,255,0.18)",
             border: "1px solid rgba(255,255,255,0.25)",
@@ -422,7 +424,7 @@ function PillarKpiBar({ section, pillarKey }: {
             {formatValue(m)}
           </div>
           {m.tone && m.tone !== "default" && (
-            <div className="mt-1 text-[9px] font-semibold uppercase"
+            <div className="exec-summary-status mt-1 text-[9px] font-semibold uppercase"
               style={{ color: m.tone === "positive" ? "#86efac" : m.tone === "warning" ? "#fde68a" : "#fca5a5" }}>
               {toneLabel(m.tone)}
             </div>
@@ -842,7 +844,8 @@ function PillarColumn({ pillarKey, section, onNavigate, isDark, progressPreview 
   const burnMetric = section.kpis.find((metric) => metric.key === "burnValue");
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-3xl"
+    <div className="exec-pillar flex flex-col overflow-hidden rounded-3xl"
+      data-pillar={pillarKey}
       style={{
         background: "var(--color-surface-card)",
         border: "1px solid var(--color-border-default)",
@@ -850,20 +853,20 @@ function PillarColumn({ pillarKey, section, onNavigate, isDark, progressPreview 
       }}>
 
       {/* Gradient Header */}
-      <div className="px-5 pt-5 pb-5"
+      <div className="exec-pillar-header px-5 pt-5 pb-5"
         style={{ background: `linear-gradient(135deg, ${theme.gradStart}, ${theme.gradEnd})` }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl"
+            <div className="exec-pillar-icon flex h-10 w-10 items-center justify-center rounded-xl"
               style={{ background: "rgba(255,255,255,0.2)", backdropFilter: "blur(4px)" }}>
               <Icon className="h-5 w-5 text-white" strokeWidth={2} />
             </div>
             <div>
               <h2 className="text-base font-black text-white tracking-tight">{theme.title}</h2>
-              <p className="text-[10px] mt-0.5" style={{ color: "rgba(255,255,255,0.7)" }}>{theme.subtitle}</p>
+              <p className="exec-pillar-subtitle text-[10px] mt-0.5" style={{ color: "rgba(255,255,255,0.7)" }}>{theme.subtitle}</p>
             </div>
           </div>
-          <div className="rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider"
+          <div className="exec-live-label rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider"
             style={{ background: "rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.9)" }}>
             Live
           </div>
@@ -1010,7 +1013,8 @@ function RankingPanel({ group, onNavigate }: {
 
 export default function ExecutiveDashboard() {
   const navigate = useNavigate();
-  const { isDarkTheme } = useTheme();
+  const { isDarkTheme: baseDarkTheme, cleanDashboard } = useTheme();
+  const isDarkTheme = !cleanDashboard && baseDarkTheme;
 
   const [tab, setTab] = useState<ExecutiveTab>("enterprise");
   const [companyOptions, setCompanyOptions] = useState<ExecutiveOption[]>([]);
@@ -1153,7 +1157,7 @@ export default function ExecutiveDashboard() {
   ], []);
 
   return (
-    <div className="min-h-full p-4"
+    <div className={cleanDashboard ? "exec-clean min-h-full p-4" : "min-h-full p-4"}
       style={{ background: "var(--page-gradient, var(--color-surface-base))" }}>
       <div className="mx-auto max-w-[1860px] space-y-4">
 
@@ -1163,7 +1167,7 @@ export default function ExecutiveDashboard() {
 
           {/* Brand */}
           <div className="flex items-center gap-2.5 mr-auto">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl shadow-lg"
+            <div className="exec-toolbar-icon flex h-8 w-8 items-center justify-center rounded-xl shadow-lg"
               style={{ background: "linear-gradient(135deg, var(--color-primary), var(--color-secondary))" }}>
               <BarChart3 className="h-4 w-4 text-white" />
             </div>
@@ -1184,7 +1188,7 @@ export default function ExecutiveDashboard() {
               <button key={key} type="button" onClick={() => setTab(key)}
                 className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition"
                 style={tab === key
-                  ? { background: `linear-gradient(135deg, var(--color-primary), var(--color-secondary))`, color: "#fff" }
+                  ? { background: cleanDashboard ? "#14625a" : `linear-gradient(135deg, var(--color-primary), var(--color-secondary))`, color: "#fff" }
                   : { color: "var(--color-text-muted)", background: "transparent" }}>
                 <Icon className="h-3.5 w-3.5" />
                 {label}

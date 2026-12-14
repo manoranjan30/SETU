@@ -7,7 +7,12 @@ interface ThemePickerProps {
 }
 
 export function ThemePicker({ compact = false }: ThemePickerProps) {
-  const { theme, setTheme, zoomLevel, setZoomLevel } = useTheme();
+  const { theme, setTheme, cleanDashboard, setCleanDashboard, zoomLevel, setZoomLevel } = useTheme();
+  const selection = cleanDashboard ? "setu-clean" : theme;
+  const selectTheme = (name: ThemeName | "setu-clean") => {
+    setCleanDashboard(name === "setu-clean");
+    if (name !== "setu-clean") setTheme(name);
+  };
 
   if (compact) {
     return (
@@ -18,8 +23,8 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
           </label>
           <select
             id="theme-picker-compact"
-            value={theme}
-            onChange={(event) => setTheme(event.target.value as ThemeName)}
+            value={selection}
+            onChange={(event) => selectTheme(event.target.value as ThemeName | "setu-clean")}
             className="w-full rounded-lg border border-border-default bg-surface-card px-3 py-2 text-xs font-medium text-text-secondary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
           >
             {themeNames.map((name) => (
@@ -27,6 +32,7 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
                 {themeLabels[name]}
               </option>
             ))}
+            <option value="setu-clean">SETU Clean (Dashboard)</option>
           </select>
         </div>
         <div>
@@ -57,12 +63,12 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
         </h3>
       </div>
       <div className="space-y-2">
-        {themeNames.map((name) => {
-          const selected = name === theme;
+        {([...themeNames, "setu-clean"] as const).map((name) => {
+          const selected = name === selection;
           return (
             <button
               key={name}
-              onClick={() => setTheme(name)}
+              onClick={() => selectTheme(name)}
               className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-sm transition-colors ${
                 selected
                   ? "border-primary bg-primary-muted text-primary shadow-sm"
@@ -86,7 +92,7 @@ export function ThemePicker({ compact = false }: ThemePickerProps) {
                               : "bg-cyan-500"
                   }`}
                 />
-                {themeLabels[name]}
+                {name === "setu-clean" ? "SETU Clean (Dashboard)" : themeLabels[name]}
               </span>
               {selected && (
                 <span className="text-xs font-semibold">Active</span>

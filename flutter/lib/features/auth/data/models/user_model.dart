@@ -85,8 +85,13 @@ class User extends Equatable {
       isActive: json['isActive'] as bool? ?? true,
       isTempUser: json['isTempUser'] as bool? ?? false,
       // Backend returns vendor as a nested object on the profile of temp users.
-      vendorId: (json['vendor'] as Map<String, dynamic>?)?['id'] as int?,
-      vendorName: (json['vendor'] as Map<String, dynamic>?)?['name'] as String?,
+      // Flat vendorId/vendorName come from this model's own toJson (the
+      // locally cached profile).
+      vendorId: (json['vendor'] as Map<String, dynamic>?)?['id'] as int? ??
+          json['vendorId'] as int?,
+      vendorName:
+          (json['vendor'] as Map<String, dynamic>?)?['name'] as String? ??
+              json['vendorName'] as String?,
     );
   }
 

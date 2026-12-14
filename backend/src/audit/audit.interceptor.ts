@@ -57,7 +57,8 @@ export class AuditInterceptor implements NestInterceptor {
     const path = url.split('?')[0];
 
     // 3. Skip explicitly ignored routes
-    const shouldSkip = AUDIT_SKIP_ROUTES.some((skip) => path.startsWith(skip));
+    const routePath = path.replace(/^\/api(?=\/)/, '');
+    const shouldSkip = AUDIT_SKIP_ROUTES.some((skip) => routePath.startsWith(skip));
     if (shouldSkip) return next.handle();
 
     // 4. Require authenticated user — skip if no user context

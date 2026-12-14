@@ -224,12 +224,16 @@ class _SyncLogPageState extends State<SyncLogPage> {
       // Sort all items by createdAt descending
       all.sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
+      // Keep the header card in step with the list it sits above.
+      await sl<ConnectivitySyncService>().refreshCounts();
+
+      if (!mounted) return;
       setState(() {
         _items = all;
         _isLoading = false;
       });
     } catch (e) {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -552,8 +556,20 @@ class _SyncLogPageState extends State<SyncLogPage> {
   }
 
   void _syncNow(ConnectivitySyncService syncService) async {
-    await syncService.syncNow();
-    _loadItems();
+    final result = await syncService.syncNow();
+    await _loadItems();
+    if (!mounted) return;
+    // Report what actually happened rather than a blanket "completed".
+    final left = syncService.pendingCount;
+    final msg = result.error != null && !result.success
+        ? (left > 0
+            ? '$left item${left == 1 ? '' : 's'} still waiting — ${result.error}'
+            : result.error!)
+        : left > 0
+            ? 'Synced what was possible — $left item${left == 1 ? '' : 's'} still pending'
+            : 'All items synced';
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg)));
   }
 
   void _retryItem(_SyncItem item) async {

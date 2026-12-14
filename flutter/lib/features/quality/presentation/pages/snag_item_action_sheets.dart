@@ -4,7 +4,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/media/image_annotation_page.dart';
 import 'package:setu_mobile/core/media/photo_compressor.dart';
+import 'package:setu_mobile/core/media/photo_edit_helper.dart';
 import 'package:setu_mobile/core/media/photo_thumbnail_strip.dart';
 import 'package:setu_mobile/injection_container.dart';
 
@@ -164,9 +166,15 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
     final photo = await ImagePicker().pickImage(source: source, imageQuality: 90);
     if (photo == null || !mounted) return;
 
+    // Markup editor (arrows, circles, text) — same as site observations.
+    // Skipping/cancelling it keeps the original photo.
+    final annotation = await ImageAnnotationPage.show(context, photo.path);
+    if (!mounted) return;
+    final sourcePath = annotation?.flattenedImagePath ?? photo.path;
+
     setState(() => _uploading = true);
     try {
-      final compressed = await PhotoCompressor.compress(photo.path);
+      final compressed = await PhotoCompressor.compress(sourcePath);
       try {
         // Online path: upload immediately and store the server URL.
         final result = await sl<SetuApiClient>().uploadFile(filePath: compressed);
@@ -191,8 +199,17 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
         ));
       }
     } finally {
+      if (annotation != null) {
+        PhotoCompressor.deleteTempFile(annotation.flattenedImagePath);
+      }
       if (mounted) setState(() => _uploading = false);
     }
+  }
+
+  /// Re-open an added photo in the markup editor before confirming.
+  Future<void> _editPhoto(int index, String url) async {
+    final newUrl = await editAddedPhoto(context, url);
+    if (newUrl != null && mounted) setState(() => _photoUrls[index] = newUrl);
   }
 
   /// Saves a photo to the app's pending-snag-photos directory so it survives
@@ -244,6 +261,7 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
               photoUrls: _photoUrls,
               canDelete: true,
               onDelete: (url) => setState(() => _photoUrls.remove(url)),
+              onEdit: _editPhoto,
             ),
           const SizedBox(height: 16),
           Row(

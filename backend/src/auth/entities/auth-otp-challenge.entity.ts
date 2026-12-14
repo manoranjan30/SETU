@@ -39,6 +39,9 @@ export class AuthOtpChallenge {
   @Column({ type: 'int', default: 0 })
   attemptCount: number;
 
+  @Column({ default: false })
+  rememberMe: boolean;
+
   @Column({ type: 'varchar', length: 64, nullable: true })
   requestIp: string | null;
 

@@ -2,6 +2,8 @@ import { SnagService } from './snag.service';
 import { SnagListStatus } from './entities/snag-list.entity';
 import { SnagItemStatus } from './entities/snag-item.entity';
 import { SnagReleaseApprovalStepStatus } from './entities/snag-release-approval-step.entity';
+import { SnagCreateOperation } from './entities/snag-create-operation.entity';
+import { SnagRoundSnagPhaseStatus } from './entities/snag-round.entity';
 
 describe('Snag verifier level closure', () => {
   function setup(options: { next?: boolean; items?: object[]; allowed?: boolean } = {}) {
@@ -14,7 +16,7 @@ describe('Snag verifier level closure', () => {
       stepOrder: 2, stepName: 'Checker 2', status: SnagReleaseApprovalStepStatus.WAITING,
     };
     const service = Object.assign(Object.create(SnagService.prototype), {
-      requireRoundById: jest.fn().mockResolvedValue(round),
+      requireRoundById: jest.fn().mockResolvedValue({ ...round, snagListId: list.id }),
       ensureRoundVerifierWorkflow: jest.fn().mockResolvedValue({
         activeStep, steps: options.next ? [activeStep, nextStep] : [activeStep],
       }),
@@ -27,13 +29,24 @@ describe('Snag verifier level closure', () => {
         upsert: jest.fn(),
       },
       approvalStepRepo: { save: jest.fn() },
-      snagRoundRepo: { save: jest.fn() },
-      snagListRepo: { save: jest.fn() },
+      snagRoundRepo: { save: jest.fn(), findOne: jest.fn().mockResolvedValue(round) },
+      snagListRepo: { save: jest.fn(), findOne: jest.fn().mockResolvedValue(list) },
       getMaxRoundNumber: jest.fn().mockResolvedValue(2),
       triggerMilestoneRefresh: jest.fn(),
       logAdminSnagOverride: jest.fn(),
       getListDetail: jest.fn().mockResolvedValue(list),
     });
+    service.snagRoundRepo.manager = {
+      transaction: (callback) => callback({
+        getRepository: (entity) => ({
+          SnagRound: service.snagRoundRepo,
+          SnagList: service.snagListRepo,
+          SnagItem: service.snagItemRepo,
+          SnagRoundLevelClosure: service.levelClosureRepo,
+          SnagReleaseApprovalStep: service.approvalStepRepo,
+        })[entity.name],
+      }),
+    };
     return { service, list, round, nextStep };
   }
 
@@ -82,5 +95,39 @@ describe('Snag verifier level closure', () => {
       .resolves.toBe(list);
     expect(service.ensureRoundVerifierWorkflow).not.toHaveBeenCalled();
     expect(service.levelClosureRepo.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('Snag point operation IDs', () => {
+  it('returns the recorded point on replay even after closure, and rejects changed or deleted operations', async () => {
+    const service = Object.assign(Object.create(SnagService.prototype), {
+      getPhotoRequirementConfig: jest.fn().mockResolvedValue({}),
+      requireActiveVerifierStep: jest.fn().mockResolvedValue({ stepOrder: 1, stepName: 'Checker' }),
+      resolveRoomForList: jest.fn().mockResolvedValue(null),
+      savePhotos: jest.fn(),
+    });
+    const list = { id: 10, currentRound: 1, overallStatus: SnagListStatus.READY_FOR_SNAG };
+    const round = { id: 11, roundNumber: 1, snagPhaseStatus: SnagRoundSnagPhaseStatus.OPEN, finalClosureSignedAt: null as Date | null };
+    const dto = { operationId: 'cdb072ec-0cc4-429a-ac03-cc032df9ff6d', defectTitle: 'Tile cracked' };
+    const operations = { findOneBy: jest.fn().mockResolvedValue(null), insert: jest.fn() };
+    const repo = { create: jest.fn(), save: jest.fn().mockResolvedValue({ id: 99 }) };
+    const manager = { getRepository: jest.fn((entity) => entity === SnagCreateOperation ? operations : repo) };
+    const replay = (data = dto) => service.persistSnagItem(manager, 1, list, round, data, 4);
+    await expect(replay()).resolves.toEqual({ itemId: 99, replayed: false });
+    const prior = operations.insert.mock.calls[0][0];
+    operations.findOneBy.mockResolvedValue(prior);
+    list.currentRound = 2;
+    round.finalClosureSignedAt = new Date();
+    await expect(replay()).resolves.toEqual({ itemId: 99, replayed: true });
+    expect(manager.getRepository).toHaveBeenCalledWith(SnagCreateOperation);
+    expect(operations.findOneBy).toHaveBeenCalledWith({
+      roundId: 11, actorId: 4, operationId: dto.operationId,
+    });
+    await expect(replay({ ...dto, defectTitle: 'Different point' })).rejects.toMatchObject({ status: 409 });
+    operations.findOneBy.mockResolvedValue({ ...prior, itemId: null });
+    await expect(replay()).rejects.toMatchObject({ status: 409 });
+    expect(service.getPhotoRequirementConfig).toHaveBeenCalledTimes(1);
+    expect(service.savePhotos).toHaveBeenCalledTimes(1);
+    expect(operations.insert).toHaveBeenCalledTimes(1);
   });
 });

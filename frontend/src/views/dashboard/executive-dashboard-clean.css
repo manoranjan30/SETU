@@ -1,0 +1,121 @@
+.exec-clean {
+  color-scheme: light;
+  --color-surface-base: #f5f7f8;
+  --color-surface-card: #fff;
+  --color-surface-raised: #f7f9fa;
+  --color-border-default: #d4dce0;
+  --color-border-subtle: #e1e7ea;
+  --color-border-strong: #84959e;
+  --color-text-primary: #17252c;
+  --color-text-secondary: #31444e;
+  --color-text-muted: #52636b;
+  --color-primary: #14625a;
+  --color-primary-dark: #0c4c44;
+  --color-primary-muted: #e5f2ee;
+  --color-secondary: #255f8e;
+  --color-secondary-dark: #1e4c73;
+  --color-success: #216844;
+  --color-success-muted: #e8f4ed;
+  --color-warning: #8b5108;
+  --color-warning-muted: #fff1d9;
+  --color-error: #a33030;
+  --color-error-muted: #fcebec;
+  --card-shadow: none;
+  --card-shadow-hover: none;
+  --page-gradient: var(--color-surface-base);
+  color: var(--color-text-primary);
+}
+
+.exec-clean :is(.rounded-xl, .rounded-2xl, .rounded-3xl) {
+  border-radius: 6px;
+}
+
+.exec-clean :is(.tracking-tight, [class*="tracking-"]) {
+  letter-spacing: 0;
+}
+
+.exec-clean .font-black {
+  font-weight: 700;
+}
+
+.exec-clean button:focus-visible,
+.exec-clean select:focus-visible,
+.exec-clean input:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.exec-clean .exec-decoration {
+  visibility: hidden;
+}
+
+.exec-clean .exec-metric-value {
+  color: var(--color-text-primary) !important;
+}
+
+.exec-clean :is(.exec-ai, .exec-pillar-header) {
+  background: var(--color-surface-card) !important;
+}
+
+.exec-clean .exec-pillar-header {
+  box-shadow: inset 0 -1px var(--color-border-default);
+  --pillar-accent: var(--color-primary);
+}
+
+.exec-clean [data-pillar="quality"] .exec-pillar-header {
+  --pillar-accent: var(--color-secondary);
+}
+
+.exec-clean [data-pillar="ehs"] .exec-pillar-header {
+  --pillar-accent: var(--color-success);
+}
+
+.exec-clean .exec-pillar-header .text-white {
+  color: var(--color-text-primary);
+}
+
+.exec-clean .exec-pillar-icon {
+  background: var(--color-primary-muted) !important;
+  backdrop-filter: none !important;
+}
+
+.exec-clean .exec-pillar-icon .text-white {
+  color: var(--pillar-accent);
+}
+
+.exec-clean :is(.exec-pillar-subtitle, .exec-summary-metric > :first-child) {
+  color: var(--color-text-muted) !important;
+}
+
+.exec-clean .exec-live-label {
+  background: var(--color-primary-muted) !important;
+  color: var(--color-primary) !important;
+}
+
+.exec-clean .exec-summary-metric {
+  background: var(--color-surface-raised) !important;
+  border-color: var(--color-border-subtle) !important;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.exec-clean .exec-summary-status {
+  color: var(--color-success) !important;
+}
+
+.exec-clean [data-tone="warning"] .exec-summary-status {
+  color: var(--color-warning) !important;
+}
+
+.exec-clean [data-tone="danger"] .exec-summary-status {
+  color: var(--color-error) !important;
+}
+
+.exec-clean .exec-toolbar-icon {
+  background: var(--color-primary) !important;
+  box-shadow: none;
+}
+
+.exec-clean :is(.exec-kpi, .exec-ai, .exec-pillar) {
+  box-shadow: none !important;
+}

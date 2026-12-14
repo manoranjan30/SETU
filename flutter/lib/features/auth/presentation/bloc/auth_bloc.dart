@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/auth/auth_service.dart';
@@ -24,14 +26,22 @@ class Login extends AuthEvent {
   final String username;
   final String password;
 
+  /// "Keep me logged in" — the session survives app restarts and token
+  /// expiry until the user logs out.
+  final bool keepLoggedIn;
+
   const Login({
     required this.username,
     required this.password,
+    this.keepLoggedIn = true,
   });
 
   @override
-  List<Object?> get props => [username, password];
+  List<Object?> get props => [username, password, keepLoggedIn];
 }
+
+/// Internal: the session could not be renewed (credentials rejected).
+class SessionExpired extends AuthEvent {}
 
 /// Logout current user — clears token from secure storage.
 class Logout extends AuthEvent {}
@@ -162,7 +172,16 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<VerifyOtp>(_onVerifyOtp);
     on<Logout>(_onLogout);
     on<RefreshProfile>(_onRefreshProfile);
+    on<SessionExpired>(_onSessionExpired);
+    try {
+      _expiredSub =
+          _authService.onSessionExpired.listen((_) => add(SessionExpired()));
+    } catch (_) {
+      // Mocked AuthService in tests may not provide the stream.
+    }
   }
+
+  StreamSubscription<void>? _expiredSub;
 
   /// Reads stored token from secure storage and attempts to fetch the profile.
   /// On failure (expired / missing token), silently transitions to Unauthenticated
@@ -174,14 +193,31 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     emit(AuthLoading());
 
     try {
-      final isLoggedIn = await _authService.isLoggedIn();
-      if (isLoggedIn) {
-        // Token exists — hydrate the user object so the app can render
-        // permission-gated UI without a separate profile fetch.
-        final user = await _authService.getProfile();
-        emit(AuthAuthenticated(user));
-      } else {
-        // No token — fall through to login screen without an error message.
+      // A valid token, or an expired one with "keep me logged in" (renewed
+      // silently on the first request).
+      if (!await _authService.hasResumableSession()) {
+        emit(const AuthUnauthenticated());
+        return;
+      }
+
+      // Open straight into the app from the cached profile — no network
+      // needed. Previously a failed /auth/profile call (offline, weak
+      // signal, server restarting) sent the user back to the login screen
+      // on every app start.
+      final cached = await _authService.getCachedUser();
+      if (cached != null) {
+        emit(AuthAuthenticated(cached));
+        add(RefreshProfile()); // update permissions in the background
+        return;
+      }
+
+      // First start after upgrading (nothing cached yet) — need the server.
+      try {
+        emit(AuthAuthenticated(await _authService.getProfile()));
+      } catch (e) {
+        // Couldn't load the profile. Only go to login if the session is
+        // really gone (renewal rejected → tokens cleared); a network
+        // problem keeps the token so the next start can try again.
         emit(const AuthUnauthenticated());
       }
     } catch (e) {
@@ -189,6 +225,21 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       // to avoid getting stuck on the splash screen.
       emit(const AuthUnauthenticated());
     }
+  }
+
+  /// Renewal was refused (password changed, account disabled) — back to
+  /// the login screen.
+  void _onSessionExpired(SessionExpired event, Emitter<AuthState> emit) {
+    if (state is AuthAuthenticated) {
+      emit(const AuthUnauthenticated(
+          message: 'Your session has ended. Please log in again.'));
+    }
+  }
+
+  @override
+  Future<void> close() {
+    _expiredSub?.cancel();
+    return super.close();
   }
 
   /// Sends credentials to [AuthService.login] and emits the result.
@@ -204,6 +255,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       final user = await _authService.login(
         username: event.username,
         password: event.password,
+        keepLoggedIn: event.keepLoggedIn,
       );
       emit(AuthAuthenticated(user));
     } on OtpRequiredException catch (e) {

@@ -10,6 +10,8 @@ import 'package:setu_mobile/core/navigation/deep_link_service.dart';
 import 'package:setu_mobile/core/navigation/pending_qr_service.dart';
 import 'package:setu_mobile/core/notifications/notification_service.dart';
 import 'package:setu_mobile/core/theme/app_theme.dart';
+import 'package:setu_mobile/core/sync/connectivity_sync_service.dart';
+import 'package:setu_mobile/core/update/play_store_update_service.dart';
 import 'package:setu_mobile/core/update/update_dialog_helper.dart';
 import 'package:setu_mobile/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:setu_mobile/features/auth/presentation/pages/login_page.dart';
@@ -76,7 +78,14 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
   /// experience as "launching" the app day-to-day.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkForUpdate();
+    if (state == AppLifecycleState.resumed) {
+      _checkForUpdate();
+      // Push anything captured offline / on weak signal as soon as the user
+      // returns to the app, instead of waiting for the periodic retry.
+      if (sl.isRegistered<ConnectivitySyncService>()) {
+        sl<ConnectivitySyncService>().syncIfPending();
+      }
+    }
   }
 
   void _initDeepLinks() {
@@ -135,10 +144,15 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
     // see AppFlavor's doc comment. Gating here (rather than at each call
     // site) covers both the cold-start and resume triggers in one place, and
     // any future caller automatically inherits the same guard.
-    if (!AppFlavor.isInternal) return;
+    // The Play build uses Google Play's in-app update API instead.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = _navigatorKey.currentContext;
-      if (ctx != null) checkForUpdateAndPrompt(ctx, silent: true);
+      if (ctx == null) return;
+      if (AppFlavor.isPlayStore) {
+        PlayStoreUpdateService.checkAndPrompt(ctx, silent: true);
+      } else if (AppFlavor.isInternal) {
+        checkForUpdateAndPrompt(ctx, silent: true);
+      }
     });
   }
 

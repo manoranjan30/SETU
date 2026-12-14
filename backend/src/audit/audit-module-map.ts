@@ -57,6 +57,8 @@ export const HTTP_METHOD_ACTION_MAP: Record<string, string> = {
  */
 export const AUDIT_SKIP_ROUTES: string[] = [
   '/auth/login', // Login is separately audited with richer detail
+  '/auth/refresh',
+  '/auth/logout',
   '/auth/profile',
   '/audit', // Reading audit logs itself should not create more logs
 ];

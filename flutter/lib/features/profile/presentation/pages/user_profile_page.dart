@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:signature/signature.dart';
 import 'package:setu_mobile/core/config/app_flavor.dart';
 import 'package:setu_mobile/core/media/signature_cleanup.dart';
+import 'package:setu_mobile/core/update/play_store_update_service.dart';
 import 'package:setu_mobile/core/update/update_dialog_helper.dart';
 import 'package:setu_mobile/features/auth/data/models/user_model.dart';
 import 'package:setu_mobile/features/profile/presentation/bloc/profile_bloc.dart';
@@ -660,7 +661,9 @@ class _ProfileBody extends StatelessWidget {
           // no self-update mechanism to check (Play's own Store listing
           // handles updates there), and the underlying permission is
           // stripped from that flavor's manifest entirely — see AppFlavor.
-          if (AppFlavor.isInternal) ...[
+          // Play build: same button, but it goes through Google Play's
+          // in-app update API (PlayStoreUpdateService), never the APK path.
+          if (AppFlavor.isInternal || AppFlavor.isPlayStore) ...[
             const SizedBox(height: 32),
             const _SectionHeader(
               icon: Icons.system_update_outlined,
@@ -710,7 +713,11 @@ class _AppUpdateSectionState extends State<_AppUpdateSection> {
 
   Future<void> _check() async {
     setState(() => _checking = true);
-    await checkForUpdateAndPrompt(context, silent: false);
+    if (AppFlavor.isPlayStore) {
+      await PlayStoreUpdateService.checkAndPrompt(context, silent: false);
+    } else {
+      await checkForUpdateAndPrompt(context, silent: false);
+    }
     if (mounted) setState(() => _checking = false);
   }
 
