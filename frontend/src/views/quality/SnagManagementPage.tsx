@@ -1075,7 +1075,9 @@ export default function SnagManagementPage() {
     activeVerifierLevelOrder ===
       Math.max(...verifierLevels.map((level) => level.levelOrder), activeVerifierLevelOrder);
   const canRaiseSnagPoints = Boolean(
-    canApproveSnagRelease && (currentRound?.canRaiseSnag ?? true),
+    canApproveSnagRelease && currentRound && !currentRound.isSkipped && !currentRound.finalClosureSignedAt &&
+      (currentRound.canRaiseSnag || currentRound.snagPhaseStatus === "open" ||
+        ["open", "approval_pending", "approved", "rejected"].includes(currentRound.desnagPhaseStatus)),
   );
 
   const currentProcessStep = useMemo(() => {
@@ -1213,24 +1215,13 @@ export default function SnagManagementPage() {
 
   const unresolvedForRelease =
     currentRoundSummary.open + currentRoundSummary.rectified;
-  const canReopenBeforeFinalClosure = Boolean(
-    currentRound &&
-      !currentRound.isSkipped &&
-      !currentRound.finalClosureSignedAt &&
-      detail?.overallStatus !== "released" &&
-      detail?.overallStatus !== "handover_ready" &&
-      ["open", "approval_pending", "approved", "rejected"].includes(
-        currentRound.desnagPhaseStatus,
-      ),
-  );
   const canCreateInSelectedCycle = Boolean(
     currentRound &&
       !currentRound.isSkipped &&
       !currentRound.finalClosureSignedAt &&
       detail?.currentRound === currentRound.roundNumber &&
       detail?.overallStatus !== "released" &&
-      detail?.overallStatus !== "handover_ready" &&
-      (currentRound.snagPhaseStatus === "open" || canReopenBeforeFinalClosure),
+      detail?.overallStatus !== "handover_ready",
   );
   const canCheckerRaiseInSelectedCycle =
     canCreateInSelectedCycle && canRaiseSnagPoints;

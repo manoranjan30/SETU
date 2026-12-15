@@ -3,6 +3,7 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsISO8601,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -25,7 +26,13 @@ export class CreateSnagListDto {
   epsNodeId?: number;
 }
 
-export class CreateSnagItemDto {
+class SnagActionTimeDto {
+  @IsOptional()
+  @IsISO8601({ strict: true, strictSeparator: true })
+  clientActionAt?: string;
+}
+
+export class CreateSnagItemDto extends SnagActionTimeDto {
   @IsOptional()
   @IsUUID('4')
   operationId?: string;
@@ -76,7 +83,7 @@ export class CreateSnagItemDto {
   beforePhotoUrls?: string[];
 }
 
-export class RectifySnagItemDto {
+export class RectifySnagItemDto extends SnagActionTimeDto {
   @IsOptional()
   @IsArray()
   afterPhotoUrls?: string[];
@@ -86,7 +93,7 @@ export class RectifySnagItemDto {
   rectificationNotes?: string;
 }
 
-export class CloseSnagItemDto {
+export class CloseSnagItemDto extends SnagActionTimeDto {
   @IsOptional()
   @IsString()
   remarks?: string;
@@ -154,34 +161,18 @@ export class AdvanceApprovalDto {
   comments?: string;
 }
 
-export class BulkRectifySnagItemsDto {
+export class BulkRectifySnagItemsDto extends RectifySnagItemDto {
   @IsArray()
   @ArrayNotEmpty()
   @IsInt({ each: true })
   itemIds: number[];
-
-  @IsOptional()
-  @IsArray()
-  afterPhotoUrls?: string[];
-
-  @IsOptional()
-  @IsString()
-  rectificationNotes?: string;
 }
 
-export class BulkCloseSnagItemsDto {
+export class BulkCloseSnagItemsDto extends CloseSnagItemDto {
   @IsArray()
   @ArrayNotEmpty()
   @IsInt({ each: true })
   itemIds: number[];
-
-  @IsOptional()
-  @IsArray()
-  closurePhotoUrls?: string[];
-
-  @IsOptional()
-  @IsString()
-  remarks?: string;
 }
 
 export class UpdateSnagCommonChecklistDto {

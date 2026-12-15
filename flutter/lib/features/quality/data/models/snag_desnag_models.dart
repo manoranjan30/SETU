@@ -491,6 +491,16 @@ class SnagItem extends Equatable {
   final DateTime? raisedAt;
   final DateTime? rectifiedAt;
   final DateTime? closedAt;
+
+  /// Audit trail — who raised / rectified / de-snag confirmed the point.
+  /// Ids are always sent by the backend; names only when it includes the
+  /// user relation (see SNAG_RAISE_AFTER_RECTIFICATION_BACKEND_HANDOFF).
+  final int? raisedById;
+  final int? rectifiedById;
+  final int? closedById;
+  final String? raisedByName;
+  final String? rectifiedByName;
+  final String? closedByName;
   final List<SnagPhoto> photos;
 
   /// Which verifier level (within the round's Release Strategy step chain)
@@ -537,6 +547,12 @@ class SnagItem extends Equatable {
     this.raisedAt,
     this.rectifiedAt,
     this.closedAt,
+    this.raisedById,
+    this.rectifiedById,
+    this.closedById,
+    this.raisedByName,
+    this.rectifiedByName,
+    this.closedByName,
     this.photos = const [],
     this.verifierLevelOrder = 1,
     this.verifierLevelName,
@@ -564,6 +580,10 @@ class SnagItem extends Equatable {
     DateTime? raisedAt,
     DateTime? rectifiedAt,
     DateTime? closedAt,
+    int? rectifiedById,
+    int? closedById,
+    String? rectifiedByName,
+    String? closedByName,
     bool? isPendingSync,
   }) {
     return SnagItem(
@@ -586,6 +606,12 @@ class SnagItem extends Equatable {
       raisedAt: raisedAt ?? this.raisedAt,
       rectifiedAt: rectifiedAt ?? this.rectifiedAt,
       closedAt: closedAt ?? this.closedAt,
+      raisedById: raisedById,
+      rectifiedById: rectifiedById ?? this.rectifiedById,
+      closedById: closedById ?? this.closedById,
+      raisedByName: raisedByName,
+      rectifiedByName: rectifiedByName ?? this.rectifiedByName,
+      closedByName: closedByName ?? this.closedByName,
       photos: photos,
       verifierLevelOrder: verifierLevelOrder,
       verifierLevelName: verifierLevelName,
@@ -618,6 +644,12 @@ class SnagItem extends Equatable {
       raisedAt: dt(j['raisedAt']),
       rectifiedAt: dt(j['rectifiedAt']),
       closedAt: dt(j['closedAt']),
+      raisedById: (j['raisedById'] ?? j['raisedByVerifierUserId']) as int?,
+      rectifiedById: j['rectifiedById'] as int?,
+      closedById: j['closedById'] as int?,
+      raisedByName: (j['raisedByName'] as String?) ?? _userName(j['raisedBy']),
+      rectifiedByName: (j['rectifiedByName'] as String?) ?? _userName(j['rectifiedBy']),
+      closedByName: (j['closedByName'] as String?) ?? _userName(j['closedBy']),
       photos: (j['photos'] as List<dynamic>?)
               ?.map((e) => SnagPhoto.fromJson(e as Map<String, dynamic>))
               .toList() ??
@@ -629,10 +661,23 @@ class SnagItem extends Equatable {
     );
   }
 
+  /// Display name from a user object the backend may embed
+  /// (`displayName` → `fullName` → `name` → `username`, as the backend's
+  /// own `getUserDisplayName` does).
+  static String? _userName(dynamic u) {
+    if (u is! Map) return null;
+    for (final k in const ['displayName', 'fullName', 'name', 'username']) {
+      final v = u[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+
   @override
   List<Object?> get props => [
     id, snagRoundId, defectTitle, status, priority, photos, notSatisfactoryCount,
     verifierLevelOrder, verifierLevelName, vendorId, vendorName, isPendingSync,
+    raisedAt, rectifiedAt, closedAt, raisedById, rectifiedById, closedById,
   ];
 }
 
@@ -902,6 +947,20 @@ class SnagRound extends Equatable {
   }
 
   bool get hasPendingLevelClosure => pendingLevelClosureOrder != null;
+
+  /// New snag points can be raised until the stage is finally closed —
+  /// including after earlier points were rectified / the snag phase was
+  /// submitted. Mirrors the backend's own add-item rule
+  /// (`snag.service.ts:addItem` → `canReopenRoundBeforeFinalClosure`,
+  /// which reopens a submitted round for additional snags). The backend's
+  /// [canRaiseSnag] flag only covers the not-yet-submitted case, so it is
+  /// extended here rather than trusted alone.
+  bool get canRaiseSnagNow {
+    if (isSkipped || isFinallyClosed || hasPendingLevelClosure) return false;
+    if (canRaiseSnag) return true;
+    return snagPhaseStatus != SnagRoundSnagPhaseStatus.open &&
+        desnagPhaseStatus != SnagRoundDesnagPhaseStatus.locked;
+  }
 
   bool get _closable => !isSkipped && !isFinallyClosed && !hasPendingLevelClosure;
 

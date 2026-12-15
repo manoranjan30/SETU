@@ -22,6 +22,18 @@ export enum SnagItemStatus {
   ON_HOLD = 'on_hold',
 }
 
+export interface SnagRectificationRejection {
+  rectifiedById: number | null;
+  rectifiedByName: string | null;
+  rectifiedAt: string | null;
+  rectifiedSyncedAt: string | null;
+  rectificationNotes: string | null;
+  rejectedById: number;
+  rejectedByName: string | null;
+  rejectedAt: string;
+  remarks: string | null;
+}
+
 @Entity('snag_item')
 export class SnagItem {
   @PrimaryGeneratedColumn()
@@ -152,6 +164,18 @@ export class SnagItem {
 
   @Column({ name: 'closed_at', type: 'timestamp', nullable: true })
   closedAt: Date | null;
+
+  @Column({ name: 'raised_synced_at', type: 'timestamptz', nullable: true })
+  raisedSyncedAt: Date | null;
+
+  @Column({ name: 'rectified_synced_at', type: 'timestamptz', nullable: true })
+  rectifiedSyncedAt: Date | null;
+
+  @Column({ name: 'closed_synced_at', type: 'timestamptz', nullable: true })
+  closedSyncedAt: Date | null;
+
+  @Column({ name: 'rectification_history', type: 'jsonb', default: () => "'[]'::jsonb" })
+  rectificationHistory: SnagRectificationRejection[];
 
   @OneToMany(() => SnagPhoto, (photo) => photo.snagItem, { cascade: true })
   photos: SnagPhoto[];

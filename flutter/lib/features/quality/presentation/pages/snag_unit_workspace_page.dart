@@ -319,7 +319,9 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
           // `canRaiseSnag` is backend-computed (snag.service.ts:
           // serializeRound) — per the multi-level handoff, mobile must use
           // that boolean rather than re-deriving round-state rules locally.
-          final canRaise = ps.canApproveSnag && (round?.canRaiseSnag ?? false);
+          // Raise stays available until the stage's final closure, even
+          // after earlier points were rectified — see canRaiseSnagNow.
+          final canRaise = ps.canApproveSnag && (round?.canRaiseSnagNow ?? false);
           final canResetReady = ps.canApproveSnag &&
               list.overallStatus == SnagListStatus.readyForSnag &&
               (round?.items.isEmpty ?? true);
@@ -437,7 +439,7 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
                 if (list == null) return const SizedBox.shrink();
                 final round = list.activeRound;
                 // Mirrors the gate above the item list.
-                final canRaise = ps.canApproveSnag && (round?.canRaiseSnag ?? false);
+                final canRaise = ps.canApproveSnag && (round?.canRaiseSnagNow ?? false);
                 if (!canRaise) return const SizedBox.shrink();
 
                 final bloc = context.read<SnagDesnagBloc>();
@@ -658,6 +660,8 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
   Future<void> _showItemEvidence(BuildContext context, SnagItem item) async {
     List<String> urls(List<SnagPhoto> photos) =>
         photos.map((p) => ApiEndpoints.resolveUrl(p.fileUrl)).toList();
+    final authState = context.read<AuthBloc>().state;
+    final myId = authState is AuthAuthenticated ? authState.user.id : null;
 
     await showModalBottomSheet(
       context: context,
@@ -670,13 +674,84 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(item.defectTitle, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+              _SnagHistory(item: item, myUserId: myId),
+              const SizedBox(height: 12),
               _EvidenceSection(label: 'Snagged Photos', urls: urls(item.snaggedPhotos)),
               _EvidenceSection(label: 'Rectified Photos', urls: urls(item.rectifiedPhotos)),
               _EvidenceSection(label: 'De-snag Confirmed Photos', urls: urls(item.desnagConfirmedPhotos)),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Who did what, and when, for one snag point: Raised → Rectified →
+/// De-snag confirmed. The server records all three (user + timestamp);
+/// actions still waiting in the offline queue show as "You · waiting to
+/// sync" with the time they were made on the phone.
+class _SnagHistory extends StatelessWidget {
+  final SnagItem item;
+  final int? myUserId;
+  const _SnagHistory({required this.item, required this.myUserId});
+
+  static final _fmt = DateFormat('dd MMM yyyy, hh:mm a');
+
+  String _who(int? id, String? name) {
+    if (name != null && name.isNotEmpty) {
+      return id != null && id == myUserId ? '$name (you)' : name;
+    }
+    if (id != null && id == myUserId) return 'You';
+    if (id != null) return 'User #$id';
+    return item.isPendingSync ? 'You · waiting to sync' : '—';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <(IconData, Color, String, DateTime?, String)>[
+      (Icons.flag_outlined, Colors.red.shade600, 'Raised', item.raisedAt,
+          _who(item.raisedById, item.raisedByName)),
+      if (item.rectifiedAt != null)
+        (Icons.build_outlined, Colors.orange.shade700, 'Rectified', item.rectifiedAt,
+            _who(item.rectifiedById, item.rectifiedByName)),
+      if (item.closedAt != null)
+        (Icons.verified_outlined, Colors.green.shade700, 'De-snag confirmed', item.closedAt,
+            _who(item.closedById, item.closedByName)),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final r in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(r.$1, size: 16, color: r.$2),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 108,
+                    child: Text(r.$3, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${r.$4 == null ? '—' : _fmt.format(r.$4!.toLocal())}\nby ${r.$5}',
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
