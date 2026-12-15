@@ -252,8 +252,19 @@ export class CreateSnagProcessActivityDto {
   customActivityName?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  description?: string;
+
+  @IsOptional()
   @IsInt()
   sortOrder?: number;
+}
+
+export class UpdateSnagProcessActivityDescriptionDto {
+  @IsString()
+  @MaxLength(4000)
+  description: string;
 }
 
 export class MoveSnagProcessActivityDto {

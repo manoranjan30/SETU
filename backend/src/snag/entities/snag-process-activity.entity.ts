@@ -46,6 +46,9 @@ export class SnagProcessActivity {
   })
   customActivityName: string | null;
 
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
   @Column({ name: 'sort_order', type: 'int', default: 0 })
   sortOrder: number;
 

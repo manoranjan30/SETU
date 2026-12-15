@@ -1061,6 +1061,11 @@ class BackgroundDownloadService {
         await _remember(prefs, 'snag_overview_$projectId', overview);
         totalBytes += overview.length;
       }
+      // Vendor list — mandatory on Raise Snag, so needed offline.
+      try {
+        final vendors = await _apiClient.getSnagVendors(projectId);
+        await cache.saveVendors(projectId, vendors);
+      } catch (_) {}
 
       for (final u in units.whereType<Map<String, dynamic>>()) {
         final listId = u['snagListId'];

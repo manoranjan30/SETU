@@ -45,6 +45,23 @@ class SnagOfflineCache {
     }
   }
 
+  static const _vendorPrefix = 'snag_offline_vendors_';
+
+  /// Project vendor list — vendor is mandatory when raising a snag point,
+  /// so it must be available offline too.
+  Future<void> saveVendors(int projectId, List<dynamic> vendors) =>
+      _prefs.setString('$_vendorPrefix$projectId', jsonEncode(vendors));
+
+  List<dynamic>? readVendors(int projectId) {
+    final raw = _prefs.getString('$_vendorPrefix$projectId');
+    if (raw == null) return null;
+    try {
+      return jsonDecode(raw) as List<dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> saveListDetail(int listId, Map<String, dynamic> data) =>
       _prefs.setString('$_listPrefix$listId', jsonEncode(data));
 

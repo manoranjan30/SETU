@@ -9,6 +9,7 @@ import 'package:setu_mobile/core/media/image_annotation_page.dart';
 import 'package:setu_mobile/core/media/photo_compressor.dart';
 import 'package:setu_mobile/core/media/photo_edit_helper.dart';
 import 'package:setu_mobile/core/media/photo_thumbnail_strip.dart';
+import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/snag_point_suggestions.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
@@ -77,6 +78,9 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   List<SnagVendor> _vendors = [];
   SnagVendor? _selectedVendor;
   bool _vendorLoading = true;
+  bool _vendorLoadFailed = false;
+  // Set when the user tried to submit without a vendor — shows the error.
+  bool _vendorMissing = false;
 
   // Previously used snag points across all units of the project — offered
   // while typing the title so the same defect is worded consistently.
@@ -112,8 +116,21 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   }
 
   Future<void> _loadVendors() async {
+    if (mounted && !_vendorLoading) setState(() => _vendorLoading = true);
     try {
-      final raw = await sl<SetuApiClient>().getSnagVendors(widget.projectId);
+      // Vendor is mandatory, so the list must work offline: use the live
+      // list when reachable (and refresh the cache), else the cached copy
+      // saved by an earlier visit or the offline downloader.
+      List<dynamic> raw;
+      final cache = await SnagOfflineCache.create();
+      try {
+        raw = await sl<SetuApiClient>().getSnagVendors(widget.projectId);
+        await cache.saveVendors(widget.projectId, raw);
+      } catch (e) {
+        final cached = cache.readVendors(widget.projectId);
+        if (cached == null) rethrow;
+        raw = cached;
+      }
       final vendors = raw.map((e) => SnagVendor.fromJson(e as Map<String, dynamic>)).toList();
       // Largest-value-WO vendor first, when the backend sends a value —
       // both for display order and so _defaultVendor below can just take
@@ -124,12 +141,18 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
         setState(() {
           _vendors = vendors;
           _vendorLoading = false;
+          _vendorLoadFailed = false;
           _selectedVendor ??= _defaultVendor(vendors);
         });
       }
     } catch (_) {
-      // Non-fatal — vendor is optional; the raise flow still works without it.
-      if (mounted) setState(() => _vendorLoading = false);
+      // Offline and never cached — the field offers a retry.
+      if (mounted) {
+        setState(() {
+          _vendorLoading = false;
+          _vendorLoadFailed = true;
+        });
+      }
     }
   }
 
@@ -394,8 +417,14 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
         _VendorPickerField(
           vendors: _vendors,
           loading: _vendorLoading,
+          loadFailed: _vendorLoadFailed,
+          showError: _vendorMissing && _selectedVendor == null,
+          onRetry: _loadVendors,
           selected: _selectedVendor,
-          onChanged: (v) => setState(() => _selectedVendor = v),
+          onChanged: (v) => setState(() {
+            _selectedVendor = v;
+            if (v != null) _vendorMissing = false;
+          }),
         ),
         const SizedBox(height: 16),
         Row(
@@ -593,6 +622,16 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter a snag title.')));
       return;
     }
+    if (_selectedVendor == null) {
+      setState(() => _vendorMissing = true);
+      final msg = _vendorLoadFailed
+          ? 'Vendor list could not be loaded — connect once and tap the vendor field to retry.'
+          : _vendors.isEmpty && !_vendorLoading
+              ? 'No vendors are set up for this project. Ask the admin to add one before raising snags.'
+              : 'Select the contractor / vendor for this snag point.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      return;
+    }
     if (_photoUrls.isEmpty && widget.processStep?.raisePhotoRequired == true) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This project requires at least one before-photo.')));
       return;
@@ -622,19 +661,25 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
   }
 }
 
-/// Compact trigger + search-and-select bottom sheet for the optional
+/// Compact trigger + search-and-select bottom sheet for the mandatory
 /// Contractor/Vendor field, matching `AssigneePicker`'s convention
-/// elsewhere in the app. Selection is never required — per the vendor
-/// handoff, the backend stores an empty vendor when none is picked.
+/// elsewhere in the app. A snag point cannot be raised without a vendor
+/// (product rule, Dec 2026) — enforced in `_submit`.
 class _VendorPickerField extends StatelessWidget {
   final List<SnagVendor> vendors;
   final bool loading;
+  final bool loadFailed;
+  final bool showError;
+  final VoidCallback onRetry;
   final SnagVendor? selected;
   final ValueChanged<SnagVendor?> onChanged;
 
   const _VendorPickerField({
     required this.vendors,
     required this.loading,
+    required this.loadFailed,
+    required this.showError,
+    required this.onRetry,
     required this.selected,
     required this.onChanged,
   });
@@ -650,24 +695,43 @@ class _VendorPickerField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final VoidCallback? onTap = loading
+        ? null
+        : loadFailed
+            ? onRetry
+            : vendors.isEmpty
+                ? null
+                : () => _showPicker(context);
     return InkWell(
-      onTap: loading || vendors.isEmpty ? null : () => _showPicker(context),
+      onTap: onTap,
       child: InputDecorator(
         decoration: InputDecoration(
-          labelText: 'Contractor / Vendor (optional)',
+          labelText: 'Contractor / Vendor *',
           border: const OutlineInputBorder(),
           isDense: true,
+          errorText: showError
+              ? (loadFailed
+                  ? 'Could not load vendors — tap to retry'
+                  : vendors.isEmpty
+                      ? 'No vendors set up for this project'
+                      : 'Vendor is required')
+              : null,
           suffixIcon: loading
               ? const Padding(
                   padding: EdgeInsets.all(12),
                   child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                 )
-              : const Icon(Icons.engineering_outlined, size: 18),
+              : Icon(loadFailed ? Icons.refresh : Icons.engineering_outlined, size: 18),
         ),
         child: Text(
           loading
               ? 'Loading vendors…'
-              : selected?.name ?? (vendors.isEmpty ? 'No vendors found for this project' : 'Select vendor'),
+              : selected?.name ??
+                  (loadFailed
+                      ? 'Could not load vendors — tap to retry'
+                      : vendors.isEmpty
+                          ? 'No vendors found for this project'
+                          : 'Select vendor'),
           style: TextStyle(color: selected == null ? Colors.grey.shade500 : null, fontSize: 13),
         ),
       ),
@@ -738,12 +802,6 @@ class _VendorPickerSheetState extends State<_VendorPickerSheet> {
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  if (widget.selected != null)
-                    ListTile(
-                      leading: const Icon(Icons.clear, color: Colors.grey),
-                      title: const Text('Clear selection'),
-                      onTap: () => Navigator.of(context).pop(const _VendorPickResult(null)),
-                    ),
                   for (final vendor in _filtered)
                     ListTile(
                       leading: Icon(
