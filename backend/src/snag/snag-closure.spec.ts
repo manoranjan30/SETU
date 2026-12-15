@@ -108,12 +108,15 @@ describe('Snag point operation IDs', () => {
     });
     const list = { id: 10, currentRound: 1, overallStatus: SnagListStatus.READY_FOR_SNAG };
     const round = { id: 11, roundNumber: 1, snagPhaseStatus: SnagRoundSnagPhaseStatus.OPEN, finalClosureSignedAt: null as Date | null };
-    const dto = { operationId: 'cdb072ec-0cc4-429a-ac03-cc032df9ff6d', defectTitle: 'Tile cracked' };
+    const dto = { operationId: 'cdb072ec-0cc4-429a-ac03-cc032df9ff6d', defectTitle: 'Tile cracked', clientActionAt: '2020-01-01T10:00:00Z' };
     const operations = { findOneBy: jest.fn().mockResolvedValue(null), insert: jest.fn() };
     const repo = { create: jest.fn(), save: jest.fn().mockResolvedValue({ id: 99 }) };
     const manager = { getRepository: jest.fn((entity) => entity === SnagCreateOperation ? operations : repo) };
     const replay = (data = dto) => service.persistSnagItem(manager, 1, list, round, data, 4);
     await expect(replay()).resolves.toEqual({ itemId: 99, replayed: false });
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({
+      raisedAt: new Date(dto.clientActionAt), raisedSyncedAt: expect.any(Date),
+    }));
     const prior = operations.insert.mock.calls[0][0];
     operations.findOneBy.mockResolvedValue(prior);
     list.currentRound = 2;
@@ -124,6 +127,7 @@ describe('Snag point operation IDs', () => {
       roundId: 11, actorId: 4, operationId: dto.operationId,
     });
     await expect(replay({ ...dto, defectTitle: 'Different point' })).rejects.toMatchObject({ status: 409 });
+    await expect(replay({ ...dto, clientActionAt: '2020-01-01T11:00:00Z' })).rejects.toMatchObject({ status: 409 });
     operations.findOneBy.mockResolvedValue({ ...prior, itemId: null });
     await expect(replay()).rejects.toMatchObject({ status: 409 });
     expect(service.getPhotoRequirementConfig).toHaveBeenCalledTimes(1);

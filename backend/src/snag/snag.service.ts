@@ -74,6 +74,7 @@ import { SnagRoundLevelClosure } from './entities/snag-round-level-closure.entit
 import { User } from '../users/user.entity';
 import { Vendor } from '../workdoc/entities/vendor.entity';
 import { WorkOrder } from '../workdoc/entities/work-order.entity';
+import { parseSnagActionTime, snagActionTimes } from './snag-action-time';
 
 type SnagCarryForwardRepos = {
   snagRoundRepo: Repository<SnagRound>;
@@ -601,9 +602,9 @@ export class SnagService {
     });
   }
 
-  private buildVerifierLevels(
+  private buildVerifierLevels<T extends Pick<SnagRoundLevelClosure, 'levelOrder' | 'levelName'>>(
     round: SnagRound,
-    closures: SnagRoundLevelClosure[],
+    closures: T[],
   ) {
     const approval = (round.approvals || []).find(
       (entry) => entry.status === SnagReleaseApprovalStatus.PENDING,
@@ -1028,6 +1029,9 @@ export class SnagService {
         'rounds.items',
         'rounds.items.vendor',
         'rounds.items.photos',
+        'rounds.items.raisedBy',
+        'rounds.items.rectifiedBy',
+        'rounds.items.closedBy',
         'rounds.levelClosures',
         'rounds.levelClosures.closedBy',
         'rounds.approvals',
@@ -1079,6 +1083,7 @@ export class SnagService {
     dto: CreateSnagItemDto,
     userId: number,
   ) {
+    const receivedAt = new Date();
     if (dto.operationId != null &&
         (typeof dto.operationId !== 'string' ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dto.operationId))) {
@@ -1100,7 +1105,7 @@ export class SnagService {
         lock: { mode: 'for_no_key_update' },
       });
       if (!round) throw new NotFoundException('Snag round not found');
-      return this.persistSnagItem(manager, projectId, snagList, round, dto, userId);
+      return this.persistSnagItem(manager, projectId, snagList, round, dto, userId, receivedAt);
     });
     return {
       ...(await this.getListDetail(projectId, listId)),
@@ -1116,18 +1121,22 @@ export class SnagService {
     round: SnagRound,
     dto: CreateSnagItemDto,
     userId: number,
+    receivedAt = new Date(),
   ) {
     const operationId = dto.operationId?.toLowerCase();
     const operations = manager.getRepository(SnagCreateOperation);
     const operationKey = operationId
       ? { roundId: round.id, actorId: userId, operationId }
       : null;
+    const clientAt = parseSnagActionTime(dto.clientActionAt);
     const fingerprint = createHash('sha256').update(JSON.stringify([
       dto.qualityRoomId ?? null, dto.roomLabel ?? null, dto.defectTitle,
       dto.defectDescription ?? null, dto.trade ?? null, dto.vendorId ?? null,
       dto.vendorName ?? null, dto.priority ?? 'medium', dto.linkedChecklistItemId ?? null,
       dto.beforePhotoUrls ?? [],
       dto.expectedVerifierLevel ?? null,
+      // Keep the legacy fingerprint for clients that do not send a timestamp.
+      ...(clientAt ? [clientAt.toISOString()] : []),
     ])).digest('hex');
     if (operationKey) {
       const previous = await operations.findOneBy(operationKey);
@@ -1170,10 +1179,7 @@ export class SnagService {
         'Maker must mark this unit ready for the next snag cycle before snag points can be raised',
       );
     }
-    if (
-      round.snagPhaseStatus !== SnagRoundSnagPhaseStatus.OPEN &&
-      !this.canReopenRoundBeforeFinalClosure(round)
-    ) {
+    if (!this.canRaiseInRound(round)) {
       throw new BadRequestException(
         'Snag phase is already submitted for this round',
       );
@@ -1206,6 +1212,7 @@ export class SnagService {
       throw new BadRequestException('Selected vendor was not found');
     }
     const vendorName = vendor?.name || dto.vendorName?.trim() || null;
+    const { actionAt, syncedAt } = snagActionTimes(dto.clientActionAt, receivedAt);
     const item = await items.save(
       items.create({
         snagListId: snagList.id,
@@ -1222,7 +1229,8 @@ export class SnagService {
         verifierLevelName: activeStep.stepName,
         raisedByVerifierUserId: userId,
         raisedById: userId,
-        raisedAt: new Date(),
+        raisedAt: actionAt,
+        raisedSyncedAt: syncedAt,
       }),
     );
 
@@ -1253,6 +1261,7 @@ export class SnagService {
     dto: BulkRectifySnagItemsDto,
     userId: number,
   ) {
+    const { actionAt, syncedAt } = snagActionTimes(dto.clientActionAt);
     const snagList = await this.requireList(projectId, listId);
     const round = await this.requireRound(snagList.id, roundNumber);
     const photoConfig = await this.getPhotoRequirementConfig(
@@ -1284,7 +1293,8 @@ export class SnagService {
       }
       item.status = SnagItemStatus.RECTIFIED;
       item.rectifiedById = userId;
-      item.rectifiedAt = new Date();
+      item.rectifiedAt = actionAt;
+      item.rectifiedSyncedAt = syncedAt;
       item.rectificationNotes = dto.rectificationNotes?.trim() || null;
     }
 
@@ -1312,6 +1322,7 @@ export class SnagService {
     dto: RectifySnagItemDto,
     userId: number,
   ) {
+    const { actionAt, syncedAt } = snagActionTimes(dto.clientActionAt);
     const item = await this.requireItem(projectId, itemId);
     const round = await this.requireRoundById(projectId, item.snagRoundId);
     const photoConfig = await this.getPhotoRequirementConfig(
@@ -1329,7 +1340,8 @@ export class SnagService {
 
     item.status = SnagItemStatus.RECTIFIED;
     item.rectifiedById = userId;
-    item.rectifiedAt = new Date();
+    item.rectifiedAt = actionAt;
+    item.rectifiedSyncedAt = syncedAt;
     item.rectificationNotes = dto.rectificationNotes?.trim() || null;
     await this.snagItemRepo.save(item);
     round.levelStatus = SnagRoundLevelStatus.RECTIFICATION;
@@ -1355,6 +1367,7 @@ export class SnagService {
     dto: BulkCloseSnagItemsDto,
     userId: number,
   ) {
+    const { actionAt, syncedAt } = snagActionTimes(dto.clientActionAt);
     const snagList = await this.requireList(projectId, listId);
     const round = await this.requireRound(snagList.id, roundNumber);
     const photoConfig = await this.getPhotoRequirementConfig(
@@ -1395,7 +1408,8 @@ export class SnagService {
       }
       item.status = SnagItemStatus.CLOSED;
       item.closedById = userId;
-      item.closedAt = new Date();
+      item.closedAt = actionAt;
+      item.closedSyncedAt = syncedAt;
       item.closureRemarks = dto.remarks?.trim() || null;
     }
 
@@ -1431,6 +1445,7 @@ export class SnagService {
     dto: CloseSnagItemDto,
     userId: number,
   ) {
+    const { actionAt, syncedAt } = snagActionTimes(dto.clientActionAt);
     const item = await this.requireItem(projectId, itemId);
     const round = await this.requireRoundById(projectId, item.snagRoundId);
     const activeStep = await this.requireActiveVerifierStep(
@@ -1462,7 +1477,8 @@ export class SnagService {
 
     item.status = SnagItemStatus.CLOSED;
     item.closedById = userId;
-    item.closedAt = new Date();
+    item.closedAt = actionAt;
+    item.closedSyncedAt = syncedAt;
     item.closureRemarks = dto.remarks?.trim() || null;
     await this.snagItemRepo.save(item);
     await this.savePhotos(
@@ -1514,14 +1530,48 @@ export class SnagService {
       );
     }
 
-    item.status = SnagItemStatus.OPEN;
-    item.notSatisfactoryCount = (item.notSatisfactoryCount || 0) + 1;
-    item.lastNotSatisfactoryRemarks = dto.remarks?.trim() || null;
-    item.lastNotSatisfactoryAt = new Date();
-    item.lastNotSatisfactoryById = userId;
-    item.rectifiedAt = null;
-    item.rectifiedById = null;
-    await this.snagItemRepo.save(item);
+    await this.snagItemRepo.manager.transaction(async (manager) => {
+      const items = manager.getRepository(SnagItem);
+      const current = await items.findOne({
+        where: { id: item.id, snagRoundId: round.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!current || current.status !== SnagItemStatus.RECTIFIED ||
+          current.rectifiedById !== item.rectifiedById ||
+          current.rectifiedAt?.getTime() !== item.rectifiedAt?.getTime() ||
+          current.rectifiedSyncedAt?.getTime() !== item.rectifiedSyncedAt?.getTime()) {
+        throw new ConflictException('Rectification changed. Refresh the snag point and try again.');
+      }
+      const actorIds = [...new Set([current.rectifiedById, userId].filter((id): id is number => id != null))];
+      const actors = await manager.getRepository(User).find({
+        where: { id: In(actorIds) },
+        select: { id: true, displayName: true, username: true },
+      });
+      const names = new Map(actors.map((actor) => [actor.id, this.getSnagActorName(actor)]));
+      const rejectedAt = new Date();
+      const remarks = dto.remarks?.trim() || null;
+      current.rectificationHistory = [...(current.rectificationHistory || []), {
+        rectifiedById: current.rectifiedById,
+        rectifiedByName: names.get(current.rectifiedById!) ?? null,
+        rectifiedAt: current.rectifiedAt?.toISOString() ?? null,
+        rectifiedSyncedAt: current.rectifiedSyncedAt?.toISOString() ?? null,
+        rectificationNotes: current.rectificationNotes ?? null,
+        rejectedById: userId,
+        rejectedByName: names.get(userId) ?? null,
+        rejectedAt: rejectedAt.toISOString(),
+        remarks,
+      }];
+      current.status = SnagItemStatus.OPEN;
+      current.notSatisfactoryCount = (current.notSatisfactoryCount || 0) + 1;
+      current.lastNotSatisfactoryRemarks = remarks;
+      current.lastNotSatisfactoryAt = rejectedAt;
+      current.lastNotSatisfactoryById = userId;
+      current.rectifiedAt = null;
+      current.rectifiedSyncedAt = null;
+      current.rectifiedById = null;
+      current.rectificationNotes = null;
+      await items.save(current);
+    });
     await this.syncChecklistStatusForSnag(
       item.snagListId,
       item.id,
@@ -2613,6 +2663,7 @@ export class SnagService {
       doc.y = sectionY + 34;
 
       this.writeClearanceTable(doc, levelItems, left, width, makerLabel, checkerLabel);
+      this.writeSnagActionAuditTable(doc, levelItems, left, width);
       this.writeFinalLevelPhotoComparisonTable(doc, levelItems, left, width);
       this.writeLevelClosureSignature(doc, level.closure || null, checkerLabel);
       if (isFinalLevel) this.writeSnagFinalClosure(doc, round);
@@ -2763,6 +2814,66 @@ export class SnagService {
       lines.push(line);
     }
     return lines;
+  }
+
+  private writeSnagActionAuditTable(
+    doc: PDFKit.PDFDocument, items: SnagItem[], left: number, width: number,
+  ) {
+    if (!items.length) return;
+    const bottom = doc.page.height - doc.page.margins.bottom;
+    const widths = [0.09, 0.30, 0.305, 0.305].map((ratio) => width * ratio);
+    const xs = this.getTableXs(left, widths);
+    const heading = () => {
+      const y = doc.y + 7;
+      doc.font('Helvetica-Bold').fontSize(8).text('Point Action History', left + 4, y);
+      doc.rect(left, y + 15, width, 18).stroke('#111827');
+      ['Sl No', 'Raised by / at', 'Rectified by / at', 'Closed by / at'].forEach((label, i) => {
+        if (i) doc.moveTo(xs[i], y + 15).lineTo(xs[i], y + 33).stroke('#111827');
+        doc.fontSize(7.5).text(label, xs[i] + 4, y + 20, { lineBreak: false });
+      });
+      doc.y = y + 33;
+    };
+    const formatTime = (value?: Date | string | null) => {
+      const date = value == null ? null : new Date(value);
+      return date && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '-';
+    };
+    const actorTime = (name: string | null, time?: Date | string | null) =>
+      time || name ? `${name || '-'}\n${formatTime(time)}` : '-';
+    if (doc.y + 56 > bottom) doc.addPage();
+    heading();
+    items.forEach((item, index) => {
+      const earlier = (item.rectificationHistory || []).map((entry) =>
+        `Previous attempt: ${actorTime(entry.rectifiedByName, entry.rectifiedAt)}\n` +
+        `Rejected by: ${actorTime(entry.rejectedByName, entry.rejectedAt)}` +
+        (entry.rectificationNotes ? `\nRectification: ${entry.rectificationNotes}` : '') +
+        (entry.remarks ? `\nRejection: ${entry.remarks}` : ''),
+      );
+      const current = actorTime(this.getSnagActorName(item.rectifiedBy), item.rectifiedAt);
+      doc.font('Helvetica').fontSize(7.5);
+      const cells = [
+        [String(index + 1)],
+        this.wrapClearanceCell(doc, actorTime(this.getSnagActorName(item.raisedBy), item.raisedAt), widths[1] - 8),
+        this.wrapClearanceCell(doc, [current, ...earlier].join('\n'), widths[2] - 8),
+        this.wrapClearanceCell(doc, actorTime(this.getSnagActorName(item.closedBy), item.closedAt), widths[3] - 8),
+      ];
+      const lineCount = Math.max(...cells.map((cell) => cell.length));
+      for (let offset = 0; offset < lineCount;) {
+        if (doc.y + 19 > bottom) { doc.addPage(); heading(); }
+        const count = Math.min(lineCount - offset, Math.floor((bottom - doc.y - 8) / 11));
+        const y = doc.y;
+        const height = count * 11 + 8;
+        doc.rect(left, y, width, height).stroke('#111827');
+        xs.slice(1).forEach((x) => doc.moveTo(x, y).lineTo(x, y + height).stroke('#111827'));
+        doc.font('Helvetica').fontSize(7.5);
+        cells.forEach((cell, i) => {
+          (i ? cell.slice(offset, offset + count) : cell).forEach((line, j) =>
+            doc.text(line, xs[i] + 4, y + 4 + j * 11, { lineBreak: false }),
+          );
+        });
+        doc.y = y + height;
+        offset += count;
+      }
+    });
   }
 
   private drawSnagEvidenceEmptyRow(doc: PDFKit.PDFDocument, left: number, width: number, text: string) {
@@ -3050,13 +3161,28 @@ export class SnagService {
   }
 
   private getUserDisplayName(user?: User | null) {
-    return user?.displayName || user?.username || '-';
+    return this.getSnagActorName(user) || '-';
+  }
+
+  private getSnagActorName(user?: User | null) {
+    const displayName = user?.displayName?.trim();
+    const username = user?.username?.trim();
+    return displayName || (username && !/^\+?[\d ().-]+$/.test(username) && !username.includes('@') ? username : null);
+  }
+
+  private serializeSignoffUser(user?: User | null) {
+    return user ? { id: user.id, displayName: this.getSnagActorName(user), designation: user.designation } : null;
+  }
+
+  private canRaiseInRound(round: SnagRound) {
+    return !round.isSkipped && !round.finalClosureSignedAt &&
+      (round.snagPhaseStatus === SnagRoundSnagPhaseStatus.OPEN || this.canReopenRoundBeforeFinalClosure(round));
   }
 
   private serializeRound(round: SnagRound) {
     const levelClosures = [...(round.levelClosures || [])].sort(
       (a, b) => a.levelOrder - b.levelOrder,
-    );
+    ).map((closure) => ({ ...closure, closedBy: this.serializeSignoffUser(closure.closedBy) }));
     const verifierLevels = this.buildVerifierLevels(round, levelClosures);
     const activeVerifierLevel =
       verifierLevels.find((level) => level.isActive) || verifierLevels[0] || null;
@@ -3071,13 +3197,11 @@ export class SnagService {
       activeLevelItems.every((item) => item.status === SnagItemStatus.CLOSED);
     return {
       ...round,
+      finalClosureSignedBy: this.serializeSignoffUser(round.finalClosureSignedBy),
       verifierLevels,
       activeVerifierLevel,
       levelClosures,
-      canRaiseSnag:
-        !round.isSkipped &&
-        !round.finalClosureSignedAt &&
-        round.snagPhaseStatus === SnagRoundSnagPhaseStatus.OPEN,
+      canRaiseSnag: this.canRaiseInRound(round),
       canRectify: !round.isSkipped && !round.finalClosureSignedAt,
       canConfirmDesnag:
         !round.isSkipped &&
@@ -3110,8 +3234,13 @@ export class SnagService {
 
   private serializeItem(item: SnagItem) {
     const photos = item.photos || [];
+    const { raisedBy, rectifiedBy, closedBy, raisedByVerifierUser, lastNotSatisfactoryBy, ...fields } = item;
     return {
-      ...item,
+      ...fields,
+      raisedByName: this.getSnagActorName(raisedBy),
+      rectifiedByName: this.getSnagActorName(rectifiedBy),
+      closedByName: this.getSnagActorName(closedBy),
+      rectificationHistory: item.rectificationHistory || [],
       beforePhotos: photos.filter((photo) => photo.type === SnagPhotoType.BEFORE),
       afterPhotos: photos.filter((photo) => photo.type === SnagPhotoType.AFTER),
       closurePhotos: photos.filter(

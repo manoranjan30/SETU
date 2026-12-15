@@ -29,6 +29,17 @@ describe('F-QA-09 snag status report', () => {
         id: 1, verifierLevelOrder: 2, roomLabel: 'Bedroom', trade: 'Painting',
         status: SnagItemStatus.CLOSED, defectTitle: 'Paint finish',
         defectDescription: 'Long note about the paint finish. '.repeat(180), photos,
+        raisedBy: { displayName: 'Raising Checker' },
+        raisedAt: new Date('2026-12-14T04:30:00Z'),
+        rectifiedBy: { displayName: 'Rectifier' },
+        rectifiedAt: new Date('2026-12-14T05:30:00Z'),
+        closedBy: { displayName: 'Closing Checker' },
+        closedAt: new Date('2026-12-14T06:30:00Z'),
+        rectificationHistory: [{
+          rectifiedByName: 'Previous Rectifier', rectifiedAt: '2026-12-14T04:45:00Z',
+          rejectedByName: 'Review Checker', rejectedAt: '2026-12-14T05:00:00Z',
+          remarks: 'Recheck the paint finish',
+        }],
       };
       const signer = { displayName: 'First level checker', designation: 'Contractor QC' };
       const round = {
@@ -41,8 +52,22 @@ describe('F-QA-09 snag status report', () => {
         projectProfileRepo: { findOne: jest.fn().mockResolvedValue(null) },
         qualityUnitRepo: { findOne: jest.fn().mockResolvedValue(null) },
       });
+      const labels: string[] = [];
+      const render = service.writeSnagActionAuditTable.bind(service);
+      service.writeSnagActionAuditTable = (doc, ...args) => {
+        const text = doc.text;
+        doc.text = function (value, ...opts) { labels.push(value); return text.call(this, value, ...opts); };
+        try { return render(doc, ...args); }
+        finally { doc.text = text; }
+      };
       const pdf = await PDFDocument.load(await service.generateStatusReportPdf(1, 1, 1));
       expect(pdf.getPageCount()).toBeGreaterThanOrEqual(3);
+      expect(labels).toEqual(expect.arrayContaining([
+        'Raised by / at', 'Rectified by / at', 'Closed by / at',
+        'Raising Checker', 'Rectifier', 'Closing Checker',
+        '2026-12-14 04:30:00 UTC', '2026-12-14 05:30:00 UTC', '2026-12-14 06:30:00 UTC',
+        'Previous attempt: Previous Rectifier', 'Rejected by: Review Checker',
+      ]));
       const images = pdf.context.enumerateIndirectObjects().filter(([, object]) =>
         object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image') &&
         !object.dict.get(PDFName.of('ColorSpace'))?.toString().includes('DeviceGray'),
