@@ -172,6 +172,7 @@ export interface SnagProcessActivityConfig {
   processStepId: number;
   activityId: number | null;
   customActivityName?: string | null;
+  description?: string | null;
   sortOrder: number;
   isActive: boolean;
   activity?: {
@@ -304,10 +305,22 @@ export const snagService = {
       processStepId: number;
       activityId?: number;
       customActivityName?: string;
+      description?: string;
       sortOrder?: number;
     },
   ): Promise<SnagProcessStepConfig[]> =>
     (await api.post(`/snag/${projectId}/config/activity-map`, body)).data,
+
+  updateProcessActivityDescription: async (
+    projectId: number,
+    mappingId: number,
+    description: string,
+  ): Promise<SnagProcessStepConfig[]> =>
+    (
+      await api.patch(`/snag/${projectId}/config/activity-map/${mappingId}/description`, {
+        description,
+      })
+    ).data,
 
   moveProcessActivity: async (
     projectId: number,

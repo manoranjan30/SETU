@@ -494,6 +494,10 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
       {raise ? <>
         <label className="mobile-login-field">Room<select className="mobile-select" name="room"><option value="">Common area</option>{list.unit?.rooms?.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
         <label className="mobile-login-field">Activity<select className="mobile-select" value={activityId} onChange={(event) => setActivityId(event.target.value)}><option value="">Others</option>{activities.map((row) => <option key={row.id} value={row.id}>{activityName(row)}</option>)}</select></label>
+        {activity?.description && <div className="mobile-quality-entry">
+          <strong>Activity Description</strong>
+          <p style={{ whiteSpace: "pre-wrap" }}>{activity.description}</p>
+        </div>}
         {!activity && <input className="mobile-input" aria-label="Other activity" placeholder="Other activity" name="trade" maxLength={120} />}
         {!!commonPoints.length && <label className="mobile-login-field">Common point<select key={activityId} className="mobile-select" defaultValue="" onChange={(event) => {
           const selected = commonPoints.find((point) => String(point.id) === event.target.value);

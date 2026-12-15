@@ -53,6 +53,9 @@ export default function SnagDesnagConfigPage({ projectId }: Props) {
   const [activityId, setActivityId] = useState("");
   const [customActivityName, setCustomActivityName] = useState("");
   const [activityDialogOpen, setActivityDialogOpen] = useState(false);
+  const [activityDescription, setActivityDescription] = useState("");
+  const [editingActivityId, setEditingActivityId] = useState<number | null>(null);
+  const [activityError, setActivityError] = useState("");
   const [pointDialog, setPointDialog] = useState<PointDialogState | null>(null);
   const [draggedMappingId, setDraggedMappingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,22 +157,38 @@ export default function SnagDesnagConfigPage({ projectId }: Props) {
     }
   };
 
-  const addActivity = async () => {
+  const closeActivityDialog = () => {
+    setActivityId("");
+    setCustomActivityName("");
+    setActivityDescription("");
+    setEditingActivityId(null);
+    setActivityError("");
+    setActivityDialogOpen(false);
+  };
+
+  const saveActivity = async () => {
     if (!selectedStep?.id) return;
     const customName = customActivityName.trim();
-    if (!activityId && !customName) return;
+    if (!editingActivityId && !activityId && !customName) return;
     setSaving(true);
+    setActivityError("");
     try {
-      const data = await snagService.addProcessActivity(projectId, {
-        processStepId: selectedStep.id,
-        activityId: activityId ? Number(activityId) : undefined,
-        customActivityName: customName || undefined,
-        sortOrder: selectedStep.activities?.length || 0,
-      });
+      const data = editingActivityId
+        ? await snagService.updateProcessActivityDescription(
+            projectId, editingActivityId, activityDescription.trim(),
+          )
+        : await snagService.addProcessActivity(projectId, {
+            processStepId: selectedStep.id,
+            activityId: activityId ? Number(activityId) : undefined,
+            customActivityName: customName || undefined,
+            description: activityDescription.trim() || undefined,
+            sortOrder: selectedStep.activities?.length || 0,
+          });
       setSteps(data);
-      setActivityId("");
-      setCustomActivityName("");
-      setActivityDialogOpen(false);
+      closeActivityDialog();
+    } catch (error) {
+      const message = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      setActivityError(typeof message === "string" ? message : "Could not save the activity. Try again.");
     } finally {
       setSaving(false);
     }
@@ -407,6 +426,23 @@ export default function SnagDesnagConfigPage({ projectId }: Props) {
             </div>
 
             <div className="mt-4 space-y-2">
+              {selectedMapping && (
+                <div className="space-y-2 border-b border-border-subtle pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-text-primary">Activity Description</span>
+                    {canManage && <button
+                      type="button"
+                      onClick={() => {
+                        setEditingActivityId(selectedMapping.id);
+                        setActivityDescription(selectedMapping.description || "");
+                        setActivityDialogOpen(true);
+                      }}
+                      className="rounded-lg border border-border-default px-2 py-1 text-xs font-medium text-text-secondary"
+                    >Edit Description</button>}
+                  </div>
+                  {selectedMapping.description && <p className="whitespace-pre-wrap break-words text-sm text-text-secondary">{selectedMapping.description}</p>}
+                </div>
+              )}
               {(selectedMapping?.commonPoints || []).map((point) => (
                 <div
                   key={point.id}
@@ -639,21 +675,20 @@ export default function SnagDesnagConfigPage({ projectId }: Props) {
             <div className="w-full max-w-lg rounded-2xl border border-border-default bg-surface-card shadow-2xl">
               <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
                 <h3 className="text-base font-semibold text-text-primary">
-                  Add Activity To {selectedStep?.name || "Process Step"}
+                  {editingActivityId ? "Edit Activity Description" : `Add Activity To ${selectedStep?.name || "Process Step"}`}
                 </h3>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActivityDialogOpen(false);
-                    setActivityId("");
-                    setCustomActivityName("");
-                  }}
+                  aria-label="Close activity dialog"
+                  disabled={saving}
+                  onClick={closeActivityDialog}
                   className="rounded-lg border border-border-default p-2 text-text-secondary"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
               <div className="space-y-3 p-5">
+                {!editingActivityId && <>
                 <select
                   value={activityId}
                   onChange={(event) => {
@@ -685,18 +720,31 @@ export default function SnagDesnagConfigPage({ projectId }: Props) {
                   placeholder="Enter custom activity name"
                   className="w-full rounded-lg border border-border-default bg-surface-base px-3 py-2 text-sm"
                 />
+                </>}
+                <label className="block space-y-1 text-sm font-medium text-text-primary">
+                  Activity description (optional)
+                  <textarea
+                    value={activityDescription}
+                    onChange={(event) => setActivityDescription(event.target.value)}
+                    disabled={saving}
+                    maxLength={4000}
+                    rows={4}
+                    className="w-full rounded-lg border border-border-default bg-surface-base px-3 py-2 text-sm"
+                  />
+                </label>
+                {activityError && <p role="alert" className="text-sm text-error">{activityError}</p>}
                 <button
                   type="button"
-                  onClick={() => void addActivity()}
+                  onClick={() => void saveActivity()}
                   disabled={
                     saving ||
                     !canManage ||
                     !selectedStep?.id ||
-                    (!activityId && !customActivityName.trim())
+                    (!editingActivityId && !activityId && !customActivityName.trim())
                   }
                   className="w-full rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
-                  Add Activity
+                  {editingActivityId ? "Save Description" : "Add Activity"}
                 </button>
               </div>
             </div>

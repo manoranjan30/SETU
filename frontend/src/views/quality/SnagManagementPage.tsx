@@ -3236,6 +3236,13 @@ export default function SnagManagementPage() {
                   </label>
                 </div>
 
+                {selectedConfiguredActivity?.description && (
+                  <div className="rounded-lg border border-border-default bg-surface-base px-3 py-2">
+                    <p className="text-xs font-semibold text-text-primary">Activity Description</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-text-secondary">{selectedConfiguredActivity.description}</p>
+                  </div>
+                )}
+
                 <label className="space-y-1 text-xs font-medium text-text-muted">
                   Contractor / Vendor
                   <select

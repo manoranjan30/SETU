@@ -295,10 +295,26 @@ export class SnagService {
         processStepId: step.id,
         activityId,
         customActivityName,
+        description: dto.description?.trim() || null,
         sortOrder: dto.sortOrder ?? 0,
         isActive: true,
       }),
     );
+    return this.listProcessSteps(projectId);
+  }
+
+  async updateProcessActivityDescription(
+    projectId: number,
+    mappingId: number,
+    description: string,
+  ) {
+    const result = await this.processActivityRepo.update(
+      { id: mappingId, projectId },
+      { description: description.trim() || null },
+    );
+    if (!result.affected) {
+      throw new NotFoundException('Snag activity mapping not found');
+    }
     return this.listProcessSteps(projectId);
   }
 

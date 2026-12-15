@@ -5,10 +5,12 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Request,
   Res,
   UseGuards,
+  ValidationPipe,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -39,6 +41,7 @@ import {
   UpsertSnagCommonPointDto,
   UpsertSnagProcessStepDto,
   UpdateSnagCommonChecklistDto,
+  UpdateSnagProcessActivityDescriptionDto,
 } from './dto/snag.dto';
 
 @Controller('snag')
@@ -104,7 +107,7 @@ export class SnagController {
   @Permissions('QUALITY.SNAG_CONFIG.MANAGE')
   addProcessActivity(
     @Param('projectId', ParseIntPipe) projectId: number,
-    @Body() dto: CreateSnagProcessActivityDto,
+    @Body(new ValidationPipe()) dto: CreateSnagProcessActivityDto,
   ) {
     return this.service.addProcessActivity(projectId, dto);
   }
@@ -126,6 +129,20 @@ export class SnagController {
     @Body() dto: MoveSnagProcessActivityDto,
   ) {
     return this.service.moveProcessActivity(projectId, mappingId, dto);
+  }
+
+  @Patch(':projectId/config/activity-map/:mappingId/description')
+  @Permissions('QUALITY.SNAG_CONFIG.MANAGE')
+  updateProcessActivityDescription(
+    @Param('projectId', ParseIntPipe) projectId: number,
+    @Param('mappingId', ParseIntPipe) mappingId: number,
+    @Body(new ValidationPipe()) dto: UpdateSnagProcessActivityDescriptionDto,
+  ) {
+    return this.service.updateProcessActivityDescription(
+      projectId,
+      mappingId,
+      dto.description,
+    );
   }
 
   @Delete(':projectId/config/activity-map/:mappingId')
