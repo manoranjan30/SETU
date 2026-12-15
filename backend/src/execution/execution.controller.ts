@@ -37,7 +37,7 @@ export class ExecutionController {
     @Request() req,
   ) {
     const userId = req.user?.id || 1;
-    return this.service.batchSaveMeasurements(+projectId, body.entries, userId);
+    return this.service.batchSaveMeasurements(+projectId, body.entries, userId, false, req.user?.vendorContext);
   }
 
   @Get(':projectId/logs')
@@ -151,7 +151,7 @@ export class ExecutionController {
       notes: dto.remarks || '',
     }));
 
-    return await this.service.batchSaveMeasurements(projectId, entries, userId);
+    return await this.service.batchSaveMeasurements(projectId, entries, userId, false, req.user?.vendorContext);
   }
 
   @Get(':projectId/approvals/pending')

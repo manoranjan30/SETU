@@ -11,6 +11,7 @@ import {
   UseInterceptors,
   UploadedFile,
   ParseIntPipe,
+  ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { EpsService } from './eps.service';
@@ -27,7 +28,8 @@ export class EpsController {
   constructor(private readonly epsService: EpsService) {}
 
   @Get(':id/profile')
-  getProfile(@Param('id', ParseIntPipe) id: number) {
+  getProfile(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    if (req.user.isTempUser && !req.user.project_ids.includes(id)) throw new ForbiddenException();
     return this.epsService.getProfile(id);
   }
 
@@ -56,7 +58,8 @@ export class EpsController {
 
   // New Endpoint for Tree
   @Get(':id/tree')
-  getProjectTree(@Param('id', ParseIntPipe) id: number) {
+  getProjectTree(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    if (req.user.isTempUser && !req.user.project_ids.includes(id)) throw new ForbiddenException();
     return this.epsService.getProjectTree(id);
   }
 
@@ -71,7 +74,10 @@ export class EpsController {
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  async findOne(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    if (req.user.isTempUser && !(await this.epsService.findAll(req.user)).some((node) => node.id === id)) {
+      throw new ForbiddenException();
+    }
     return this.epsService.findOne(id);
   }
 

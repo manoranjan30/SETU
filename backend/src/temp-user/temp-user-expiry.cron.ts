@@ -15,12 +15,11 @@ export class TempUserExpiryCron {
 
   @Cron(CronExpression.EVERY_DAY_AT_1AM)
   async expireStaleUsers() {
-    const today = new Date();
-    // Use clear end of day comparison or just raw Date LessThan
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const expired = await this.repo.find({
       where: {
         status: 'ACTIVE',
-        expiryDate: LessThan(today),
+        expiryDate: LessThan(new Date(today + 'T00:00:00.000Z')),
       },
       relations: ['user'],
     });

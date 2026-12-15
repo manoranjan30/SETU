@@ -18,7 +18,6 @@ import {
   InspectionStatus,
 } from './entities/quality-inspection.entity';
 import { User } from '../users/user.entity';
-import { TempUser } from '../temp-user/entities/temp-user.entity';
 import { Vendor } from '../workdoc/entities/vendor.entity';
 import { WorkOrder } from '../workdoc/entities/work-order.entity';
 import { QualityActivity } from './entities/quality-activity.entity';
@@ -143,8 +142,6 @@ export class QualityInspectionService {
     private readonly userRepo: Repository<User>,
     @InjectRepository(Vendor)
     private readonly vendorRepo: Repository<Vendor>,
-    @InjectRepository(TempUser)
-    private readonly tempUserRepo: Repository<TempUser>,
     @InjectRepository(WorkOrder)
     private readonly workOrderRepo: Repository<WorkOrder>,
     @InjectRepository(InspectionWorkflowRun)
@@ -915,7 +912,11 @@ export class QualityInspectionService {
     };
   }
 
-  async create(dto: CreateInspectionDto, userId?: number) {
+  async create(
+    dto: CreateInspectionDto,
+    userId?: number,
+    vendorContext?: { projectId: number; vendorId: number } | null,
+  ) {
     // 0. EPS Floor-Level Restriction
     const epsNode = await this.epsNodeRepo.findOne({
       where: { id: dto.epsNodeId },
@@ -1041,16 +1042,10 @@ export class QualityInspectionService {
 
     if (userId) {
       const user = await this.userRepo.findOne({ where: { id: userId } });
-      if (user?.isTempUser) {
+      if (user?.isTempUser && vendorContext?.projectId === Number(dto.projectId)) {
         // Auto-capture vendor for temporary users
-        const tempUser = await this.tempUserRepo.findOne({
-          where: { user: { id: userId } },
-          relations: ['vendor'],
-        });
-        if (tempUser?.vendor) {
-          finalVendorId = tempUser.vendor.id;
-          finalVendorName = tempUser.vendor.name;
-        }
+        finalVendorId = vendorContext.vendorId;
+        finalVendorName = (await this.vendorRepo.findOneBy({ id: finalVendorId }))?.name;
       } else if (dto.vendorId && !finalVendorName) {
         // Fetch name for manually selected vendor if not provided
         const vendor = await this.vendorRepo.findOne({

@@ -1,60 +1,16 @@
-import {
-  Injectable,
-  CanActivate,
-  ExecutionContext,
-  UnauthorizedException,
-} from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { TempUser } from './entities/temp-user.entity';
+import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
 
 @Injectable()
 export class TempUserAuthGuard implements CanActivate {
-  constructor(
-    @InjectRepository(TempUser) private tempUserRepo: Repository<TempUser>,
-  ) {}
-
-  async canActivate(context: ExecutionContext): Promise<boolean> {
+  canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest();
     const user = req.user;
 
     // Fast fail if not a temp user
     if (!user || user.isTempUser !== true) return true;
 
-    // Load active temp user profile
-    const tempUser = await this.tempUserRepo.findOne({
-      where: { user: { id: user.id }, status: 'ACTIVE' },
-      relations: ['workOrder'],
-    });
-
-    if (!tempUser) {
-      throw new UnauthorizedException('Temporary access suspended or revoked');
-    }
-
-    // Work order expiry check
-    if (new Date() > new Date(tempUser.expiryDate)) {
-      await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-      throw new UnauthorizedException('TEMP_EXPIRED'); // Custom reason for flutter error handling
-    }
-
-    // Work order status check
-    const wo = tempUser.workOrder;
-    if (!wo || (wo.status !== 'ACTIVE' && wo.status !== 'IN_PROGRESS')) {
-      await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-      throw new UnauthorizedException('TEMP_EXPIRED');
-    }
-
-    if (!wo.orderValidityEnd || new Date() > new Date(wo.orderValidityEnd)) {
-      await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-      throw new UnauthorizedException('TEMP_EXPIRED');
-    }
-
-    // Injected into request
-    req.vendorContext = {
-      vendorId: tempUser.vendorId,
-      workOrderId: wo.id,
-      projectId: tempUser.projectId,
-    };
+    if (!user.vendorContext) throw new ForbiddenException('No active vendor access for this project');
+    req.vendorContext = user.vendorContext;
 
     return true;
   }

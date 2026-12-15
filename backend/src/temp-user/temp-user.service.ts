@@ -2,10 +2,11 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { TempUser } from './entities/temp-user.entity';
 import { TempRoleTemplate } from './entities/temp-role-template.entity';
 import { CreateTempUserDto } from './dto/create-temp-user.dto';
@@ -16,6 +17,18 @@ import { ProjectAssignmentService } from '../projects/project-assignment.service
 import { Role } from '../roles/role.entity';
 import { ProjectScopeType } from '../projects/entities/user-project-assignment.entity';
 import { AuditService } from '../audit/audit.service';
+import { randomBytes } from 'crypto';
+import { EpsNode, EpsNodeType } from '../eps/eps.entity';
+import { AuthRefreshToken } from '../auth/entities/auth-refresh-token.entity';
+import { vendorValidityDeadline } from './vendor-project-access';
+import { expandPermissions } from '../auth/permission-config';
+
+export function vendorPhoneKey(value: string): string {
+  const digits = value.replace(/\D/g, '').replace(/^00/, '');
+  return /^91[6-9]\d{9}$/.test(digits) ? digits.slice(2) : digits;
+}
+
+type VendorManager = { id: number; roles?: string[]; isTempUser?: boolean };
 
 @Injectable()
 export class TempUserService {
@@ -42,26 +55,29 @@ export class TempUserService {
     templateId: number | null | undefined,
     vendorApprovalRoleLevel: number = 1,
     performedByUserId?: number,
+    manager?: EntityManager,
   ) {
     if (!projectId || !userId || !templateId) return;
 
     const level = vendorApprovalRoleLevel === 2 ? 2 : 1;
     const roleName =
       level === 1 ? `TEMP_ROLE_${templateId}` : `TEMP_ROLE_${templateId}_L2`;
-    let role = await this.roleRepo.findOne({
+    const roleRepo = manager?.getRepository(Role) ?? this.roleRepo;
+    if (manager) await manager.query('SELECT pg_advisory_xact_lock(84120, $1)', [templateId]);
+    let role = await roleRepo.findOne({
       where: [
         { tempRoleTemplateId: templateId, vendorRoleLevel: level },
         { name: roleName },
       ],
     });
     if (!role) {
-      role = this.roleRepo.create({
+      role = roleRepo.create({
         name: roleName,
         description: `Auto-generated Vendor Approver ${level} fallback`,
         tempRoleTemplateId: templateId,
         vendorRoleLevel: level,
       });
-      role = await this.roleRepo.save(role);
+      role = await roleRepo.save(role);
     }
 
     await this.projectAssignmentService.assignUser(
@@ -71,6 +87,7 @@ export class TempUserService {
       ProjectScopeType.FULL,
       undefined,
       performedByUserId,
+      manager,
     );
   }
 
@@ -121,7 +138,115 @@ export class TempUserService {
     });
   }
 
-  async create(dto: CreateTempUserDto, createdByUserId: number) {
+  async assertProjectAccess(actor: VendorManager, projectId: number, permission = 'TEMP_USER.CREATE') {
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      throw new BadRequestException('Valid project is required');
+    }
+    if (!actor.isTempUser && actor.roles?.includes('Admin')) return;
+    if (!actor.isTempUser) {
+      const assignment = (await this.projectAssignmentService.getUserAssignments(actor.id))
+        .find((row) => row.project.id === projectId);
+      if (assignment) {
+        const account = await this.userRepo.findOne({
+          where: { id: actor.id, isActive: true },
+          relations: ['permissions', 'roles', 'roles.permissions'],
+        });
+        const codes = [
+          ...(account?.permissions || []),
+          ...(account?.roles || []).flatMap((role) => role.permissions || []),
+          ...(assignment.roles || []).flatMap((role) => role.permissions || []),
+        ].map((row) => row.permissionCode);
+        if (account && expandPermissions(codes).includes(permission)) return;
+      }
+    }
+    throw new ForbiddenException('You cannot manage vendor users in this project');
+  }
+
+  async assertAssignmentAccess(actor: VendorManager, id: number, permission?: string) {
+    const assignment = await this.repo.findOneBy({ id });
+    if (!assignment) throw new NotFoundException('Vendor assignment not found');
+    await this.assertProjectAccess(actor, assignment.projectId, permission);
+    return assignment;
+  }
+
+  private publicUser(user: User) {
+    return {
+      id: user.id, username: user.username, displayName: user.displayName,
+      phone: user.phone, email: user.email, designation: user.designation,
+      isActive: user.isActive,
+    };
+  }
+
+  private async matchingUsers(repo: Repository<User>, mobile: string) {
+    const key = vendorPhoneKey(mobile);
+    // Match both phone and legacy mobile usernames without conflating other country codes.
+    const normalized = (column: string) => `regexp_replace(regexp_replace(coalesce(account.${column}, ''), '[^0-9]', '', 'g'), '^00', '')`;
+    const phone = normalized('phone');
+    const username = normalized('username');
+    return repo.createQueryBuilder('account')
+      .where(`${phone} IN (:...variants) OR (${username} IN (:...variants) AND account.username ~ '^[+0-9(). -]+$')`, {
+        variants: /^[6-9]\d{9}$/.test(key) ? [key, `91${key}`] : [key],
+      }).take(2).getMany();
+  }
+
+  async importProjects(actor: VendorManager, projectId: number) {
+    await this.assertProjectAccess(actor, projectId);
+    const projects = actor.roles?.includes('Admin')
+      ? await this.repo.manager.findBy(EpsNode, { type: EpsNodeType.PROJECT })
+      : (await this.projectAssignmentService.getUserAssignments(actor.id)).map((row) => row.project);
+    const eligible = projects.filter((project) => project.id !== projectId);
+    const visible = actor.roles?.includes('Admin') ? eligible : (await Promise.all(eligible.map(async (project) => {
+      try {
+        await this.assertProjectAccess(actor, project.id, 'TEMP_USER.VIEW');
+        return project;
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
+        return null;
+      }
+    }))).filter((project): project is EpsNode => project !== null);
+    return visible
+      .map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private importOption(row: TempUser) {
+    return {
+      id: row.id, projectId: row.projectId, projectName: row.project?.name,
+      vendorName: row.vendor?.name, displayName: row.user.displayName,
+      mobile: row.user.phone || row.user.username,
+    };
+  }
+
+  async importCandidates(actor: VendorManager, projectId: number, sourceProjectId: number) {
+    await this.assertProjectAccess(actor, projectId);
+    await this.assertProjectAccess(actor, sourceProjectId, 'TEMP_USER.VIEW');
+    if (projectId === sourceProjectId) return [];
+    const [rows, destination] = await Promise.all([this.repo.find({
+      where: { projectId: sourceProjectId, user: { isTempUser: true, isActive: true } },
+      relations: ['user', 'project', 'vendor'], order: { id: 'DESC' },
+    }), this.repo.find({ where: { projectId }, select: { userId: true } })]);
+    const existing = new Set(destination.map((row) => row.userId));
+    return [...new Map(rows.filter((row) => !existing.has(row.userId) && vendorPhoneKey(row.user.phone || row.user.username))
+      .reverse().map((row) => [row.userId, this.importOption(row)])).values()];
+  }
+
+  async matchPhone(actor: VendorManager, projectId: number, mobile: string) {
+    await this.assertProjectAccess(actor, projectId);
+    if (!/^\+?[0-9(). -]{7,24}$/.test(mobile.trim()) || vendorPhoneKey(mobile).length < 7) return { status: 'none' };
+    const users = await this.matchingUsers(this.userRepo, mobile);
+    if (!users.length) return { status: 'none' };
+    if (users.length !== 1 || !users[0].isTempUser || !users[0].isActive) return { status: 'blocked' };
+    const rows = await this.repo.find({
+      where: { userId: users[0].id }, relations: ['user', 'vendor', 'project'], order: { id: 'DESC' },
+    });
+    if (rows.some((row) => row.projectId === projectId)) return { status: 'already-assigned' };
+    const visibleProjects = new Set((await this.importProjects(actor, projectId)).map((project) => project.id));
+    const source = rows.find((row) => visibleProjects.has(row.projectId));
+    return source ? { status: 'match', candidate: this.importOption(source) } : { status: 'blocked' };
+  }
+
+  async create(dto: CreateTempUserDto, actor: VendorManager) {
+    await this.assertProjectAccess(actor, dto.projectId);
+    const createdByUserId = actor.id;
     // 1. Validate work order
     const workOrder = await this.workOrderRepo.findOne({
       where: {
@@ -137,9 +262,7 @@ export class TempUserService {
     ) {
       throw new BadRequestException('Invalid/inactive Work Order');
     }
-    const expiryDate = workOrder.orderValidityEnd
-      ? new Date(workOrder.orderValidityEnd)
-      : null;
+    const expiryDate = workOrder.orderValidityEnd || null;
 
     if (!expiryDate) {
       throw new BadRequestException(
@@ -147,7 +270,7 @@ export class TempUserService {
       );
     }
 
-    if (expiryDate < new Date()) {
+    if (!(vendorValidityDeadline(expiryDate) > Date.now())) {
       throw new BadRequestException('Work order is expired');
     }
 
@@ -159,81 +282,67 @@ export class TempUserService {
     if (!template)
       throw new BadRequestException('Template not found or inactive');
 
-    // 3. Duplicate check for same WO & mobile
-    const existing = await this.repo.findOne({
-      where: {
-        workOrder: { id: dto.workOrderId },
-        user: { username: dto.mobile }, // assuming mobile = username
-        status: 'ACTIVE',
-      },
-      relations: ['user'],
-    });
-    if (existing)
-      throw new ConflictException('User already exists for this work order');
-
-    // 4. Create base User
-    const tempPassword = dto.password || Math.random().toString(36).slice(-8); // e.g. a8b4c2d1
-    const bcrypt = require('bcryptjs');
-    const passwordHash = await bcrypt.hash(tempPassword, 10);
-
-    let user = await this.userRepo.findOneBy({ username: dto.mobile });
-    if (!user) {
-      user = this.userRepo.create({
-        username: dto.mobile,
-        displayName: dto.fullName,
-        email: dto.email,
-        phone: dto.mobile,
-        designation: dto.designation,
-        passwordHash,
-        isTempUser: true,
-        isFirstLogin: dto.password ? false : true,
-        isActive: dto.isActive !== undefined ? dto.isActive : true,
-      });
-      user = await this.userRepo.save(user);
-    } else {
-      // If user exists, we might just re-use them and reset password if they are temp user
-      if (!user.isTempUser) {
-        throw new BadRequestException(
-          'Phone number is already associated with a permanent system user.',
-        );
-      }
-      user.passwordHash = passwordHash;
-      user.isFirstLogin = dto.password ? false : true;
-      user.isActive = dto.isActive !== undefined ? dto.isActive : user.isActive;
-      user = await this.userRepo.save(user);
+    const source = dto.sourceAssignmentId
+      ? await this.assertAssignmentAccess(actor, dto.sourceAssignmentId, 'TEMP_USER.VIEW') : null;
+    const mobile = dto.mobile.trim();
+    if (!/^\+?[0-9(). -]{7,24}$/.test(mobile) || vendorPhoneKey(mobile).length < 7) {
+      throw new BadRequestException('Enter a valid mobile number');
     }
-
-    // 5. Create TempUser record
-    const tempUser = this.repo.create({
-      user,
-      vendor: { id: dto.vendorId },
-      workOrder: { id: dto.workOrderId },
-      project: { id: dto.projectId } as any,
-      tempRoleTemplate: template,
-      vendorApprovalRoleLevel:
-        dto.vendorApprovalRoleLevel === 2 ? 2 : 1,
-      expiryDate,
-      status: dto.isActive === false ? 'SUSPENDED' : 'ACTIVE',
-      createdById: createdByUserId,
+    const { user, tempUser, generatedPassword } = await this.repo.manager.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(84119, hashtext($1))', [vendorPhoneKey(mobile)]);
+      const accounts = manager.getRepository(User);
+      const grants = manager.getRepository(TempUser);
+      const matches = await this.matchingUsers(accounts, mobile);
+      let user = matches[0];
+      let generatedPassword: string | undefined;
+      if (matches.length > 1 || (user && (!user.isTempUser || !user.isActive))) {
+        throw new ConflictException('This phone number cannot be reused. Contact an administrator.');
+      }
+      if (user && await grants.existsBy({ userId: user.id, projectId: dto.projectId })) {
+        throw new ConflictException('This vendor user is already assigned to this project. Manage the existing assignment.');
+      }
+      if (user && !source) {
+        throw new ConflictException({ code: 'VENDOR_IMPORT_REQUIRED', message: 'This phone number already belongs to a vendor. Confirm the import to reuse the login.' });
+      }
+      if (source && (!user || source.userId !== user.id || source.projectId === dto.projectId)) {
+        throw new BadRequestException('The selected assignment no longer matches this phone number');
+      }
+      if (!user) {
+        generatedPassword = dto.password || randomBytes(9).toString('base64url');
+        const passwordHash = await require('bcryptjs').hash(generatedPassword, 10);
+        user = await accounts.save(accounts.create({
+          username: mobile, displayName: dto.fullName, email: dto.email, phone: mobile,
+          designation: dto.designation, passwordHash, isTempUser: true,
+          isFirstLogin: !dto.password, isActive: true,
+        }));
+      }
+      const tempUser = await grants.save(grants.create({
+        userId: user.id, vendorId: dto.vendorId, workOrderId: dto.workOrderId,
+        projectId: dto.projectId, tempRoleTemplateId: template.id,
+        vendorApprovalRoleLevel: dto.vendorApprovalRoleLevel === 2 ? 2 : 1,
+        expiryDate, status: dto.isActive === false ? 'SUSPENDED' : 'ACTIVE', createdById: createdByUserId,
+      }));
+      await this.ensureProjectTeamAssignment(
+        dto.projectId, user.id, template.id, tempUser.vendorApprovalRoleLevel, createdByUserId, manager,
+      );
+      return { user, tempUser, generatedPassword };
     });
-    await this.repo.save(tempUser);
 
-    await this.ensureProjectTeamAssignment(
-      dto.projectId,
-      user.id,
-      template.id,
-      tempUser.vendorApprovalRoleLevel,
-      createdByUserId,
-    );
-
-    return { user, tempUser, generatedPassword: tempPassword };
+    if (source) {
+      await this.auditService.log(createdByUserId, 'TEMP_USER', 'IMPORT_VENDOR_USER', tempUser.id, dto.projectId, {
+        userId: user.id, sourceProjectId: source.projectId, sourceAssignmentId: source.id,
+        templateId: template.id, workOrderId: dto.workOrderId,
+      });
+    }
+    return { user: this.publicUser(user), tempUser, generatedPassword, imported: !!source };
   }
 
   async getTempUsersInProject(projectId: number) {
-    return this.repo.find({
+    const rows = await this.repo.find({
       where: { project: { id: projectId } as any },
       relations: ['user', 'vendor', 'workOrder', 'tempRoleTemplate'],
     });
+    return rows.map((row) => ({ ...row, user: this.publicUser(row.user) }));
   }
 
   async suspend(id: number, reason: string, suspendedByUserId: number) {
@@ -261,8 +370,12 @@ export class TempUserService {
     });
     if (!tempUser) throw new NotFoundException('Temp user entry not found');
 
-    const workOrder = await this.workOrderRepo.findOneBy({
-      id: tempUser.workOrder.id,
+    const workOrder = await this.workOrderRepo.findOne({
+      where: {
+        id: tempUser.workOrderId,
+        projectId: tempUser.projectId,
+        vendor: { id: tempUser.vendorId },
+      },
     });
     if (
       !workOrder ||
@@ -277,10 +390,7 @@ export class TempUserService {
       );
     }
 
-    if (
-      workOrder.orderValidityEnd &&
-      new Date(workOrder.orderValidityEnd) < new Date()
-    ) {
+    if (!(vendorValidityDeadline(workOrder.orderValidityEnd) > Date.now())) {
       throw new BadRequestException('Work order is already expired');
     }
 
@@ -288,7 +398,7 @@ export class TempUserService {
     tempUser.suspendedAt = null as any;
     tempUser.suspendedById = null as any;
     tempUser.suspensionReason = null as any;
-    tempUser.expiryDate = new Date(workOrder.orderValidityEnd);
+    tempUser.expiryDate = workOrder.orderValidityEnd;
 
     const saved = await this.repo.save(tempUser);
     await this.ensureProjectTeamAssignment(
@@ -302,44 +412,14 @@ export class TempUserService {
   }
 
   async updateStatus(id: number, isActive: boolean, updatedByUserId: number) {
-    const tempUser = await this.repo.findOne({
-      where: { id },
-      relations: ['user'],
-    });
-    if (!tempUser) throw new NotFoundException('Temp user not found');
-
-    tempUser.status = isActive ? 'ACTIVE' : 'SUSPENDED';
-    if (!isActive) {
-      tempUser.suspendedAt = new Date();
-      tempUser.suspendedById = updatedByUserId;
-      tempUser.suspensionReason = 'Status toggled by admin';
-    } else {
-      tempUser.suspendedAt = null as any;
-      tempUser.suspendedById = null as any;
-      tempUser.suspensionReason = null as any;
-    }
-
-    await this.repo.save(tempUser);
-
-    if (tempUser.user) {
-      tempUser.user.isActive = isActive;
-      await this.userRepo.save(tempUser.user);
-    }
-
-    if (isActive) {
-      await this.ensureProjectTeamAssignment(
-        tempUser.projectId,
-        tempUser.userId,
-        tempUser.tempRoleTemplateId,
-        tempUser.vendorApprovalRoleLevel,
-        updatedByUserId,
-      );
-    }
-
-    return tempUser;
+    if (isActive) return this.reactivate(id, updatedByUserId);
+    return this.suspend(id, 'Project access deactivated', updatedByUserId);
   }
 
   async adminResetPassword(id: number, newPassword: string) {
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
+    }
     const tempUser = await this.repo.findOne({
       where: { id },
       relations: ['user'],
@@ -348,9 +428,11 @@ export class TempUserService {
       throw new NotFoundException('User not found');
 
     const bcrypt = require('bcryptjs');
-    tempUser.user.passwordHash = await bcrypt.hash(newPassword, 10);
-    tempUser.user.isFirstLogin = false; // Admin reset is usually final
-    await this.userRepo.save(tempUser.user);
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.update(User, tempUser.userId, { passwordHash, isFirstLogin: false });
+      await manager.update(AuthRefreshToken, { userId: tempUser.userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+    });
     return { success: true };
   }
 

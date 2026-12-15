@@ -6,14 +6,16 @@ import {
   type TempUser,
 } from "../../services/tempUser.service";
 import { CreateTempUserWizard } from "../../components/temp-user/CreateTempUserWizard";
+import { useAuth } from "../../context/AuthContext";
 
 export const VendorUserManagementPage = () => {
   const { projectId } = useParams();
   const pId = Number(projectId);
+  const { hasPermission, user } = useAuth();
 
   const [users, setUsers] = useState<TempUser[]>([]);
   const [templates, setTemplates] = useState<TempRoleTemplate[]>([]);
-  const [showWizard, setShowWizard] = useState(false);
+  const [wizard, setWizard] = useState<"create" | "import" | null>(null);
 
   const loadUsers = async () => {
     if (!pId) return;
@@ -41,7 +43,7 @@ export const VendorUserManagementPage = () => {
 
   const handleToggleStatus = async (user: TempUser) => {
     const newStatus = user.status === "ACTIVE" ? false : true;
-    if (confirm(`${newStatus ? "Activate" : "Deactivate"} this vendor user?`)) {
+    if (confirm(`${newStatus ? "Activate" : "Deactivate"} vendor access for this project only?`)) {
       try {
         await tempUserService.updateStatus(user.id, newStatus);
         loadUsers();
@@ -52,7 +54,7 @@ export const VendorUserManagementPage = () => {
   };
 
   const handleResetPassword = async (user: TempUser) => {
-    const password = prompt(`Enter new password for ${user.user.displayName}:`);
+    const password = prompt(`Reset the shared login for ${user.user.displayName} in all projects. Enter the new password:`);
     if (password) {
       try {
         await tempUserService.resetPassword(user.id, password);
@@ -98,12 +100,16 @@ export const VendorUserManagementPage = () => {
             Manage temporary access for vendors and sub-contractors
           </p>
         </div>
+        {hasPermission("TEMP_USER.CREATE") && <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => setWizard("import")} className="rounded-lg border border-border-default px-4 py-2 text-sm font-medium text-text-primary">
+          Import Vendor User
+        </button>
         <button
-          onClick={() => setShowWizard(true)}
+          onClick={() => setWizard("create")}
           className="bg-secondary hover:bg-secondary-dark text-white font-medium py-2 px-4 rounded-lg shadow-sm transition-colors"
         >
           + Create Vendor User
-        </button>
+        </button></div>}
       </div>
 
       <div className="bg-surface-card rounded-xl shadow-sm border border-border-subtle overflow-hidden">
@@ -189,12 +195,12 @@ export const VendorUserManagementPage = () => {
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                   <div className="flex justify-end gap-3 text-sm">
-                    <button
+                    {user?.roles.includes("Admin") && <button
                       onClick={() => handleResetPassword(u)}
                       className="text-secondary hover:text-indigo-900 border border-indigo-200 px-2 py-1 rounded hover:bg-secondary-muted"
                     >
                       Reset Pwd
-                    </button>
+                    </button>}
                     {u.status !== "EXPIRED" && (
                       <button
                         onClick={() => handleToggleStatus(u)}
@@ -225,12 +231,14 @@ export const VendorUserManagementPage = () => {
         </table>
       </div>
 
-      {showWizard && (
+      {wizard && (
         <CreateTempUserWizard
+          key={`${pId}-${wizard}`}
+          mode={wizard}
           projectId={pId}
-          onClose={() => setShowWizard(false)}
+          onClose={() => setWizard(null)}
           onSuccess={() => {
-            setShowWizard(false);
+            setWizard(null);
             void loadUsers();
           }}
         />
