@@ -4,6 +4,9 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
+import { User } from '../users/user.entity';
+import { activeVendorGrants, vendorGrantPermissions } from '../temp-user/vendor-project-access';
+import { resolveVendorRequestProject } from '../temp-user/vendor-request-project';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -14,66 +17,35 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
+      passReqToCallback: true,
       secretOrKey: process.env.JWT_SECRET || 'supersecretkey',
     });
   }
 
-  async validate(payload: any) {
-    let vendorContext: {
-      vendorId: number;
-      workOrderId: number;
-      projectId: number;
-    } | null = null;
-
-    const latestTempUser =
-      payload.isTempUser === false
-        ? null
-        : await this.tempUserRepo.findOne({
-            where: { user: { id: payload.sub } },
-            relations: ['workOrder'],
-            order: { id: 'DESC' },
-          });
-
-    const shouldEnforceTempPolicy =
-      payload.isTempUser === true || !!latestTempUser;
-
-    if (shouldEnforceTempPolicy) {
-      const tempUser = latestTempUser;
-      if (!tempUser || tempUser.status !== 'ACTIVE') {
-        throw new UnauthorizedException(
-          'Temporary access suspended or revoked',
-        );
-      }
-
-      const now = new Date();
-      if (
-        !tempUser.expiryDate ||
-        Number.isNaN(new Date(tempUser.expiryDate).getTime()) ||
-        now > new Date(tempUser.expiryDate)
-      ) {
-        await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-        throw new UnauthorizedException('TEMP_EXPIRED');
-      }
-
-      const wo = tempUser.workOrder;
-      if (!wo || (wo.status !== 'ACTIVE' && wo.status !== 'IN_PROGRESS')) {
-        await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-        throw new UnauthorizedException('TEMP_EXPIRED');
-      }
-
-      if (
-        !wo.orderValidityEnd ||
-        Number.isNaN(new Date(wo.orderValidityEnd).getTime()) ||
-        now > new Date(wo.orderValidityEnd)
-      ) {
-        await this.tempUserRepo.update(tempUser.id, { status: 'EXPIRED' });
-        throw new UnauthorizedException('TEMP_EXPIRED');
-      }
-
-      vendorContext = {
-        vendorId: tempUser.vendorId,
-        workOrderId: wo.id,
-        projectId: tempUser.projectId,
+  async validate(request: any, payload: any) {
+    const isVendor = payload.isTempUser === true || (payload.isTempUser == null &&
+      await this.tempUserRepo.existsBy({ userId: payload.sub }));
+    if (isVendor) {
+      const account = await this.tempUserRepo.manager.findOneBy(User, { id: payload.sub });
+      if (!account?.isActive || !account.isTempUser) throw new UnauthorizedException();
+      const grants = activeVendorGrants(await this.tempUserRepo.find({
+        where: { userId: payload.sub },
+        relations: ['workOrder', 'tempRoleTemplate'],
+      }));
+      if (!grants.length) throw new UnauthorizedException('TEMP_EXPIRED');
+      const projectPermissions = Object.fromEntries(grants.map((grant) => [grant.projectId, vendorGrantPermissions(grant)]));
+      request.vendorProjectId = await resolveVendorRequestProject(this.tempUserRepo.manager, request);
+      const grant = grants.find((row) => row.projectId === request.vendorProjectId);
+      return {
+        id: payload.sub, username: account.username, displayName: account.displayName,
+        designation: account.designation,
+        roles: [], permissions: [...new Set(Object.values(projectPermissions).flat())],
+        projectPermissions, project_ids: grants.map((grant) => grant.projectId),
+        vendorProjects: Object.fromEntries(grants.map((grant) => [grant.projectId, {
+          projectId: grant.projectId, vendorId: grant.vendorId, workOrderId: grant.workOrderId,
+        }])),
+        isTempUser: true, isFirstLogin: account.isFirstLogin,
+        vendorContext: grant ? { projectId: grant.projectId, vendorId: grant.vendorId, workOrderId: grant.workOrderId } : null,
       };
     }
 
@@ -83,9 +55,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       roles: payload.roles,
       permissions: payload.permissions,
       project_ids: payload.project_ids,
-      isTempUser: shouldEnforceTempPolicy,
+      isTempUser: false,
       isFirstLogin: payload.isFirstLogin === true,
-      vendorContext,
+      vendorContext: null,
     };
   }
 }

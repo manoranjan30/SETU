@@ -338,7 +338,7 @@ export class EpsService {
       .andWhere('upa.status = :status', { status: 'ACTIVE' })
       .getRawMany();
 
-    const allowedProjectIds = rawAssignments.map((p) => p.pid);
+    const allowedProjectIds = user.isTempUser ? (user.project_ids || []) : rawAssignments.map((p) => p.pid);
     console.log(`[EPS RBAC] userId=${userId}, rawAssignments:`, rawAssignments);
     console.log(`[EPS RBAC] allowedProjectIds:`, allowedProjectIds);
 

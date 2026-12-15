@@ -5,6 +5,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsEmail,
+  IsBoolean,
+  IsInt,
+  Min,
 } from 'class-validator';
 
 export class CreateTempUserDto {
@@ -45,7 +48,12 @@ export class CreateTempUserDto {
   @IsOptional()
   password?: string;
 
-  @IsString()
+  @IsBoolean()
   @IsOptional()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  sourceAssignmentId?: number;
 }

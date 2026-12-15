@@ -10,7 +10,6 @@ import { PermissionsModule } from '../permissions/permissions.module';
 import { LocalStrategy } from './local.strategy';
 import { ProjectsModule } from '../projects/projects.module';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
-import { Role } from '../roles/role.entity';
 import { AuthOtpChallenge } from './entities/auth-otp-challenge.entity';
 import { EmailDeliveryService } from './email-delivery.service';
 import { SystemSetting } from '../common/entities/system-setting.entity';
@@ -24,7 +23,6 @@ import { SystemSettingsService } from '../common/system-settings.service';
     ProjectsModule,
     TypeOrmModule.forFeature([
       TempUser,
-      Role,
       AuthOtpChallenge,
       SystemSetting,
     ]),

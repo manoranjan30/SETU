@@ -11,6 +11,7 @@ import {
   UserProjectAssignment,
 } from '../projects/entities/user-project-assignment.entity';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
+import { activeVendorGrants } from '../temp-user/vendor-project-access';
 import { User } from '../users/user.entity';
 import { Role } from '../roles/role.entity';
 import {
@@ -292,16 +293,13 @@ export class ReleaseStrategyService {
   }
 
   async getEligibleActors(projectId: number): Promise<EligibleApproverDto[]> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
     const vendorTemplateRoles = await this.roleRepo.find({
       where: { isActive: true } as any,
       order: { tempRoleTemplateId: 'ASC', vendorRoleLevel: 'ASC', name: 'ASC' },
     });
     const templateRoleAliases = new Map<number, Role[]>();
     for (const role of vendorTemplateRoles) {
-      if (!role.tempRoleTemplateId) continue;
+          if (!role.tempRoleTemplateId) continue;
       const current = templateRoleAliases.get(role.tempRoleTemplateId) || [];
       current.push(role);
       templateRoleAliases.set(role.tempRoleTemplateId, current);
@@ -328,8 +326,13 @@ export class ReleaseStrategyService {
     });
 
     const permanentMap = new Map<number, EligibleApproverDto>();
+    const vendorAssignments = new Map<number, Role[]>();
     for (const assignment of assignments) {
       if (!assignment.user?.isActive) continue;
+      if (assignment.user.isTempUser) {
+        vendorAssignments.set(assignment.user.id, assignment.roles || []);
+        continue;
+      }
       const expandedRoles = expandVendorTemplateRoles(assignment.roles || []);
       const existing = permanentMap.get(assignment.user.id);
       const roleIds = expandedRoles.map((role) => role.id);
@@ -382,24 +385,21 @@ export class ReleaseStrategyService {
       relations: ['user', 'vendor', 'workOrder', 'tempRoleTemplate'],
     });
 
-    for (const temp of tempUsers) {
+    const latest = new Map(tempUsers.sort((a, b) => a.id - b.id).map((temp) => [temp.userId, temp]));
+    for (const assignment of latest.values()) {
+      const [temp] = activeVendorGrants([assignment]);
+      if (!temp) continue;
       if (!temp.user?.isActive) continue;
-      if (temp.status !== 'ACTIVE') continue;
-      const expiry = new Date(temp.expiryDate);
-      expiry.setHours(0, 0, 0, 0);
-      if (expiry < today) continue;
-
-      const assigned = permanentMap.get(temp.userId);
-      const roleIds = assigned?.projectRoleIds || [];
       const tempRoleName = temp.tempRoleTemplate?.name || null;
-      const projectRoles = (assigned?.projectRoles || []).map((role) => ({
-        ...role,
-        displayName:
-          role.tempRoleTemplateId === temp.tempRoleTemplateId &&
-          role.vendorRoleLevel
-            ? `${tempRoleName || 'Vendor'} - Vendor Approver ${role.vendorRoleLevel}`
-            : role.displayName,
-      }));
+      const level = temp.vendorApprovalRoleLevel || 1;
+      const projectRoles = (vendorAssignments.get(temp.userId) || [])
+        .filter((role) => role.isActive !== false && role.tempRoleTemplateId === temp.tempRoleTemplateId &&
+          (role.vendorRoleLevel || 1) === level)
+        .map((role) => ({
+          id: role.id, name: role.name, tempRoleTemplateId: role.tempRoleTemplateId,
+          vendorRoleLevel: level, displayName: `${tempRoleName || 'Vendor'} - Vendor Approver ${level}`,
+        }));
+      const roleIds = projectRoles.map((role) => role.id);
       const roleNames = projectRoles.map((role) => role.displayName);
       permanentMap.set(temp.userId, {
         userId: temp.userId,

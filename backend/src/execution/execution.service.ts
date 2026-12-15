@@ -67,6 +67,7 @@ export class ExecutionService {
     entries: any[],
     userId: number,
     autoApprove = false,
+    vendorGrant?: { vendorId: number; workOrderId: number; projectId: number } | null,
   ) {
     const notificationSeeds: Array<{
       projectId: number;
@@ -100,6 +101,12 @@ export class ExecutionService {
               projectId,
           ),
         );
+        if (vendorGrant && (effectiveProjectId !== vendorGrant.projectId ||
+            Number(context.plan.projectId) !== vendorGrant.projectId ||
+            Number(context.plan.vendorId) !== vendorGrant.vendorId ||
+            Number(context.plan.workOrderId ?? context.workOrderItem.workOrder?.id) !== vendorGrant.workOrderId)) {
+          throw new BadRequestException('Progress must belong to the assigned vendor work order in this project.');
+        }
         await this.validatePlanCapacity(
           manager,
           context,

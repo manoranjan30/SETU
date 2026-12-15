@@ -31,10 +31,10 @@ describe('Auth refresh sessions', () => {
     };
     const assignmentService = { getUserAssignments: jest.fn().mockResolvedValue([]) };
     const settings = { getSettingBool: jest.fn() };
-    const temporaryUsers = { findOne: jest.fn() };
+    const temporaryUsers = { find: jest.fn() };
     const service = new AuthService(
       {} as any, { sign: jest.fn().mockReturnValue('access-jwt') } as any,
-      assignmentService as any, temporaryUsers as any, {} as any,
+      assignmentService as any, temporaryUsers as any,
       { manager: { transaction: (callback) => callback(manager) } } as any,
       settings as any, {} as any,
     );
@@ -81,16 +81,18 @@ describe('Auth refresh sessions', () => {
   it('caps temporary sessions at the earlier work-order deadline', async () => {
     const { service, user, temporaryUsers } = setup();
     user.isTempUser = true;
-    temporaryUsers.findOne.mockResolvedValue({
+    temporaryUsers.find.mockResolvedValue([{
+      id: 1, projectId: 10,
       status: 'ACTIVE',
+      tempRoleTemplate: { isActive: true, allowedPermissions: [] },
       expiryDate: new Date(Date.now() + 7200_000),
-      workOrder: { status: 'ACTIVE', orderValidityEnd: new Date(Date.now() + 1800_000) },
-    });
+      workOrder: { projectId: 10, status: 'ACTIVE', orderValidityEnd: new Date(Date.now() + 1800_000) },
+    }]);
     const result = await service.refresh(refreshToken);
     expect(result.expires_in).toBeGreaterThan(0);
     expect(result.expires_in).toBeLessThanOrEqual(1800);
     expect(result.refresh_expires_in).toBe(result.expires_in);
-    temporaryUsers.findOne.mockResolvedValue(null);
+    temporaryUsers.find.mockResolvedValue([]);
     await expect(service.refresh(refreshToken)).rejects.toMatchObject({ status: 401 });
   });
 });

@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
+import { useLocation } from "react-router-dom";
+import api from "../api/axios";
 
 interface User {
   id: number;
@@ -8,6 +10,7 @@ interface User {
   roles: string[];
   permissions: string[];
   project_ids?: number[];
+  projectPermissions?: Record<string, string[]>;
   isTempUser?: boolean;
   vendor?: { id: number; name: string };
 }
@@ -28,6 +31,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const { pathname } = useLocation();
+  const projectId = pathname.match(/\/(?:projects|project)\/(\d+)(?:\/|$)/)?.[1];
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -37,6 +42,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     setIsLoading(false);
   }, []);
+
+  useEffect(() => {
+    if (!user?.isTempUser) return;
+    let current = true;
+    api.get<User>("/auth/profile").then(({ data }) => {
+      if (!current) return;
+      setUser((previous) => previous?.id === data.id ? { ...previous, ...data } : previous);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [user?.id, user?.isTempUser, projectId]);
 
   const login = (token: string, userData: User) => {
     localStorage.setItem("token", token);
@@ -54,6 +69,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const hasPermission = (permission: string) => {
     if (!user) return false;
+    if (user.isTempUser && projectId && user.projectPermissions) {
+      return user.projectPermissions[projectId]?.includes(permission) ?? false;
+    }
     // Optimization: Admin role bypass
     if (user.roles.includes("Admin")) return true;
     return user.permissions.includes(permission);

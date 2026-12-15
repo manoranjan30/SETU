@@ -41,6 +41,10 @@ export class ProjectAssignmentGuard implements CanActivate {
       return false;
     }
 
+    if (user.isTempUser) {
+      return Boolean(user.vendorProjects?.[projectId] && request.vendorProjectId === projectId);
+    }
+
     // 1. Admin Bypass
     // Check both array and string formats for robustness
     if (user.roles?.includes('Admin') || user.role === 'Admin') {

@@ -5,7 +5,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository, In, EntityManager } from 'typeorm';
 import {
   UserProjectAssignment,
   AssignmentStatus,
@@ -40,9 +40,14 @@ export class ProjectAssignmentService {
     scopeType: ProjectScopeType = ProjectScopeType.FULL,
     scopeNodeId?: number,
     performedByUserId?: number,
+    manager?: EntityManager,
   ): Promise<UserProjectAssignment> {
+    const epsRepo = manager?.getRepository(EpsNode) ?? this.epsRepo;
+    const userRepo = manager?.getRepository(User) ?? this.userRepo;
+    const roleRepo = manager?.getRepository(Role) ?? this.roleRepo;
+    const assignmentRepo = manager?.getRepository(UserProjectAssignment) ?? this.assignmentRepo;
     // 1. Validate Project
-    const project = await this.epsRepo.findOneBy({ id: projectId });
+    const project = await epsRepo.findOneBy({ id: projectId });
     if (!project || project.type !== EpsNodeType.PROJECT) {
       throw new BadRequestException(
         'Invalid Project ID or Node is not a Project',
@@ -50,14 +55,14 @@ export class ProjectAssignmentService {
     }
 
     // 2. Validate User & Roles
-    const user = await this.userRepo.findOneBy({ id: userId });
-    const roles = await this.roleRepo.findBy({ id: In(roleIds) });
+    const user = await userRepo.findOneBy({ id: userId });
+    const roles = await roleRepo.findBy({ id: In(roleIds) });
     if (!user) throw new NotFoundException('User not found');
     if (roles.length === 0)
       throw new BadRequestException('At least one valid role must be selected');
 
     // 3. Check existing assignment
-    let assignment = await this.assignmentRepo.findOne({
+    let assignment = await assignmentRepo.findOne({
       where: {
         user: { id: userId },
         project: { id: projectId },
@@ -74,7 +79,7 @@ export class ProjectAssignmentService {
       : null;
 
     if (!assignment) {
-      assignment = this.assignmentRepo.create({
+      assignment = assignmentRepo.create({
         user,
         project,
         roles,
@@ -94,7 +99,7 @@ export class ProjectAssignmentService {
       assignment.status = AssignmentStatus.ACTIVE;
     }
 
-    const saved = await this.assignmentRepo.save(assignment);
+    const saved = await assignmentRepo.save(assignment);
 
     // 4. Audit Log
     if (performedByUserId) {

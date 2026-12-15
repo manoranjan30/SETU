@@ -8,6 +8,9 @@ import {
   Query,
   UseGuards,
   Request,
+  ValidationPipe,
+  ForbiddenException,
+  ParseBoolPipe,
 } from '@nestjs/common';
 import { TempUserService } from './temp-user.service';
 import { CreateTempUserDto } from './dto/create-temp-user.dto';
@@ -23,91 +26,124 @@ export class TempUserController {
 
   @Get('vendors')
   @Permissions('TEMP_USER.CREATE')
-  getVendors(@Query('projectId') projectId: number) {
-    if (!projectId) return [];
+  async getVendors(@Query('projectId') projectId: number, @Request() req) {
+    await this.service.assertProjectAccess(req.user, +projectId);
     return this.service.getVendorsForProject(+projectId);
   }
 
   @Get('work-orders')
   @Permissions('TEMP_USER.CREATE')
-  getWorkOrders(
+  async getWorkOrders(
     @Query('vendorId') vendorId: number,
     @Query('projectId') projectId: number,
+    @Request() req,
   ) {
-    if (!vendorId || !projectId) return [];
+    await this.service.assertProjectAccess(req.user, +projectId);
     return this.service.getWorkOrdersForVendorInProject(+vendorId, +projectId);
+  }
+
+  @Get('import-projects')
+  @Permissions('TEMP_USER.CREATE')
+  importProjects(@Query('projectId') projectId: string, @Request() req) {
+    return this.service.importProjects(req.user, +projectId);
+  }
+
+  @Get('import-candidates')
+  @Permissions('TEMP_USER.CREATE')
+  importCandidates(@Query('projectId') projectId: string, @Query('sourceProjectId') sourceId: string, @Request() req) {
+    return this.service.importCandidates(req.user, +projectId, +sourceId);
+  }
+
+  @Post('match-phone')
+  @Permissions('TEMP_USER.CREATE')
+  matchPhone(@Body() body: { projectId: number; mobile?: string }, @Request() req) {
+    return this.service.matchPhone(req.user, +body.projectId, typeof body.mobile === 'string' ? body.mobile : '');
   }
 
   @Post()
   @Permissions('TEMP_USER.CREATE')
-  create(@Body() dto: CreateTempUserDto, @Request() req) {
-    return this.service.create(dto, req.user.id);
+  create(@Body(new ValidationPipe({ whitelist: true })) dto: CreateTempUserDto, @Request() req) {
+    return this.service.create(dto, req.user);
   }
 
   @Get()
   @Permissions('TEMP_USER.VIEW')
-  findAll(@Query('projectId') projectId: number) {
-    if (!projectId) return [];
+  async findAll(@Query('projectId') projectId: number, @Request() req) {
+    await this.service.assertProjectAccess(req.user, +projectId, 'TEMP_USER.VIEW');
     return this.service.getTempUsersInProject(+projectId);
   }
 
   @Put(':id/suspend')
   @Permissions('TEMP_USER.SUSPEND')
-  suspend(
+  async suspend(
     @Param('id') id: string,
     @Body('reason') reason: string,
     @Request() req,
   ) {
-    return this.service.suspend(+id, reason, req.user.id);
+    await this.service.assertAssignmentAccess(req.user, +id, 'TEMP_USER.SUSPEND');
+    await this.service.suspend(+id, reason, req.user.id);
+    return { success: true };
   }
 
   @Put(':id/reactivate')
   @Permissions('TEMP_USER.SUSPEND') // Usually reactivate requires same perm as suspend
-  reactivate(@Param('id') id: string, @Request() req) {
-    return this.service.reactivate(+id, req.user.id);
+  async reactivate(@Param('id') id: string, @Request() req) {
+    await this.service.assertAssignmentAccess(req.user, +id, 'TEMP_USER.SUSPEND');
+    await this.service.reactivate(+id, req.user.id);
+    return { success: true };
   }
 
   @Put(':id/status')
   @Permissions('TEMP_USER.SUSPEND')
-  updateStatus(
+  async updateStatus(
     @Param('id') id: string,
-    @Body('isActive') isActive: boolean,
+    @Body('isActive', ParseBoolPipe) isActive: boolean,
     @Request() req,
   ) {
-    return this.service.updateStatus(+id, isActive, req.user.id);
+    await this.service.assertAssignmentAccess(req.user, +id, 'TEMP_USER.SUSPEND');
+    await this.service.updateStatus(+id, isActive, req.user.id);
+    return { success: true };
   }
 
   @Put(':id/reset-password')
   @Permissions('TEMP_USER.CREATE') // Same permission as create usually implies editing
-  resetPassword(@Param('id') id: string, @Body('password') password: string) {
+  async resetPassword(@Param('id') id: string, @Body('password') password: string, @Request() req) {
+    if (!req.user.roles?.includes('Admin')) {
+      throw new ForbiddenException('Only a system admin can reset a shared vendor login');
+    }
+    await this.service.assertAssignmentAccess(req.user, +id);
     return this.service.adminResetPassword(+id, password);
   }
 
   @Put(':id/vendor-approval-role')
   @Permissions('TEMP_USER.CREATE')
-  updateVendorApprovalRole(
+  async updateVendorApprovalRole(
     @Param('id') id: string,
     @Body('vendorApprovalRoleLevel') vendorApprovalRoleLevel: number,
     @Request() req,
   ) {
-    return this.service.updateVendorApprovalRoleLevel(
+    await this.service.assertAssignmentAccess(req.user, +id);
+    await this.service.updateVendorApprovalRoleLevel(
       +id,
       +vendorApprovalRoleLevel,
       req.user.id,
     );
+    return { success: true };
   }
 
   @Put(':id/role-template')
   @Permissions('TEMP_USER.CREATE')
-  updateRoleTemplate(
+  async updateRoleTemplate(
     @Param('id') id: string,
     @Body() dto: UpdateTempUserTemplateDto,
     @Request() req,
   ) {
-    return this.service.updateRoleTemplate(
+    await this.service.assertAssignmentAccess(req.user, +id);
+    await this.service.updateRoleTemplate(
       +id,
       +dto.tempRoleTemplateId,
       req.user.id,
     );
+    return { success: true };
   }
 }

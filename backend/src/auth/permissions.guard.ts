@@ -19,10 +19,26 @@ export class PermissionsGuard implements CanActivate {
       return true; // No permissions required
     }
 
-    const { user } = context.switchToHttp().getRequest();
+    const request = context.switchToHttp().getRequest();
+    const { user } = request;
     if (!user) {
       console.log('[PermissionsGuard] No user attached to request');
       return false;
+    }
+
+    if (user.isTempUser) {
+      const projectId = request.vendorProjectId;
+      const permissions = user.projectPermissions?.[projectId] || [];
+      // The attachment handler validates its project after parsing the multipart body.
+      if (/^\/(?:api\/)?quality\/inspections\/attachment-drafts$/.test(request.route?.path || '') &&
+          request.method === 'POST' && !projectId &&
+          Object.values(user.projectPermissions || {}).some((codes: any) => codes.includes('QUALITY.INSPECTION.RAISE'))) {
+        return true;
+      }
+      if (!requiredPermissions.some((code) => permissions.includes(code))) {
+        throw new ForbiddenException('Insufficient permissions in this project');
+      }
+      return true;
     }
 
     // Admin Bypass Logic (Strict Rule)

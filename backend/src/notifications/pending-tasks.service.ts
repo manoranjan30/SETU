@@ -46,6 +46,20 @@ export class PendingTasksService {
     private readonly tempUserRepo: Repository<TempUser>,
   ) {}
 
+  async getVendorPendingTasks(userId: number, projectIds: number[]) {
+    const reports = await Promise.all(projectIds.map((id) => this.getPendingTasks(userId, id)));
+    const count = (key: Exclude<keyof Awaited<ReturnType<PendingTasksService['getPendingTasks']>>, 'items'>) =>
+      reports.reduce((total, report) => total + report[key], 0);
+    return {
+      approvalsCount: count('approvalsCount'), raisedRFIsCount: count('raisedRFIsCount'),
+      obsToCloseCount: count('obsToCloseCount'), vendorObsCount: count('vendorObsCount'),
+      materialApprovalCount: count('materialApprovalCount'), materialTestAlertCount: count('materialTestAlertCount'),
+      cubeTestAlertCount: count('cubeTestAlertCount'), totalCount: count('totalCount'),
+      items: reports.flatMap((report) => report.items)
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+    };
+  }
+
   async getPendingTasks(userId: number, projectId?: number) {
     // 1. RFIs pending my approval (Workflow steps assigned to me)
     const candidatePendingRFIs = await this.stepRepo.find({
@@ -90,7 +104,10 @@ export class PendingTasksService {
     });
 
     // 4. Observations pending my rectification (Vendor check)
-    const tempUser = await this.tempUserRepo.findOneBy({ userId });
+    const tempUser = await this.tempUserRepo.findOne({
+      where: { userId, ...(projectId ? { projectId } : {}), status: 'ACTIVE' },
+      order: { id: 'DESC' },
+    });
     let vendorObservations: ActivityObservation[] = [];
     if (tempUser?.vendorId) {
       vendorObservations = await this.obsRepo.find({

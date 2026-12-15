@@ -25,6 +25,7 @@ import { CreateInspectionDto } from './dto/create-inspection.dto';
 import { Auditable } from '../audit/auditable.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
+import { assertVendorProject } from '../temp-user/vendor-request-project';
 import { Permissions } from '../auth/permissions.decorator';
 import { Res } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
@@ -202,6 +203,7 @@ export class QualityInspectionController {
     if (!Number.isInteger(projectId) || projectId <= 0) {
       throw new BadRequestException('A valid projectId is required.');
     }
+    assertVendorProject(req.user, projectId, 'QUALITY.INSPECTION.RAISE');
     return this.attachmentService.createDraft(
       projectId,
       req.user?.userId || req.user?.id,
@@ -276,7 +278,7 @@ export class QualityInspectionController {
   @Permissions('QUALITY.INSPECTION.RAISE')
   @Auditable('QUALITY', 'RAISE_RFI')
   create(@Body() dto: CreateInspectionDto, @Request() req) {
-    return this.service.create(dto, req.user?.id);
+    return this.service.create(dto, req.user?.id, req.user?.vendorContext);
   }
 
   @Post('expand-go')

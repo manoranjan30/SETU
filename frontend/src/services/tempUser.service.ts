@@ -38,6 +38,15 @@ export interface TempUser {
   suspendedAt?: string;
 }
 
+export interface VendorImportCandidate {
+  id: number;
+  projectId: number;
+  projectName?: string;
+  vendorName?: string;
+  displayName: string;
+  mobile: string;
+}
+
 export const tempUserService = {
   // Templates
   getTemplates: async () => {
@@ -58,6 +67,14 @@ export const tempUserService = {
   },
 
   // Temp Users
+  getImportProjects: async (projectId: number) =>
+    (await api.get<{ id: number; name: string }[]>("/temp-users/import-projects", { params: { projectId } })).data,
+  getImportCandidates: async (projectId: number, sourceProjectId: number) =>
+    (await api.get<VendorImportCandidate[]>("/temp-users/import-candidates", { params: { projectId, sourceProjectId } })).data,
+  matchPhone: async (projectId: number, mobile: string) =>
+    (await api.post<{ status: "none" | "match" | "blocked" | "already-assigned"; candidate?: VendorImportCandidate }>(
+      "/temp-users/match-phone", { projectId, mobile },
+    )).data,
   getVendorsForProject: async (projectId: number) => {
     const res = await api.get(`/temp-users/vendors?projectId=${projectId}`);
     return res.data;

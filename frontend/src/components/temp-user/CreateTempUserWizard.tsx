@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import {
   tempUserService,
   type TempRoleTemplate,
+  type VendorImportCandidate,
 } from "../../services/tempUser.service";
 import { TEMP_USER_ASSIGNABLE_PERMISSIONS } from "../../pages/admin/temp-user-permissions.constants";
 
@@ -9,12 +10,14 @@ interface Props {
   projectId: number;
   onClose: () => void;
   onSuccess: () => void;
+  mode?: "create" | "import";
 }
 
 export const CreateTempUserWizard = ({
   projectId,
   onClose,
   onSuccess,
+  mode = "create",
 }: Props) => {
   const [step, setStep] = useState(1);
   const [vendors, setVendors] = useState<any[]>([]);
@@ -35,6 +38,58 @@ export const CreateTempUserWizard = ({
   });
 
   const [createdPassword, setCreatedPassword] = useState<string | null>(null);
+  const [sourceProjects, setSourceProjects] = useState<{ id: number; name: string }[]>([]);
+  const [sourceProject, setSourceProject] = useState("");
+  const [candidates, setCandidates] = useState<VendorImportCandidate[]>([]);
+  const [selected, setSelected] = useState<VendorImportCandidate | null>(null);
+  const [phoneMatch, setPhoneMatch] = useState<VendorImportCandidate | null>(null);
+  const [phoneStatus, setPhoneStatus] = useState("none");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+
+  useEffect(() => {
+    if (mode !== "import") return;
+    let current = true;
+    tempUserService.getImportProjects(projectId)
+      .then((rows) => { if (current) setSourceProjects(rows); })
+      .catch(() => { if (current) setError("Could not load source projects."); });
+    return () => { current = false; };
+  }, [mode, projectId]);
+
+  useEffect(() => {
+    if (!sourceProject) return;
+    let current = true;
+    setLoadingCandidates(true);
+    tempUserService.getImportCandidates(projectId, Number(sourceProject))
+      .then((rows) => { if (current) setCandidates(rows); })
+      .catch(() => { if (current) setError("Could not load vendor users."); })
+      .finally(() => { if (current) setLoadingCandidates(false); });
+    return () => { current = false; };
+  }, [projectId, sourceProject]);
+
+  useEffect(() => {
+    if (mode === "import" || selected || step !== 2) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      if (form.mobile.replace(/\D/g, "").length < 7) return;
+      tempUserService.matchPhone(projectId, form.mobile).then((result) => {
+        if (current) { setPhoneStatus(result.status); setPhoneMatch(result.candidate ?? null); }
+      }).catch(() => { if (current) setError("Could not check the phone number. Try again before continuing."); });
+    }, 400);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [form.mobile, mode, projectId, selected, step]);
+
+  const selectAccount = (account: VendorImportCandidate | null) => {
+    setSelected(account);
+    setPhoneMatch(null);
+    setPhoneStatus("none");
+    setError("");
+    setForm((previous) => ({
+      ...previous, fullName: account?.displayName || "", mobile: account?.mobile || "",
+      email: "", designation: "", password: "",
+    }));
+  };
 
   // Step 1: Load active vendors
   useEffect(() => {
@@ -61,6 +116,8 @@ export const CreateTempUserWizard = ({
   }, [step]);
 
   const handleCreate = async () => {
+    setBusy(true);
+    setError("");
     try {
       const res = await tempUserService.createTempUser({
         ...form,
@@ -69,12 +126,19 @@ export const CreateTempUserWizard = ({
         projectId: Number(projectId),
         templateId: Number(form.templateId),
         vendorApprovalRoleLevel: form.vendorApprovalRoleLevel,
-        password: form.password || undefined,
+        email: form.email || undefined,
+        password: selected ? undefined : form.password || undefined,
+        sourceAssignmentId: selected?.id,
         isActive: form.isActive,
       });
-      setCreatedPassword(form.password || res.generatedPassword);
+      if (res.imported) onSuccess();
+      else setCreatedPassword(form.password || res.generatedPassword);
     } catch (e: any) {
-      alert(e.response?.data?.message || "Error creating user");
+      const message = e.response?.data?.message;
+      setError(Array.isArray(message) ? message.join(". ") : message || "Could not save the vendor assignment.");
+      if (e.response?.data?.code === "VENDOR_IMPORT_REQUIRED") setStep(2);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -87,7 +151,7 @@ export const CreateTempUserWizard = ({
       <div className="bg-surface-card rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in-up">
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-800 to-indigo-900 px-6 py-4 flex justify-between items-center text-white">
-          <h2 className="text-xl font-bold">Create Temporary Vendor User</h2>
+          <h2 className="text-xl font-bold">{mode === "import" ? "Import Vendor User" : "Create Temporary Vendor User"}</h2>
           {!createdPassword && (
             <button
               onClick={onClose}
@@ -244,10 +308,36 @@ export const CreateTempUserWizard = ({
                     User Details
                   </h3>
                   <p className="text-sm text-text-muted mb-6">
-                    Enter the contractor representative's details. The mobile
-                    number will be their username.
+                    {mode === "import" ? "Choose the vendor account to reuse." : "Enter the contractor representative's details."}
                   </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {mode === "import" && <div className="mb-4 grid gap-3 sm:grid-cols-2">
+                    <label className="grid gap-1 text-sm">Source project
+                      <select className="w-full rounded-lg border border-border-default bg-surface-base p-2" value={sourceProject} onChange={(e) => {
+                        setSourceProject(e.target.value); setCandidates([]); setLoadingCandidates(!!e.target.value); selectAccount(null);
+                      }}><option value="">Select project</option>{sourceProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
+                    </label>
+                    <label className="grid gap-1 text-sm">Vendor user
+                      <select className="w-full rounded-lg border border-border-default bg-surface-base p-2" value={selected?.id || ""} disabled={!sourceProject || loadingCandidates}
+                        onChange={(e) => selectAccount(candidates.find((row) => row.id === Number(e.target.value)) ?? null)}>
+                        <option value="">{loadingCandidates ? "Loading users…" : "Select vendor user"}</option>
+                        {candidates.map((row) => <option key={row.id} value={row.id}>{row.displayName} · {row.mobile}</option>)}
+                      </select>
+                    </label>
+                    {sourceProject && !loadingCandidates && !candidates.length && <p className="text-sm text-text-muted">No reusable vendor accounts in this project.</p>}
+                  </div>}
+                  {selected && <div className="mb-4 rounded-lg border border-border-default bg-surface-base p-3 text-sm">
+                    <strong>{selected.displayName}</strong> · {selected.mobile}
+                    <p>{[selected.projectName, selected.vendorName].filter(Boolean).join(" · ")}</p>
+                    <p>The existing login and password will stay unchanged.</p>
+                    {mode === "create" && <button type="button" className="mt-2 text-secondary underline" onClick={() => selectAccount(null)}>Use a different phone number</button>}
+                  </div>}
+                  {phoneMatch && <div className="mb-4 rounded-lg border border-border-default bg-surface-base p-3 text-sm" role="status">
+                    <p>This number belongs to {phoneMatch.displayName} in {phoneMatch.projectName}. Import this account?</p>
+                    <button type="button" className="mt-2 rounded-lg bg-secondary px-3 py-2 text-white" onClick={() => selectAccount(phoneMatch)}>Confirm Import</button>
+                  </div>}
+                  {phoneStatus === "already-assigned" && <p role="alert" className="mb-3 text-sm text-error">This account is already assigned to this project.</p>}
+                  {phoneStatus === "blocked" && <p role="alert" className="mb-3 text-sm text-error">This phone number cannot be reused. Contact an administrator.</p>}
+                  {mode === "create" && !selected && <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-text-secondary mb-1">
                         Full Name *
@@ -269,9 +359,12 @@ export const CreateTempUserWizard = ({
                       <input
                         type="text"
                         value={form.mobile}
-                        onChange={(e) =>
-                          setForm({ ...form, mobile: e.target.value })
-                        }
+                        onChange={(e) => {
+                          setPhoneStatus("none");
+                          setPhoneMatch(null);
+                          setError("");
+                          setForm({ ...form, mobile: e.target.value });
+                        }}
                         className="w-full rounded-lg border-border-strong shadow-sm focus:border-secondary focus:ring-secondary font-mono"
                         placeholder="+91..."
                       />
@@ -307,7 +400,7 @@ export const CreateTempUserWizard = ({
                         placeholder="john@vendor.com"
                       />
                     </div>
-                  </div>
+                  </div>}
 
                   <div className="pt-4 border-t border-border-subtle grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="md:col-span-2">
@@ -315,7 +408,7 @@ export const CreateTempUserWizard = ({
                         Security & Status
                       </h4>
                     </div>
-                    <div>
+                    {!selected && mode === "create" && <div>
                       <label className="block text-sm font-medium text-text-secondary mb-1">
                         Set Manual Password (Optional)
                       </label>
@@ -328,7 +421,7 @@ export const CreateTempUserWizard = ({
                         className="w-full rounded-lg border-border-strong shadow-sm focus:border-secondary focus:ring-secondary"
                         placeholder="Leave blank for auto-generate"
                       />
-                    </div>
+                    </div>}
                     <div className="flex items-center gap-3">
                       <input
                         id="isActive"
@@ -515,14 +608,15 @@ export const CreateTempUserWizard = ({
                         clipRule="evenodd"
                       ></path>
                     </svg>
-                    A temporary password will be shown on the next screen. You
-                    must safely copy it now, it will not be displayed again.
+                    {selected ? "The existing login will be reused. Only the selected destination project access will be added." :
+                      "A temporary password will be shown on the next screen and will not be displayed again."}
                   </div>
                 </div>
               )}
             </div>
 
             {/* Footer buttons */}
+            {error && <p role="alert" className="px-6 py-2 text-sm text-error">{error}</p>}
             <div className="px-6 py-4 bg-surface-base border-t border-border-subtle flex justify-between items-center rounded-b-2xl">
               <button
                 onClick={() => (step > 1 ? setStep(step - 1) : onClose())}
@@ -533,17 +627,28 @@ export const CreateTempUserWizard = ({
 
               <button
                 disabled={
+                  busy ||
                   (step === 1 && (!form.vendorId || !form.workOrderId)) ||
-                  (step === 2 && (!form.fullName || !form.mobile)) ||
+                  (step === 2 && (!form.fullName || !form.mobile || (mode === "import" && !selected) || phoneStatus !== "none")) ||
                   (step === 3 && !form.templateId)
                 }
-                onClick={() => {
+                onClick={async () => {
+                  if (step === 2 && !selected) {
+                    setBusy(true); setError("");
+                    try {
+                      const result = await tempUserService.matchPhone(projectId, form.mobile);
+                      setPhoneStatus(result.status); setPhoneMatch(result.candidate ?? null);
+                      if (result.status !== "none") return;
+                    } catch {
+                      setError("Could not check the phone number. Try again."); return;
+                    } finally { setBusy(false); }
+                  }
                   if (step < 4) setStep(step + 1);
-                  else handleCreate();
+                  else void handleCreate();
                 }}
                 className="bg-secondary hover:bg-secondary-dark disabled:bg-indigo-300 text-white font-medium py-2.5 px-8 rounded-xl shadow-md transition-all flex items-center"
               >
-                {step < 4 ? "Continue →" : "Generate User & Password"}
+                {step < 4 ? "Continue →" : selected ? "Import into Project" : "Generate User & Password"}
               </button>
             </div>
           </>
