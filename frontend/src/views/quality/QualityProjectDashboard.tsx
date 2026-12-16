@@ -36,6 +36,7 @@ import InspectionRequestPage from "./InspectionRequestPage";
 import QualityApprovalsPage from "./QualityApprovalsPage";
 import ActivityListsPage from "./ActivityListsPage";
 import QualityObservationNcr from "./subviews/QualityObservationNcr";
+import ProjectRegisterReports, { canViewRegisterReports } from "../reports/ProjectRegisterReports";
 
 const QualityProjectDashboard = () => {
   const { projectId } = useParams();
@@ -198,6 +199,7 @@ const QualityProjectDashboard = () => {
       icon: FileText,
       visible: hasPermission(PermissionCode.QUALITY_DOCUMENT_READ),
     },
+    { id: "reports", label: "Reports", icon: FileText, visible: canViewRegisterReports("quality", hasPermission) },
   ];
   const visibleTabs = tabs.filter((tab) => tab.visible);
 
@@ -315,6 +317,8 @@ const QualityProjectDashboard = () => {
         return <QualityAudit projectId={numericProjectId} />;
       case "documents":
         return <QualityDocuments projectId={numericProjectId} />;
+      case "reports":
+        return <ProjectRegisterReports key={numericProjectId} projectId={String(numericProjectId)} module="quality" />;
       default:
         return <QualityOverview projectId={numericProjectId} />;
     }

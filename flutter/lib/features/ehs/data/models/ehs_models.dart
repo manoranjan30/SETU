@@ -507,7 +507,10 @@ class EhsIncident extends Equatable {
       hospitalVisit: json['hospitalVisit'] as bool? ?? false,
       // daysLost may come as a number — convert to int safely.
       daysLost: (json['daysLost'] as num?)?.toInt() ?? 0,
-      photoUrls: parseList(json['photoUrls']),
+      photoUrls: parseList(json['photoUrls'])
+          .where((u) => u.isNotEmpty)
+          .map((u) => u.startsWith('file://') ? u : ApiEndpoints.resolveUrl(u))
+          .toList(),
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
     );

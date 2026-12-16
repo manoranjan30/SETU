@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
+import 'package:setu_mobile/core/media/photo_cache_manager.dart';
 
 /// Photos captured offline are stored as `file://` paths until the sync
 /// queue uploads them — those must render via the local filesystem, not
@@ -55,6 +56,8 @@ class PhotoGalleryStrip extends StatelessWidget {
                     )
                   : CachedNetworkImage(
                       imageUrl: urls[i],
+                      // Same store the offline download fills.
+                      cacheManager: SetuPhotoCacheManager(),
                       width: thumbSize,
                       height: thumbSize,
                       fit: BoxFit.cover,
@@ -153,7 +156,8 @@ class _FullscreenGalleryState extends State<_FullscreenGallery> {
         builder: (_, i) => PhotoViewGalleryPageOptions(
           imageProvider: _isLocalFile(widget.urls[i])
               ? FileImage(File(_filePath(widget.urls[i]))) as ImageProvider
-              : CachedNetworkImageProvider(widget.urls[i]),
+              : CachedNetworkImageProvider(widget.urls[i],
+                  cacheManager: SetuPhotoCacheManager()),
           minScale: PhotoViewComputedScale.contained,
           maxScale: PhotoViewComputedScale.covered * 3,
           heroAttributes: PhotoViewHeroAttributes(tag: 'photo_${widget.urls[i]}'),

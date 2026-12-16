@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:setu_mobile/core/api/api_endpoints.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/media/full_screen_photo_viewer.dart';
+import 'package:setu_mobile/core/media/photo_cache_manager.dart';
 import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 import 'package:setu_mobile/features/quality/data/models/rfi_attachment.dart';
 import 'package:setu_mobile/injection_container.dart';
@@ -268,6 +269,8 @@ class _AttachmentTile extends StatelessWidget {
                   )
                 : CachedNetworkImage(
                     imageUrl: ApiEndpoints.resolveUrl(attachment.previewUrl),
+                    // Same store the offline download fills.
+                    cacheManager: SetuPhotoCacheManager(),
                     width: 72, height: 72,
                     fit: BoxFit.cover,
                     placeholder: (_, __) => Container(

@@ -14,9 +14,12 @@ import {
   Truck,
   UserCheck,
   Eye,
+  FileText,
 } from "lucide-react";
 import api from "../../api/axios";
 import { useTheme } from "../../context/ThemeContext";
+import { useAuth } from "../../context/AuthContext";
+import ProjectRegisterReports, { canViewRegisterReports } from "../reports/ProjectRegisterReports";
 import "./ehs-register-clean.css";
 
 // Sub-views
@@ -35,6 +38,8 @@ import EhsCompetency from "./subviews/EhsCompetency";
 const EhsProjectDashboard = () => {
   const { projectId } = useParams();
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const showReports = canViewRegisterReports("ehs", hasPermission);
   const { cleanDashboard: cleanEnabled } = useTheme();
   const [project, setProject] = useState<any>(null);
   const [activeTab, setActiveTab] = useState("overview");
@@ -91,6 +96,7 @@ const EhsProjectDashboard = () => {
     { id: "incidents", label: "Incidents", icon: Activity },
     { id: "vehicle", label: "Vehicle", icon: Truck },
     { id: "competency", label: "Competency", icon: UserCheck },
+    ...(showReports ? [{ id: "reports", label: "Reports", icon: FileText }] : []),
   ];
 
   return (
@@ -189,6 +195,9 @@ const EhsProjectDashboard = () => {
           )}
           {activeTab === "competency" && (
             <EhsCompetency projectId={Number(projectId)} />
+          )}
+          {activeTab === "reports" && showReports && projectId && (
+            <ProjectRegisterReports key={projectId} projectId={projectId} module="ehs" />
           )}
         </div>
       </div>

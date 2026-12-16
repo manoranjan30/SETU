@@ -5,6 +5,7 @@ import 'package:setu_mobile/core/widgets/offline_banner.dart';
 import 'package:setu_mobile/features/ehs/data/models/ehs_models.dart';
 import 'package:setu_mobile/features/ehs/presentation/bloc/ehs_incident_bloc.dart';
 import 'package:setu_mobile/shared/widgets/paginated_list_view.dart';
+import 'package:setu_mobile/shared/widgets/photo_gallery_strip.dart';
 import 'package:setu_mobile/shared/widgets/sync_status_banner.dart';
 import 'package:setu_mobile/features/projects/presentation/widgets/breadcrumb_widget.dart'
     as widgets;
@@ -325,6 +326,11 @@ class _IncidentCard extends StatelessWidget {
                 ],
               ],
             ),
+            // Incident photos — served from the offline photo cache too.
+            if (incident.photoUrls.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              PhotoGalleryStrip(urls: incident.photoUrls, thumbSize: 56),
+            ],
           ],
         ),
       ),

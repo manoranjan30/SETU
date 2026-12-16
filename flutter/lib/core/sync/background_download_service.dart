@@ -343,16 +343,11 @@ class BackgroundDownloadService {
       // data in SQLite, so the footprint of a re-download is the same as the
       // first download and should NOT be accumulated on top of prior runs.
       var bytesUsed = 0;
-
-      // Cap guard: if the previous completed run already saturated storage, bail.
-      // This prevents a full download attempt when we know storage is full,
-      // even before hitting the network.
-      final prevBytes = prefs.getInt(prefTotalBytes) ?? 0;
-      if (prevBytes >= maxStorageBytes) {
-        _emit(DownloadProgress(
-            status: DownloadStatus.capReached, bytesUsed: prevBytes));
-        return;
-      }
+      // No "previous run was full → skip" guard: photo downloads are a
+      // one-time cost (cached photos are skipped and add 0 bytes next run),
+      // so a run that hit the cap must not block every later refresh —
+      // that froze offline data permanently. The per-run cap below still
+      // bounds each run, and data steps run before photo steps.
 
       // P1: Refresh EPS/project list (~2 MB).
       // Always downloaded first because every other feature depends on the
@@ -511,6 +506,17 @@ class BackgroundDownloadService {
             stepLabel: 'Observation photos…',
             bytesUsed: bytesUsed));
         bytesUsed += await _preCacheObservationPhotos(bytesUsed);
+      }
+
+      if (bytesUsed < maxStorageBytes) {
+        // P14: Checklist (RFI) evidence — checklist observation photos,
+        // their closure evidence and image attachments — plus EHS incident
+        // photos, from the inspection details / incidents cached above.
+        _emit(DownloadProgress(
+            status: DownloadStatus.downloading,
+            stepLabel: 'Checklist & incident photos…',
+            bytesUsed: bytesUsed));
+        bytesUsed += await _preCacheInspectionAndIncidentPhotos(bytesUsed);
       }
 
       // Persist the final byte count so the cap guard works on the next run,
@@ -877,7 +883,10 @@ class BackgroundDownloadService {
   /// then fetches detail for up to [_maxInspectionDetails] per project.
   /// Each result is stored under [inspectionDetailKey] in SharedPreferences.
   Future<int> _downloadInspectionDetails(int alreadyUsedBytes) async {
-    const maxPerProject = 20;
+    // Was 20 — older RFIs couldn't be opened offline. Unchanged ones are
+    // skipped by fingerprint, so after the first run only new/changed
+    // inspections cost network calls.
+    const maxPerProject = 300;
     try {
       final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
@@ -942,62 +951,191 @@ class BackgroundDownloadService {
     try {
       final cacheManager = SetuPhotoCacheManager();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
-      int totalBytes = 0;
-      int photoCount = 0;
-      const maxPhotos = 100;
-
+      final allRaw = <String>[];
       for (final projectId in projectIds) {
-        // Collect all cached observations (quality + EHS) for this project.
         final qualityObs =
             await _database.getCachedQualitySiteObs(projectId, null);
         final ehsObs = await _database.getCachedEhsSiteObs(projectId, null);
+        allRaw
+          ..addAll(qualityObs.map((o) => o.rawData))
+          ..addAll(ehsObs.map((o) => o.rawData));
+      }
+      final urls = observationPhotoUrls(allRaw);
 
-        final allRaw = [
-          ...qualityObs.map((o) => o.rawData),
-          ...ehsObs.map((o) => o.rawData),
-        ];
-
-        for (final rawJson in allRaw) {
-          if (photoCount >= maxPhotos) return totalBytes;
-          try {
-            final data = jsonDecode(rawJson) as Map<String, dynamic>;
-            final photos = data['photos'];
-            if (photos is! List) continue;
-            for (final photo in photos) {
-              if (photoCount >= maxPhotos) return totalBytes;
-              String? url;
-              if (photo is String) {
-                url = photo;
-              } else if (photo is Map<String, dynamic>) {
-                url = photo['url'] as String? ?? photo['photoUrl'] as String?;
-              }
-              if (url == null || url.isEmpty) continue;
-              // Smart: photos never change once uploaded — skip any already
-              // in the photo cache instead of downloading it every run.
-              try {
-                if (await cacheManager.getFileFromCache(url) != null) continue;
-              } catch (_) {}
-              // Download into cache — failures are silently swallowed.
-              try {
-                final file = await cacheManager.downloadFile(url);
-                totalBytes += await file.file.length();
-                photoCount++;
-              } catch (_) {
-                // URL may be expired or unreachable — skip silently.
-              }
-              if (alreadyUsedBytes + totalBytes >= maxStorageBytes) {
-                return totalBytes;
-              }
-            }
-          } catch (_) {
-            // Malformed rawData — skip this observation.
-          }
+      int totalBytes = 0;
+      int fetched = 0;
+      for (final url in urls) {
+        if (fetched >= maxObservationPhotosPerRun) break;
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
+        // Smart: photos never change once uploaded — skip cached ones.
+        try {
+          if (await cacheManager.getFileFromCache(url) != null) continue;
+        } catch (_) {}
+        try {
+          final file = await cacheManager.downloadFile(url);
+          totalBytes += await file.file.length();
+          fetched++;
+        } catch (_) {
+          // Missing/unreachable file — try again next run.
         }
       }
+      _log.i('BackgroundDownload: observation photos — $fetched new of ${urls.length}');
       return totalBytes;
     } catch (_) {
       return 0;
     }
+  }
+
+  static const maxObservationPhotosPerRun = 600;
+  static const maxInspectionPhotosPerRun = 600;
+
+  /// Downloads checklist evidence + incident photos into the shared photo
+  /// cache. URLs come from what was cached in P10/P12b.
+  Future<int> _preCacheInspectionAndIncidentPhotos(int alreadyUsedBytes) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final projectIds = await _database.selectOnlyDistinctProjectIds();
+      final details = <String>[];
+      final incidents = <String>[];
+      for (final projectId in projectIds) {
+        final list = prefs.getString(qualityInspectionsKey(projectId));
+        if (list != null) {
+          try {
+            for (final i in (jsonDecode(list) as List<dynamic>)
+                .whereType<Map<String, dynamic>>()) {
+              final id = i['id'];
+              final d = id is int ? prefs.getString(inspectionDetailKey(id)) : null;
+              if (d != null) details.add(d);
+            }
+          } catch (_) {}
+        }
+        final inc = prefs.getString(ehsIncidentsKey(projectId));
+        if (inc != null) incidents.add(inc);
+      }
+      final urls = <String>{
+        ...inspectionPhotoUrls(details),
+        ...incidentPhotoUrls(incidents),
+      }.toList();
+
+      final cacheManager = SetuPhotoCacheManager();
+      int totalBytes = 0;
+      int fetched = 0;
+      for (final url in urls) {
+        if (fetched >= maxInspectionPhotosPerRun) break;
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
+        try {
+          if (await cacheManager.getFileFromCache(url) != null) continue;
+        } catch (_) {}
+        try {
+          final file = await cacheManager.downloadFile(url);
+          totalBytes += await file.file.length();
+          fetched++;
+        } catch (_) {}
+      }
+      _log.i('BackgroundDownload: checklist/incident photos — $fetched new of ${urls.length}');
+      return totalBytes;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static String? _serverUrl(dynamic v) {
+    if (v is! String || v.isEmpty || v.startsWith('file://')) return null;
+    return ApiEndpoints.resolveUrl(v);
+  }
+
+  /// From cached inspection-detail blobs (`{detail, observations,
+  /// workflow}`): observation `photos` + `closureEvidence`, and image
+  /// attachments' preview URL (annotated copy if any) — matching what
+  /// ObservationCard and AttachmentGrid display.
+  static List<String> inspectionPhotoUrls(Iterable<String> detailJson) {
+    final out = <String>{};
+    for (final raw in detailJson) {
+      Map<String, dynamic> blob;
+      try {
+        blob = jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        continue;
+      }
+      final obs = blob['observations'];
+      if (obs is List) {
+        for (final o in obs.whereType<Map<String, dynamic>>()) {
+          for (final key in ['photos', 'closureEvidence']) {
+            final l = o[key];
+            if (l is! List) continue;
+            for (final p in l) {
+              final u = _serverUrl(p?.toString());
+              if (u != null) out.add(u);
+            }
+          }
+        }
+      }
+      final detail = blob['detail'];
+      final atts = detail is Map ? detail['attachments'] : null;
+      if (atts is List) {
+        for (final a in atts.whereType<Map<String, dynamic>>()) {
+          final name = (a['originalName'] as String? ?? '').toLowerCase();
+          final mime = a['mimeType'] as String? ?? '';
+          if (mime == 'application/pdf' || name.endsWith('.pdf')) continue;
+          final u = _serverUrl(a['annotatedUrl'] ?? a['originalUrl']);
+          if (u != null) out.add(u);
+        }
+      }
+    }
+    return out.toList();
+  }
+
+  /// `photoUrls` of every cached EHS incident list.
+  static List<String> incidentPhotoUrls(Iterable<String> incidentListsJson) {
+    final out = <String>{};
+    for (final raw in incidentListsJson) {
+      try {
+        for (final i in (jsonDecode(raw) as List<dynamic>)
+            .whereType<Map<String, dynamic>>()) {
+          final l = i['photoUrls'];
+          if (l is! List) continue;
+          for (final p in l) {
+            final u = _serverUrl(p?.toString());
+            if (u != null) out.add(u);
+          }
+        }
+      } catch (_) {}
+    }
+    return out.toList();
+  }
+
+  /// Resolved server URLs of the raised + rectification photos in cached
+  /// site observations ([rawJson] = the stored API rows). Uses the same
+  /// field names and URL resolution as the observation models, so the
+  /// cache keys match what the detail screens load.
+  static List<String> observationPhotoUrls(Iterable<String> rawJson) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in rawJson) {
+      Map<String, dynamic> data;
+      try {
+        data = jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        continue;
+      }
+      for (final list in [
+        data['photoUrls'] ?? data['photos'],
+        data['rectificationPhotoUrls'] ?? data['rectificationPhotos'],
+      ]) {
+        if (list is! List) continue;
+        for (final p in list) {
+          final u = p is String
+              ? p
+              : p is Map
+                  ? (p['url'] ?? p['photoUrl'] ?? p['fileUrl']) as String?
+                  : null;
+          if (u == null || u.isEmpty || u.startsWith('file://')) continue;
+          final url = ApiEndpoints.resolveUrl(u);
+          if (seen.add(url)) out.add(url);
+        }
+      }
+    }
+    return out;
   }
 
   // ---- Change detection ("smart" download) -------------------------------
