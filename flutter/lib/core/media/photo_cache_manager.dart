@@ -28,6 +28,6 @@ class SetuPhotoCacheManager extends CacheManager with ImageCacheManager {
       : super(Config(
           _cacheKey,
           stalePeriod: const Duration(days: 30),
-          maxNrOfCacheObjects: 3000,
+          maxNrOfCacheObjects: 6000,
         ));
 }

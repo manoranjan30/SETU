@@ -18,6 +18,8 @@ import { AdminIssueTrackerController } from './admin-issue-tracker.controller';
 import { PlanningModule } from '../planning/planning.module';
 import { User } from '../users/user.entity';
 import { EpsNode } from '../eps/eps.entity';
+import { ProjectRegisterReportsController } from './project-register-reports.controller';
+import { ProjectRegisterReportsService } from './project-register-reports.service';
 
 @Module({
   imports: [
@@ -37,12 +39,14 @@ import { EpsNode } from '../eps/eps.entity';
     ApprovalRuntimeService,
     ExportPresetService,
     ExportHistoryService,
+    ProjectRegisterReportsService,
   ],
   controllers: [
     TableViewController,
     SystemSettingsController,
     ExportPresetController,
     ExportHistoryController,
+    ProjectRegisterReportsController,
     UploadController,
     AdminIssueTrackerController,
   ],

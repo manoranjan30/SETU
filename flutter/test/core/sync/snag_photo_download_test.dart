@@ -38,4 +38,40 @@ void main() {
       '/uploads/old.jpg',
     ]);
   });
+
+  test('observationPhotoUrls: raised + rectification photos, resolved like the models', () {
+    final urls = BackgroundDownloadService.observationPhotoUrls([
+      '{"photoUrls":["/uploads/a.jpg","file:///local.jpg"],'
+          '"rectificationPhotoUrls":["/uploads/r.jpg"]}',
+      '{"photos":[{"url":"/uploads/b.jpg"}],"rectificationPhotos":["/uploads/a.jpg"]}',
+      'not json',
+    ]);
+    expect(urls, hasLength(3));
+    expect(urls[0], endsWith('/uploads/a.jpg'));
+    expect(urls[1], endsWith('/uploads/r.jpg'));
+    expect(urls[2], endsWith('/uploads/b.jpg'));
+    expect(urls.every((u) => u.startsWith('http')), isTrue);
+  });
+
+  test('inspectionPhotoUrls: observation photos, closure evidence, image attachments only', () {
+    final urls = BackgroundDownloadService.inspectionPhotoUrls([
+      '{"detail":{"attachments":['
+          '{"originalName":"d.pdf","mimeType":"application/pdf","originalUrl":"/uploads/d.pdf"},'
+          '{"originalName":"m.jpg","mimeType":"image/jpeg","originalUrl":"/uploads/m.jpg","annotatedUrl":"/uploads/m_a.jpg"}]},'
+          '"observations":[{"photos":["/uploads/o.jpg","file:///x.jpg"],"closureEvidence":["/uploads/c.jpg"]}],'
+          '"workflow":{}}',
+    ]);
+    expect(urls, hasLength(3));
+    expect(urls.any((u) => u.endsWith('/uploads/o.jpg')), isTrue);
+    expect(urls.any((u) => u.endsWith('/uploads/c.jpg')), isTrue);
+    expect(urls.any((u) => u.endsWith('/uploads/m_a.jpg')), isTrue);
+  });
+
+  test('incidentPhotoUrls: resolves and dedupes', () {
+    final urls = BackgroundDownloadService.incidentPhotoUrls([
+      '[{"photoUrls":["/uploads/i.jpg","/uploads/i.jpg"]},{"photoUrls":null}]',
+    ]);
+    expect(urls, hasLength(1));
+    expect(urls.single, endsWith('/uploads/i.jpg'));
+  });
 }
