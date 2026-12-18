@@ -1805,6 +1805,35 @@
 }
 
 .mobile-project-row svg { color: var(--field-link); }
+.mobile-project-row.mobile-field-row {
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  text-align: start;
+}
+.mobile-field-row-label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.mobile-field-row-label small,
+.mobile-field-facts dt {
+  color: var(--field-muted);
+}
+.mobile-field-row .mobile-chip {
+  max-width: 16ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mobile-field-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+.mobile-field-facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
 .mobile-app .mobile-module-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .mobile-app .mobile-section-title:has(+ .mobile-module-list) { margin: 0; }
 

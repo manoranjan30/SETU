@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, FileSpreadsheet, FileText, Search } from "lu
 import api from "../../api/axios";
 import { useAuth } from "../../context/AuthContext";
 import { downloadBlob } from "../../utils/file-download.utils";
+import { displayDateTime } from "../../utils/display-date";
 
 type ReportModule = "ehs" | "quality";
 const catalog: Record<ReportModule, [string, string, string, string][]> = {
@@ -90,7 +91,7 @@ export default function ProjectRegisterReports({ projectId, module }: { projectI
     try {
       const response = await api.get<Blob>(endpoint, { params: { ...params, format, page: undefined }, responseType: "blob" });
       const filename = /filename="([^"]+)"/.exec(String(response.headers["content-disposition"] || ""))?.[1];
-      const istStamp = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 19).replace(/:/g, "").replace("T", "_");
+      const istStamp = displayDateTime(new Date()).replace(" ", "_").replace(/:/g, "");
       downloadBlob(response.data, filename || `${reportId}_project-${projectId}_${istStamp}-IST.${format}`);
     } catch (error) {
       const data = (error as { response?: { data?: unknown } })?.response?.data;
@@ -147,7 +148,7 @@ export default function ProjectRegisterReports({ projectId, module }: { projectI
     {preview && <div className="space-y-3">
       <div className="flex flex-wrap justify-between gap-2 text-sm text-text-muted">
         <span>{preview.title}</span>
-        <span>Preview generated {new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Kolkata" }).format(new Date(preview.generatedAt))} IST</span>
+        <span>Preview generated {displayDateTime(preview.generatedAt)} IST</span>
       </div>
       <div className="max-w-full overflow-auto rounded-md border border-border-default">
         <table className="w-full text-left text-sm">

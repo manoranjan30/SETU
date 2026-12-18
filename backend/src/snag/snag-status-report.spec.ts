@@ -65,7 +65,7 @@ describe('F-QA-09 snag status report', () => {
       expect(labels).toEqual(expect.arrayContaining([
         'Raised by / at', 'Rectified by / at', 'Closed by / at',
         'Raising Checker', 'Rectifier', 'Closing Checker',
-        '2026-12-14 04:30:00 UTC', '2026-12-14 05:30:00 UTC', '2026-12-14 06:30:00 UTC',
+        '14-12-2026 04:30:00 UTC', '14-12-2026 05:30:00 UTC', '14-12-2026 06:30:00 UTC',
         'Previous attempt: Previous Rectifier', 'Rejected by: Review Checker',
       ]));
       const images = pdf.context.enumerateIndirectObjects().filter(([, object]) =>

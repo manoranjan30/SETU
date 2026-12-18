@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import React, { useState, useEffect } from "react";
 import {
   Plus,
@@ -139,7 +140,7 @@ const EhsIncidents: React.FC<Props> = ({ projectId }) => {
                       {inc.incidentType}
                     </span>
                     <span className="text-sm font-bold text-text-primary">
-                      {new Date(inc.incidentDate).toLocaleDateString()}
+                      {displayDate(inc.incidentDate)}
                     </span>
                   </div>
                 </td>

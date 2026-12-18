@@ -7,6 +7,7 @@ import { expandPermissions } from '../auth/permission-config';
 import { User } from '../users/user.entity';
 import { AssignmentStatus, ProjectScopeType, UserProjectAssignment } from '../projects/entities/user-project-assignment.entity';
 import { registerReports } from './project-register-reports.catalog';
+import { ehsExpiryStatusSql, ehsReportingDay } from '../ehs/ehs-expiry-status';
 
 type Cell = string | number | null;
 type Filters = { from?: string; to?: string; q?: string; page?: string };
@@ -21,6 +22,8 @@ const india = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
+const dateLabel = (iso: string) => iso.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3-$2-$1');
+const dateTimeLabel = (date: Date) => india.format(date).replace(/\//g, '-');
 
 function parseDate(date?: string) {
   if (!date) return '';
@@ -37,7 +40,8 @@ function timestampBoundary(date: string, next: boolean) {
 
 function cellValue(value: unknown, kind?: string): Cell {
   if (value == null || value === '') return null;
-  if (value instanceof Date) return india.format(value);
+  if (value instanceof Date) return dateTimeLabel(value);
+  if (kind === 'date' && typeof value === 'string') return dateLabel(value);
   if (kind === 'number') {
     const n = Number(value);
     if (Number.isFinite(n)) return n;
@@ -49,8 +53,8 @@ function cellValue(value: unknown, kind?: string): Cell {
 function metadata(report: RegisterSnapshot) {
   return [
     ['Project', report.project], ['Report', report.title],
-    ['Generated (IST)', india.format(new Date(report.generatedAt))],
-    ['Date filter', `${report.dateLabel}: ${report.from || 'Any'} to ${report.to || 'Any'}`],
+    ['Generated (IST)', dateTimeLabel(new Date(report.generatedAt))],
+    ['Date filter', `${report.dateLabel}: ${dateLabel(report.from) || 'Any'} to ${dateLabel(report.to) || 'Any'}`],
     ['Search', report.q || 'None'], ['Rows', report.total],
   ];
 }
@@ -87,8 +91,8 @@ export async function registerPdf(report: RegisterSnapshot): Promise<Buffer> {
   const heading = () => {
     page++;
     doc.fillColor('#152731').font('Helvetica-Bold').fontSize(16).text(report.title, left, 32, { width: totalWidth });
-    doc.font('Helvetica').fontSize(9).text(`${report.project}  |  Generated: ${india.format(new Date(report.generatedAt))} IST  |  Page ${page}`, { width: totalWidth });
-    doc.fontSize(8).text(`${report.dateLabel}: ${report.from || 'Any'} to ${report.to || 'Any'}  |  Rows: ${report.total}`, { width: totalWidth });
+    doc.font('Helvetica').fontSize(9).text(`${report.project}  |  Generated: ${dateTimeLabel(new Date(report.generatedAt))} IST  |  Page ${page}`, { width: totalWidth });
+    doc.fontSize(8).text(`${report.dateLabel}: ${dateLabel(report.from) || 'Any'} to ${dateLabel(report.to) || 'Any'}  |  Rows: ${report.total}`, { width: totalWidth });
     if (report.q) doc.text(`Search: ${report.q}`, { width: totalWidth });
     y = doc.y + 10;
     doc.font('Helvetica-Bold').fontSize(8);
@@ -183,6 +187,8 @@ export class ProjectRegisterReportsService {
     const page = Math.max(1, Math.min(1_000_000, Math.trunc(Number(filters.page) || 1)));
     const repo = this.db.getRepository(config.entity);
     const query = repo.createQueryBuilder('record');
+    const generatedAt = new Date();
+    query.setParameter('ehsAsOf', ehsReportingDay(generatedAt));
     Object.entries(config.joins || {}).forEach(([alias, relation]) => query.leftJoin(relation, alias));
     query.where(config.joins?.list ? 'list.projectId = :projectId' : 'record.projectId = :projectId', { projectId });
     if (config.where) query.andWhere(config.where);
@@ -193,6 +199,8 @@ export class ProjectRegisterReportsService {
     if (from) query.andWhere(`${dateRangeColumn} >= :from`, { from: timestamp ? timestampBoundary(from, false) : from });
     if (to) query.andWhere(`${dateRangeColumn} ${timestamp ? '<' : '<='} :to`, { to: timestamp ? timestampBoundary(to, true) : to });
     const columns = config.columns.map(([, field, kind]) => {
+      if (field === '$expiryStatus') return ehsExpiryStatusSql('record', id === 'ehs-machinery');
+      if (field === '$siteStatus') return "CASE WHEN record.isActive IS FALSE THEN 'Inactive' ELSE 'Active' END";
       const names = field.split('|').map((part) => part.includes('.') ? part : `record.${part}`);
       if (names.length > 1) return `COALESCE(${names.map((name) => `NULLIF(${name}, '')`).join(', ')})`;
       const name = names[0];
@@ -211,7 +219,7 @@ export class ProjectRegisterReportsService {
     const records = await query.getRawMany<Record<string, unknown>>();
     if (full && records.length > maxExport) throw new BadRequestException('This report exceeds 10,000 rows. Narrow the filters before downloading.');
     return {
-      title: config.title, project: project.name, generatedAt: new Date().toISOString(),
+      title: config.title, project: project.name, generatedAt: generatedAt.toISOString(),
       dateLabel: config.dateLabel, from, to, q, total: full ? records.length : total, page,
       columns: config.columns.map(([label]) => label),
       rows: records.map((row) => config.columns.map(([, , kind], i) => cellValue(row[`c${i}`], kind))),

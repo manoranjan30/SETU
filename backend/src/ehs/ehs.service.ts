@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { ehsExpiryStatusSql, ehsReportingDay } from './ehs-expiry-status';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   Brackets,
@@ -179,47 +180,23 @@ export class EhsService {
     };
 
     // 3. Legal Compliance Alerts
-    const legal = await this.legalRepo.find({ where: { projectId } });
+    const legal = await this.getLegal(projectId);
     const legalStats = {
       total: legal.length,
-      expired: legal.filter(
-        (i) =>
-          !i.expiryDateNotApplicable &&
-          i.expiryDate &&
-          new Date(i.expiryDate) < today,
-      ).length,
-      expiringSoon: legal.filter(
-        (i) =>
-          !i.expiryDateNotApplicable &&
-          i.expiryDate &&
-          new Date(i.expiryDate) >= today &&
-          new Date(i.expiryDate) <= next30Days,
-      ).length,
+      expired: legal.filter((i) => i.complianceStatus === 'Expired').length,
+      expiringSoon: legal.filter((i) => i.complianceStatus === 'Expiring Soon').length,
       valid: 0,
     };
     legalStats.valid =
       legalStats.total - legalStats.expired - legalStats.expiringSoon;
 
     // 4. Machinery Alerts
-    const allMachinery = await this.machineryRepo.find({
-      where: { projectId },
-    });
+    const allMachinery = await this.getMachinery(projectId);
     const machinery = activeComplianceRecords(allMachinery);
     const machineryStats = {
       total: machinery.length,
-      expired: machinery.filter(
-        (i) =>
-          !i.expiryDateNotApplicable &&
-          i.expiryDate &&
-          new Date(i.expiryDate) < today,
-      ).length,
-      expiringSoon: machinery.filter(
-        (i) =>
-          !i.expiryDateNotApplicable &&
-          i.expiryDate &&
-          new Date(i.expiryDate) >= today &&
-          new Date(i.expiryDate) <= next30Days,
-      ).length,
+      expired: machinery.filter((i) => i.complianceStatus === 'Expired').length,
+      expiringSoon: machinery.filter((i) => i.complianceStatus === 'Expiring Soon').length,
       valid: 0,
     };
     machineryStats.valid =
@@ -540,10 +517,12 @@ export class EhsService {
 
   // Legal Compliance
   async getLegal(projectId: number) {
-    return this.legalRepo.find({
-      where: { projectId },
-      order: { expiryDate: 'ASC' },
-    });
+    const { raw, entities } = await this.legalRepo.createQueryBuilder('record')
+      .addSelect(ehsExpiryStatusSql('record', false), 'compliance_status')
+      .where('record.projectId = :projectId', { projectId })
+      .setParameter('ehsAsOf', ehsReportingDay(new Date()))
+      .orderBy('record.expiryDate', 'ASC').getRawAndEntities();
+    return entities.map((item, index) => ({ ...item, complianceStatus: raw[index].compliance_status }));
   }
 
   async createLegal(data: any) {
@@ -562,10 +541,12 @@ export class EhsService {
 
   // Machinery
   async getMachinery(projectId: number) {
-    return this.machineryRepo.find({
-      where: { projectId },
-      order: { expiryDate: 'ASC' },
-    });
+    const { raw, entities } = await this.machineryRepo.createQueryBuilder('record')
+      .addSelect(ehsExpiryStatusSql('record', true), 'compliance_status')
+      .where('record.projectId = :projectId', { projectId })
+      .setParameter('ehsAsOf', ehsReportingDay(new Date()))
+      .orderBy('record.expiryDate', 'ASC').getRawAndEntities();
+    return entities.map((item, index) => ({ ...item, complianceStatus: raw[index].compliance_status }));
   }
   async createMachinery(data: any) {
     const normalized = this.normalizeMachineryPayload(data);

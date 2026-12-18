@@ -1,3 +1,4 @@
+import { displayDate, displayDateTime } from "../../../utils/display-date";
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -838,7 +839,7 @@ const EhsSiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                         )}
                         <div className="text-[11px] text-text-muted">
                           {item.createdAt
-                            ? new Date(item.createdAt).toLocaleString()
+                            ? displayDateTime(item.createdAt)
                             : "-"}
                         </div>
                       </td>
@@ -852,7 +853,7 @@ const EhsSiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                       </td>
                       <td className="px-4 py-3 text-text-muted">
                         {item.targetDate
-                          ? new Date(item.targetDate).toLocaleDateString()
+                          ? displayDate(item.targetDate)
                           : "-"}
                       </td>
                       <td className="px-4 py-3">
@@ -1330,7 +1331,7 @@ const EhsSiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                     Raised On
                   </p>
                   <p className="text-sm font-bold text-text-primary">
-                    {new Date(selectedRecord.createdAt).toLocaleDateString()}
+                    {displayDate(selectedRecord.createdAt)}
                   </p>
                 </div>
                 <div>
@@ -1401,9 +1402,7 @@ const EhsSiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                     </p>
                     <p className="text-[10px] font-bold text-blue-400 mt-2 uppercase">
                       Fixed on:{" "}
-                      {new Date(
-                        selectedRecord.rectifiedAt,
-                      ).toLocaleDateString()}
+                      {displayDate(selectedRecord.rectifiedAt)}
                     </p>
                     {selectedRecord.rectificationPhotos?.length > 0 && (
                       <div className="mt-3">
@@ -1454,7 +1453,7 @@ const EhsSiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                               </span>
                               <span className="text-xs text-text-muted">
                                 {entry.at
-                                  ? new Date(entry.at).toLocaleString()
+                                  ? displayDateTime(entry.at)
                                   : ""}
                               </span>
                             </div>

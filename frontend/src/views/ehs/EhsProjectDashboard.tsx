@@ -64,11 +64,9 @@ const EhsProjectDashboard = () => {
       if (!projectId) return;
       try {
         const response = await api.get(`/ehs/${projectId}/legal`);
-        const today = new Date();
-        const expired = response.data.filter((item: any) => {
-          if (!item.expiryDate) return false;
-          return new Date(item.expiryDate) < today;
-        }).length;
+        const expired = response.data.filter((item: { complianceStatus?: string }) =>
+          item.complianceStatus === "Expired",
+        ).length;
         setExpiredComplianceCount(expired);
       } catch (error) {
         console.error("Failed to fetch legal stats for alert", error);

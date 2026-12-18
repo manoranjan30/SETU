@@ -66,12 +66,12 @@ export const registerReports: Record<string, Report> = {
   'ehs-legal': {
     module: 'ehs', title: 'Legal Register', permission: 'EHS.LEGAL.READ',
     entity: EhsLegalRegister, date: 'expiryDate', dateLabel: 'Expiry date',
-    columns: [['Requirement', 'requirement'], ['Document no.', 'documentNumber'], ['Responsibility', 'responsibility'], ['Certified', 'certifiedDate', 'date'], ['Expires', 'expiryDate', 'date'], ['Status', 'status'], ['Remarks', 'remarks']],
+    columns: [['Requirement', 'requirement'], ['Document no.', 'documentNumber'], ['Responsibility', 'responsibility'], ['Certified', 'certifiedDate', 'date'], ['Expires', 'expiryDate', 'date'], ['Status', '$expiryStatus'], ['Remarks', 'remarks']],
   },
   'ehs-machinery': {
     module: 'ehs', title: 'Machinery Register', permission: 'EHS.MACHINERY.MANAGE',
     entity: EhsMachinery, date: 'expiryDate', dateLabel: 'Expiry date',
-    columns: [['Equipment', 'equipmentName'], ['ID', 'idNumber'], ['Location', 'location'], ['Certified', 'certifiedDate', 'date'], ['Expires', 'expiryDate', 'date'], ['Status', 'status'], ['Remarks', 'remarks']],
+    columns: [['Equipment', 'equipmentName'], ['ID', 'idNumber'], ['Location', 'location'], ['Certified', 'certifiedDate', 'date'], ['Expires', 'expiryDate', 'date'], ['Status', '$expiryStatus'], ['Site status', '$siteStatus'], ['Remarks', 'remarks']],
   },
   'ehs-vehicles': {
     module: 'ehs', title: 'Vehicle Register', permission: 'EHS.VEHICLE.MANAGE',

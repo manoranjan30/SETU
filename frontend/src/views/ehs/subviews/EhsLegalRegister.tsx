@@ -1,3 +1,5 @@
+import { displayDate } from "../../../utils/display-date";
+import { complianceBadge } from "../compliance-status";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -65,63 +67,16 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
     }
   };
 
-  const calculateStats = (items: any[]) => {
-    const today = new Date();
-    const next30Days = new Date();
-    next30Days.setDate(today.getDate() + 30);
-
-    let valid = 0;
-    let expiringSoon = 0;
-    let expired = 0;
-
-    items.forEach((item) => {
-      if (item.expiryDateNotApplicable || !item.expiryDate) {
-        valid++; // Assuming no expiry date means perpetual validity
-        return;
-      }
-
-      const expiry = new Date(item.expiryDate);
-
-      if (expiry < today) {
-        expired++;
-      } else if (expiry <= next30Days) {
-        expiringSoon++;
-      } else {
-        valid++;
-      }
+  const calculateStats = (items: { complianceStatus?: string }[]) => {
+    setStats({
+      valid: items.filter((item) => item.complianceStatus === "Valid").length,
+      expiringSoon: items.filter((item) => item.complianceStatus === "Expiring Soon").length,
+      expired: items.filter((item) => item.complianceStatus === "Expired").length,
     });
-
-    setStats({ valid, expiringSoon, expired });
   };
 
-  const getStatusStyle = (item: any) => {
-    if (item.expiryDateNotApplicable || !item.expiryDate) return "";
-    const today = new Date();
-    const next30Days = new Date();
-    next30Days.setDate(today.getDate() + 30);
-    const expiry = new Date(item.expiryDate);
-
-    if (expiry < today) return "bg-error-muted text-red-700 font-bold"; // Row style for expired
-    return "";
-  };
-
-  const getStatusLabel = (item: any) => {
-    if (item.expiryDateNotApplicable)
-      return { label: "Not Applicable", color: "bg-gray-200 text-gray-700" };
-    if (!item.expiryDate)
-      return { label: "Valid", color: "bg-green-100 text-green-700" };
-
-    const today = new Date();
-    const next30Days = new Date();
-    next30Days.setDate(today.getDate() + 30);
-    const expiry = new Date(item.expiryDate);
-
-    if (expiry < today)
-      return { label: "Expired", color: "bg-red-100 text-red-700" };
-    if (expiry <= next30Days)
-      return { label: "Expiring Soon", color: "bg-orange-100 text-orange-700" };
-    return { label: "Valid", color: "bg-green-100 text-green-700" };
-  };
+  const getStatusLabel = (item: { complianceStatus?: string }) =>
+    complianceBadge(item.complianceStatus || "Unknown");
 
   const handleEdit = (item: any) => {
     setFormData({
@@ -234,7 +189,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
 
   const renderDate = (date: string, notApplicable?: boolean) => {
     if (notApplicable) return "Not Applicable";
-    return date ? new Date(date).toLocaleDateString("en-GB") : "-";
+    return date ? displayDate(date) : "-";
   };
 
   if (loading) return <div>Loading...</div>;
@@ -314,7 +269,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
             <tbody className="divide-y">
               {data.map((item, index) => {
                 const status = getStatusLabel(item);
-                const rowClass = getStatusStyle(item);
+                const rowClass = status.label === "Expired" ? "bg-error-muted text-red-700 font-bold" : "";
                 return (
                   <tr
                     key={item.id}
@@ -343,9 +298,7 @@ const EhsLegalRegister: React.FC<Props> = ({ projectId }) => {
                       {item.expiryDateNotApplicable
                         ? "Not Applicable"
                         : item.expiryDate
-                          ? new Date(item.expiryDate).toLocaleDateString(
-                              "en-GB",
-                            )
+                          ? displayDate(item.expiryDate)
                           : "Perpetual"}
                     </td>
                     <td className="px-6 py-4">{renderDocumentLink(item)}</td>

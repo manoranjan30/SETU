@@ -37,6 +37,7 @@ import {
   ShieldAlert,
   Smartphone,
   Star,
+  TrendingUp,
   User,
   X,
 } from "lucide-react";
@@ -57,6 +58,82 @@ import {
 } from "../services/planning-extension.service";
 import "./styles/mobile.css";
 import MobileSnagWorkspace from "./MobileSnagWorkspace";
+import type { FieldPage } from "./MobileFieldWorkspaces";
+
+const compliancePermissions = [
+  PermissionCode.EHS_PERFORMANCE_MANAGE, PermissionCode.EHS_MANHOUR_READ, PermissionCode.EHS_INSPECTION_READ,
+  PermissionCode.EHS_TRAINING_READ, PermissionCode.EHS_LEGAL_READ, PermissionCode.EHS_MACHINERY_MANAGE,
+  PermissionCode.EHS_VEHICLE_MANAGE, PermissionCode.EHS_COMPETENCY_MANAGE,
+];
+
+const MobileFieldWorkspace = lazy(() => import("./MobileFieldWorkspaces"));
+
+const fieldMenus = {
+  planning: [
+    { path: "schedule", title: "Schedule", detail: "Base schedule and revisions", page: "schedule", access: ["WBS.ACTIVITY.READ", "SCHEDULE.VERSION.READ"] },
+    { path: "work-orders", title: "Work Order Linker", detail: "Work orders and linked activities", page: "work-orders", access: ["WORKORDER.ORDER.READ"] },
+    { path: "micro", title: "Look-Ahead Workbench", detail: "Micro schedules and daily logs", page: "micro", access: ["MICRO.SCHEDULE.READ"] },
+    { path: "issues", title: "Issue Tracker", detail: "Issues, responses and closure", page: "issues", access: [] },
+    { path: "tasks", title: "Task Manager", detail: "Assignments and completion", mode: "tasks", access: ["PLANNING.TASK.READ"] },
+    { path: "followups", title: "Follow-up Register", detail: "Action items and commitments", mode: "followups", access: ["PLANNING.FOLLOWUP.READ"] },
+    { path: "journal", title: "Site Journal", detail: "Daily field records", mode: "journal", access: ["PLANNING.JOURNAL.READ"] },
+    { path: "approvals", title: "Progress Approvals", detail: "Review submitted quantities", page: "progress-approvals", access: ["EXECUTION.ENTRY.APPROVE"] },
+  ],
+  progress: [
+    { path: "entry", title: "Progress Entry", detail: "Record quantities by location", page: "progress-entry", access: ["EXECUTION.ENTRY.CREATE", "EXECUTION.MICRO.CREATE"] },
+    { path: "approvals", title: "Progress Approvals", detail: "Review submitted quantities", page: "progress-approvals", access: ["EXECUTION.ENTRY.APPROVE"] },
+    { path: "history", title: "Progress History", detail: "Review recorded progress", page: "progress-history", access: ["EXECUTION.ENTRY.READ"] },
+    { path: "tower", title: "Tower Lens", detail: "Floor-by-floor progress", page: "tower", access: ["PLANNING.MATRIX.READ"] },
+    { path: "labor", title: "Labour Attendance", detail: "Daily headcount by trade", page: "labor", access: ["LABOR.ENTRY.READ"] },
+  ],
+  design: [
+    { path: "drawings", title: "Drawing Register", detail: "Drawings and revision history", page: "design", access: ["DESIGN.DRAWING.READ"] },
+  ],
+} satisfies Record<string, FieldMenuItem[]>;
+
+type TaskMode = "tasks" | "followups" | "journal";
+type FieldMenuItem = { path: string; title: string; detail: string; access: string[]; page?: FieldPage; mode?: TaskMode };
+
+function canOpenField(item: FieldMenuItem, hasPermission: (permission: string) => boolean) {
+  return (!item.access.length || item.access.some((permission) => hasPermission(permission))) &&
+    (item.page !== "progress-entry" || (hasPermission("PLANNING.MATRIX.READ") && hasPermission("EXECUTION.ENTRY.READ")));
+}
+
+function FieldHub({ module }: { module: keyof typeof fieldMenus }) {
+  const { hasPermission } = useAuth();
+  const items = fieldMenus[module].filter((item) => canOpenField(item, hasPermission));
+  return (
+    <MobileShell title={{ planning: "Planning", progress: "Progress", design: "Design" }[module]}>
+      <div className="mobile-stack">
+        {items.map((item) => (
+          <Link className="mobile-project-row mobile-field-row" to={item.path} key={item.path}>
+            <span className="mobile-field-row-label"><strong>{item.title}</strong><small>{item.detail}</small></span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </Link>
+        ))}
+        {!items.length && <p className="mobile-card mobile-card-pad">No workflows are assigned to your account in this module.</p>}
+      </div>
+    </MobileShell>
+  );
+}
+
+function FieldRoute({ item }: { item: FieldMenuItem }) {
+  const { projectId } = useParams();
+  const { hasPermission } = useAuth();
+  const project = Number(projectId);
+  if (!Number.isSafeInteger(project) || project <= 0) return <Navigate to="/m/projects" replace />;
+  if (!canOpenField(item, hasPermission)) {
+    return <MobileShell title={item.title}><p className="mobile-card mobile-card-pad" role="alert">You do not have permission to open this workflow.</p></MobileShell>;
+  }
+  if (item.mode) return <MyTasksPage key={`${project}:${item.mode}`} initialMode={item.mode} />;
+  return (
+    <MobileShell title={item.title}>
+      <Suspense fallback={<LoadingCard />}>
+        {item.page && <MobileFieldWorkspace key={`${project}:${item.page}`} project={project} page={item.page} />}
+      </Suspense>
+    </MobileShell>
+  );
+}
 
 type EpsNode = {
   id: number;
@@ -657,18 +734,24 @@ function ProjectsPage() {
 
 function ProjectModulesPage() {
   const { projectId } = useParams();
+  const { hasPermission } = useAuth();
   const { nodes, loading } = useProjects();
   const project = nodes.find((node) => node.id === Number(projectId));
   const modules = [
     { title: "Quality", subtitle: "RFI, approvals, observations, NCR", icon: ClipboardCheck, to: "quality", tone: "green" },
-    { title: "EHS", subtitle: "Safety observations and incidents", icon: ShieldAlert, to: "ehs", tone: "red" },
+    { title: "EHS", subtitle: "Safety and compliance", icon: ShieldAlert, to: "ehs", tone: "red" },
     { title: "Search", subtitle: "RFI, location, NCR, cube", icon: Search, to: "search", tone: "blue" },
     { title: "Approvals", subtitle: "My pending actions", icon: Bell, to: "quality/approvals", tone: "amber" },
-    { title: "Planning", subtitle: "Tasks, follow-ups, journal", icon: ClipboardList, to: "tasks", tone: "blue" },
+    { title: "Planning", subtitle: "Schedule, work orders and tasks", icon: ClipboardList, to: "planning", tone: "blue" },
+    { title: "Progress", subtitle: "Field quantities and attendance", icon: TrendingUp, to: "progress", tone: "green" },
+    { title: "Design", subtitle: "Drawings and revisions", icon: FileText, to: "design", tone: "blue" },
     { title: "QR Scan", subtitle: "Signature and lookup", icon: QrCode, to: "qr", tone: "green" },
     { title: "Profile", subtitle: "Signature and account", icon: User, to: "/m/profile", tone: "blue" },
     { title: "Settings", subtitle: "Field mode and display", icon: Settings, to: "/m/settings", tone: "amber" },
-  ];
+  ].filter(({ to }) => {
+    const items = fieldMenus[to as keyof typeof fieldMenus];
+    return !items || items.some((item) => canOpenField(item, hasPermission));
+  });
   return (
     <MobileShell title={project?.name || "Project"} subtitle={loading ? "Loading project..." : undefined}>
       <div className="mobile-stack">
@@ -2770,12 +2853,12 @@ function MobileCardApprovalsPage() {
   return <MobileShell title="Card Approvals"><MobileCardQueue key={projectId} projectId={projectId} /></MobileShell>;
 }
 
-function MyTasksPage() {
+function MyTasksPage({ initialMode = "tasks" }: { initialMode?: TaskMode }) {
   const { projectId } = useParams();
   const { hasPermission } = useAuth();
   const { project, locations } = useProjectLocations(projectId);
   const projectNumber = Number(projectId || 0);
-  const [mode, setMode] = useState<"tasks" | "followups" | "journal">("tasks");
+  const [mode, setMode] = useState<TaskMode>(initialMode);
   const [taskView, setTaskView] = useState<"active" | "completed" | "history">("active");
   const [followupView, setFollowupView] = useState<"all" | "today" | "overdue" | "history">("all");
   const [summary, setSummary] = useState<PlanningActionSummary | null>(null);
@@ -3827,6 +3910,7 @@ function CubeRegisterPage() {
 
 function EhsHomePage() {
   const { projectId } = useParams();
+  const { hasPermission } = useAuth();
   const [summary, setSummary] = useState<AnyRecord | null>(null);
   useEffect(() => {
     if (!projectId) return;
@@ -3843,6 +3927,8 @@ function EhsHomePage() {
         </div>
         <Link className="mobile-button secondary" to="observations"><AlertTriangle size={18} /> EHS Observations</Link>
         <Link className="mobile-button secondary" to="incidents"><Bell size={18} /> EHS Incidents</Link>
+        {compliancePermissions.some((permission) => hasPermission(permission)) &&
+          <Link className="mobile-button secondary" to="registers"><ClipboardList size={18} /> Compliance Registers</Link>}
       </div>
     </MobileShell>
   );
@@ -4379,6 +4465,12 @@ export default function MobileApp() {
       <Route path="projects" element={<ProjectsPage />} />
       <Route path="projects/:projectId" element={<ProjectModulesPage />} />
       <Route path="projects/:projectId/tasks" element={<MyTasksPage />} />
+      {(Object.keys(fieldMenus) as (keyof typeof fieldMenus)[]).flatMap((module) => [
+        <Route key={module} path={`projects/:projectId/${module}`} element={<FieldHub module={module} />} />,
+        ...fieldMenus[module].map((item) => (
+          <Route key={`${module}/${item.path}`} path={`projects/:projectId/${module}/${item.path}`} element={<FieldRoute item={item} />} />
+        )),
+      ])}
       <Route path="projects/:projectId/qr" element={<QrEntryPage />} />
       <Route path="projects/:projectId/search" element={<MobileGlobalSearchPage />} />
       <Route path="projects/:projectId/quality" element={<QualityHomePage />} />
@@ -4396,6 +4488,7 @@ export default function MobileApp() {
       <Route path="projects/:projectId/quality/ncr" element={<QualityObservationsPage ncrOnly />} />
       <Route path="projects/:projectId/quality/materials/cubes" element={<CubeRegisterPage />} />
       <Route path="projects/:projectId/ehs" element={<EhsHomePage />} />
+      <Route path="projects/:projectId/ehs/registers" element={<FieldRoute item={{ path: "registers", title: "Compliance Registers", detail: "", page: "ehs-registers", access: compliancePermissions }} />} />
       <Route path="projects/:projectId/ehs/observations" element={<EhsListPageFull />} />
       <Route path="projects/:projectId/ehs/incidents" element={<EhsListPageFull incidents />} />
       <Route path="profile" element={<ProfilePage />} />

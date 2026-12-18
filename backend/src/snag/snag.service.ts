@@ -2507,7 +2507,7 @@ export class SnagService {
     if (!value) return '-';
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) return '-';
-    return date.toISOString().slice(0, 10);
+    return date.toISOString().slice(0, 10).split('-').reverse().join('-');
   }
 
   private writeSnagStatusHeader(
@@ -2835,7 +2835,7 @@ export class SnagService {
     };
     const formatTime = (value?: Date | string | null) => {
       const date = value == null ? null : new Date(value);
-      return date && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '-';
+      return date && Number.isFinite(date.getTime()) ? `${this.formatDate(date)} ${date.toISOString().slice(11, 19)} UTC` : '-';
     };
     const actorTime = (name: string | null, time?: Date | string | null) =>
       time || name ? `${name || '-'}\n${formatTime(time)}` : '-';
@@ -3026,7 +3026,7 @@ export class SnagService {
     const identity = [
       `Closed By: ${this.getUserDisplayName(closure?.closedBy)}`,
       closure?.closedBy?.designation,
-      `Date: ${closure?.closedAt ? new Date(closure.closedAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '-'}`,
+      `Date: ${closure?.closedAt ? `${this.formatDate(closure.closedAt)} ${new Date(closure.closedAt).toISOString().slice(11, 16)} UTC` : '-'}`,
       `Remarks: ${this.formatPdfValue(closure?.remarks)}`,
     ].filter(Boolean).join('\n');
     doc.font('Helvetica').fontSize(6.5);
