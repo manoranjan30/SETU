@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { displayDate } from "../../../utils/display-date";
 import {
   Plus,
   Edit2,
@@ -344,18 +345,14 @@ const EhsCompetency: React.FC<Props> = ({ projectId }) => {
                     </td>
                     <td className="px-6 py-4">
                       {item.licenseExpiry
-                        ? new Date(item.licenseExpiry).toLocaleDateString(
-                            "en-GB",
-                          )
+                        ? displayDate(item.licenseExpiry)
                         : "-"}
                     </td>
                     <td className="px-6 py-4 font-medium">
                       {item.fitnessExpiryNotApplicable
                         ? "Not Applicable"
                         : item.fitnessExpiry
-                        ? new Date(item.fitnessExpiry).toLocaleDateString(
-                            "en-GB",
-                          )
+                        ? displayDate(item.fitnessExpiry)
                         : "-"}
                     </td>
                     <td className="px-6 py-4">

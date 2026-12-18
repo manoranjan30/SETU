@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -218,7 +219,7 @@ const EhsEnvironmental: React.FC<Props> = ({ projectId }) => {
                 </div>
                 <div className="pb-6">
                   <p className="text-sm font-black text-text-primary">
-                    {new Date(log.date).toLocaleDateString()}
+                    {displayDate(log.date)}
                   </p>
                   <div className="flex flex-wrap gap-2 mt-2">
                     <span className="px-2 py-1 bg-primary-muted text-blue-700 text-[10px] font-bold rounded flex items-center gap-1">

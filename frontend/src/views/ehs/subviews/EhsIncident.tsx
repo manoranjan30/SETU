@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import { useState, useEffect } from "react";
 import { Plus, Edit2, Trash2, X, AlertTriangle } from "lucide-react";
 import api from "../../../api/axios";
@@ -198,7 +199,7 @@ const EhsIncident: React.FC<Props> = ({ projectId }) => {
                   </td>
                   <td className="px-6 py-4">
                     {item.date
-                      ? new Date(item.date).toLocaleDateString("en-GB")
+                      ? displayDate(item.date)
                       : "-"}
                   </td>
                   <td className="px-6 py-4 max-w-xs truncate">

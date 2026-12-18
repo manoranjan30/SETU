@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -227,12 +228,12 @@ const EhsInspection: React.FC<Props> = ({ projectId }) => {
                   </td>
                   <td className="px-6 py-4 text-text-muted">
                     {item.dueDate
-                      ? new Date(item.dueDate).toLocaleDateString()
+                      ? displayDate(item.dueDate)
                       : "-"}
                   </td>
                   <td className="px-6 py-4 text-text-muted">
                     {item.completedDate
-                      ? new Date(item.completedDate).toLocaleDateString()
+                      ? displayDate(item.completedDate)
                       : "-"}
                   </td>
                   <td className="px-6 py-4 text-right">

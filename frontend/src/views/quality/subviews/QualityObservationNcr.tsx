@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { displayDate } from "../../../utils/display-date";
 import { createPortal } from "react-dom";
 import {
   Plus,
@@ -215,7 +216,7 @@ const QualityObservationNcr: React.FC<Props> = ({
                   {item.location || "No Location"}
                 </div>
                 <div className="flex items-center gap-2 text-sm text-text-muted">
-                  <Calendar className="w-4 h-4" /> {item.reportedDate}
+                  <Calendar className="w-4 h-4" /> {displayDate(item.reportedDate)}
                 </div>
                 <div className="flex items-center gap-2 text-sm text-text-muted">
                   <User className="w-4 h-4" /> {item.reportedBy}

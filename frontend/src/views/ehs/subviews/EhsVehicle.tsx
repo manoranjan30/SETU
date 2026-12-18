@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -248,7 +249,7 @@ const EhsVehicle: React.FC<Props> = ({ projectId }) => {
 
   const renderDate = (date: string, notApplicable?: boolean) => {
     if (notApplicable) return "Not Applicable";
-    return date ? new Date(date).toLocaleDateString("en-GB") : "-";
+    return date ? displayDate(date) : "-";
   };
 
   if (loading) return <div>Loading...</div>;

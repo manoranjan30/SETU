@@ -24,8 +24,8 @@ export class ProjectRegisterReportsController {
     if ([from, to, q, page].some((value) => value !== undefined && typeof value !== 'string')) throw new BadRequestException('Invalid report filters');
     const report = await this.reports.snapshot(projectId, reportId, req.user, { from, to, q, page }, Boolean(format));
     if (!format) return report;
-    const stamp = new Date(Date.parse(report.generatedAt) + 330 * 60_000)
-      .toISOString().slice(0, 19).replace(/:/g, '').replace('T', '_');
+    const [day, time] = new Date(Date.parse(report.generatedAt) + 330 * 60_000).toISOString().slice(0, 19).split('T');
+    const stamp = `${day.split('-').reverse().join('-')}_${time.replace(/:/g, '')}`;
     const file = format === 'pdf' ? await registerPdf(report) : registerExcel(report);
     return new StreamableFile(file, {
       type: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

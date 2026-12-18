@@ -1,3 +1,4 @@
+import { displayDate, displayDateTime } from "../../utils/display-date";
 import { useState, useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -2076,7 +2077,7 @@ export default function QualityApprovalsPage() {
 
   const reportPreview = useMemo(() => {
     const makeDate = (value?: string) =>
-      value ? new Date(value).toLocaleDateString() : "-";
+      value ? displayDate(value) : "-";
     const makeDaysOpen = (value?: string) =>
       value
         ? Math.max(
@@ -3861,7 +3862,7 @@ export default function QualityApprovalsPage() {
                         </span>
                         <div className="flex flex-col items-end gap-1">
                           <span className="text-xs text-text-muted">
-                            {insp.requestDate}
+                            {displayDate(insp.requestDate)}
                           </span>
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded ${bucket === "Overdue" ? "bg-red-100 text-red-700" : bucket === "Due <24h" ? "bg-amber-100 text-amber-700" : "bg-info-muted text-blue-700"}`}
@@ -4635,7 +4636,7 @@ export default function QualityApprovalsPage() {
                     <div className="flex flex-wrap items-center gap-3 text-xs text-text-secondary">
                       <span className="flex items-center gap-1.5">
                         <Clock className="w-4 h-4 text-text-disabled" />{" "}
-                        Requested: {inspectionDetail.requestDate}
+                        Requested: {displayDate(inspectionDetail.requestDate)}
                       </span>
                       <span className="flex items-center gap-1.5">
                         <UserCheck className="w-4 h-4 text-text-disabled" />{" "}
@@ -6832,7 +6833,7 @@ export default function QualityApprovalsPage() {
                                 </div>
                                 {step.completedAt && (
                                   <div className="mt-1 text-emerald-700">
-                                    {new Date(step.completedAt).toLocaleString()}
+                                    {displayDateTime(step.completedAt)}
                                   </div>
                                 )}
                               </div>
@@ -6879,7 +6880,7 @@ export default function QualityApprovalsPage() {
                                   </span>
                                   {entry.at && (
                                     <span className="text-text-muted">
-                                      {new Date(entry.at).toLocaleString()}
+                                      {displayDateTime(entry.at)}
                                     </span>
                                   )}
                                 </div>
@@ -7150,7 +7151,7 @@ export default function QualityApprovalsPage() {
                                       </div>
                                       {level.approvedAt && (
                                         <div className="mt-1 text-text-muted">
-                                          {new Date(level.approvedAt).toLocaleString()}
+                                          {displayDateTime(level.approvedAt)}
                                         </div>
                                       )}
                                     </div>
@@ -7170,9 +7171,7 @@ export default function QualityApprovalsPage() {
                                           </span>
                                           {signature.signedAt && (
                                             <span className="text-text-muted">
-                                              {new Date(
-                                                signature.signedAt,
-                                              ).toLocaleString()}
+                                              {displayDateTime(signature.signedAt)}
                                             </span>
                                           )}
                                         </div>
@@ -7543,7 +7542,7 @@ export default function QualityApprovalsPage() {
                               )}
                               <div className="flex flex-col items-end">
                                 <span className="text-xs text-text-disabled">
-                                  {new Date(obs.createdAt).toLocaleString()}
+                                  {displayDateTime(obs.createdAt)}
                                 </span>
                                 <span
                                   className={`text-[10px] ${ageInfo.color}`}
@@ -7578,7 +7577,7 @@ export default function QualityApprovalsPage() {
                                 </div>
                               )}
                               <div className="text-[11px] text-text-muted">
-                                {new Date(obs.createdAt).toLocaleString()}
+                                {displayDateTime(obs.createdAt)}
                               </div>
                             </div>
                             <div className="rounded border border-border-subtle bg-surface-base px-3 py-2">
@@ -7598,7 +7597,7 @@ export default function QualityApprovalsPage() {
                               )}
                               {obs.resolvedAt && (
                                 <div className="text-[11px] text-text-muted">
-                                  {new Date(obs.resolvedAt).toLocaleString()}
+                                  {displayDateTime(obs.resolvedAt)}
                                 </div>
                               )}
                             </div>
@@ -7619,7 +7618,7 @@ export default function QualityApprovalsPage() {
                               )}
                               {obs.closedAt && (
                                 <div className="text-[11px] text-text-muted">
-                                  {new Date(obs.closedAt).toLocaleString()}
+                                  {displayDateTime(obs.closedAt)}
                                 </div>
                               )}
                             </div>
@@ -7669,7 +7668,7 @@ export default function QualityApprovalsPage() {
                                         </span>
                                         <span className="text-[11px] text-text-muted">
                                           {entry.at
-                                            ? new Date(entry.at).toLocaleString()
+                                            ? displayDateTime(entry.at)
                                             : ""}
                                         </span>
                                       </div>

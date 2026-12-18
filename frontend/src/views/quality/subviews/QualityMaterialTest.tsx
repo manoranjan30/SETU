@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { displayDate } from "../../../utils/display-date";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -828,7 +829,7 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                   {result.checkpoint?.characteristic || "ITP checkpoint"}
                 </p>
                 <p className="mt-1 text-xs font-semibold text-text-disabled">
-                  Tested {result.testDate} | {result.labType}
+                  Tested {displayDate(result.testDate)} | {result.labType}
                 </p>
               </div>
               {result.reviewStatus === "DRAFT" && canApproveMaterialTest && (
@@ -1114,8 +1115,8 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                       <td className="px-2 py-2 font-bold text-text-primary">{cube.cubeId}</td>
                       <td className="px-2 py-2"><StatusBadge value={cube.status} /></td>
                       <td className="px-2 py-2">{cube.testAge.replace("_", " ")}</td>
-                      <td className="px-2 py-2">{cube.dueDate}</td>
-                      <td className="px-2 py-2">{cube.castDate}</td>
+                      <td className="px-2 py-2">{displayDate(cube.dueDate)}</td>
+                      <td className="px-2 py-2">{displayDate(cube.castDate)}</td>
                       <td className="px-2 py-2">
                         <div className="font-semibold text-text-primary">
                           {cube.locationText || "-"}

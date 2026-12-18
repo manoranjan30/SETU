@@ -1,3 +1,4 @@
+import { displayDate, displayDateTime } from "../../../utils/display-date";
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -852,7 +853,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                         )}
                         <div className="text-[11px] text-text-muted">
                           {item.createdAt
-                            ? new Date(item.createdAt).toLocaleString()
+                            ? displayDateTime(item.createdAt)
                             : "-"}
                         </div>
                       </td>
@@ -866,7 +867,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                       </td>
                       <td className="px-4 py-3 text-text-muted">
                         {item.targetDate
-                          ? new Date(item.targetDate).toLocaleDateString()
+                          ? displayDate(item.targetDate)
                           : "-"}
                       </td>
                       <td className="px-4 py-3">
@@ -1385,7 +1386,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                     </p>
                   )}
                   <p className="text-xs text-text-muted">
-                    {new Date(selectedRecord.createdAt).toLocaleString()}
+                    {displayDateTime(selectedRecord.createdAt)}
                   </p>
                 </div>
                 <div>
@@ -1466,7 +1467,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                         ? `, ${selectedRecord.rectifiedBy.designation}`
                         : ""}
                       {selectedRecord.rectifiedAt
-                        ? ` on ${new Date(selectedRecord.rectifiedAt).toLocaleString()}`
+                        ? ` on ${displayDateTime(selectedRecord.rectifiedAt)}`
                         : ""}
                     </div>
                     {selectedRecord.rectificationPhotos?.length > 0 && (
@@ -1508,7 +1509,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                       ? `, ${selectedRecord.closedBy.designation}`
                       : ""}
                     {selectedRecord.closedAt
-                      ? ` on ${new Date(selectedRecord.closedAt).toLocaleString()}`
+                      ? ` on ${displayDateTime(selectedRecord.closedAt)}`
                       : ""}
                   </p>
                 </div>
@@ -1533,7 +1534,7 @@ const SiteObservationPanel: React.FC<SiteObservationPanelProps> = ({
                               </span>
                               <span className="text-xs text-text-muted">
                                 {entry.at
-                                  ? new Date(entry.at).toLocaleString()
+                                  ? displayDateTime(entry.at)
                                   : ""}
                               </span>
                             </div>

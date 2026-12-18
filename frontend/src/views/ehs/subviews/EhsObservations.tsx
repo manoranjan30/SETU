@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import React, { useState, useEffect } from "react";
 import {
   Plus,
@@ -176,7 +177,7 @@ const EhsObservations: React.FC<Props> = ({ projectId }) => {
                 </div>
                 <div className="flex items-center gap-2">
                   <Calendar className="w-3.5 h-3.5 text-text-disabled" />
-                  {new Date(obs.date).toLocaleDateString()}
+                  {displayDate(obs.date)}
                 </div>
                 <div className="flex items-center gap-2">
                   <UserCircle2 className="w-3.5 h-3.5 text-text-disabled" />
@@ -186,7 +187,7 @@ const EhsObservations: React.FC<Props> = ({ projectId }) => {
                   <Clock className="w-3.5 h-3.5 text-text-disabled" />
                   Target:{" "}
                   {obs.targetDate
-                    ? new Date(obs.targetDate).toLocaleDateString()
+                    ? displayDate(obs.targetDate)
                     : "N/A"}
                 </div>
               </div>

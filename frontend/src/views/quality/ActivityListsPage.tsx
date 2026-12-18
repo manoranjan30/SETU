@@ -1,3 +1,4 @@
+import { displayDate } from "../../utils/display-date";
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
@@ -552,7 +553,7 @@ const ActivityListsPage = () => {
       description: list.description || "",
       epsNode: list.epsNode?.nodeName || "",
       activityCount: (list as any).activityCount ?? 0,
-      createdAt: new Date(list.createdAt).toLocaleDateString(),
+      createdAt: displayDate(list.createdAt),
     }));
     const fileName = resolveRegisteredExportFileName("quality.activity-lists", {
       projectId,
@@ -756,7 +757,7 @@ const ActivityListsPage = () => {
                         </span>
                       </td>
                       <td className="px-5 py-4 text-text-muted text-xs">
-                        {new Date(list.createdAt).toLocaleDateString()}
+                        {displayDate(list.createdAt)}
                       </td>
                       <td
                         className="px-5 py-4"

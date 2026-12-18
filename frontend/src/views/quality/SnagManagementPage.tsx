@@ -1,3 +1,4 @@
+import { displayDate } from "../../utils/display-date";
 import {
   useCallback,
   useDeferredValue,
@@ -2654,7 +2655,7 @@ export default function SnagManagementPage() {
                             {currentRound?.finalClosureSignedAt && (
                               <div className="rounded-xl border border-success/20 bg-success-muted/40 px-3 py-2 text-xs text-success">
                                 {currentCycleLabel} final closure signed on{" "}
-                                {currentRound.finalClosureSignedAt.slice(0, 10)}.
+                                {displayDate(currentRound.finalClosureSignedAt)}.
                               </div>
                             )}
                             {canApproveSnagRelease && (

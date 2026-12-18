@@ -1,3 +1,4 @@
+import { displayDate } from "../../../utils/display-date";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -293,7 +294,7 @@ const EhsTraining: React.FC<Props> = ({ projectId }) => {
                     {item.attendeeCount}
                   </td>
                   <td className="px-6 py-4 text-text-muted">
-                    {new Date(item.date).toLocaleDateString()}
+                    {displayDate(item.date)}
                   </td>
                   <td className="px-6 py-4 text-right">
                     <div className="flex items-center justify-end gap-2">

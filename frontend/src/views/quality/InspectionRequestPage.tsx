@@ -1,5 +1,6 @@
 ﻿import { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+import { displayDate, displayDateTime } from "../../utils/display-date";
 import {
   ClipboardCheck,
   AlertCircle,
@@ -1701,14 +1702,14 @@ export default function InspectionRequestPage() {
                               <div className="text-text-muted">
                                 Request Date:{" "}
                                 <span className="text-text-primary font-medium">
-                                  {item.inspection.requestDate}
+                                  {displayDate(item.inspection.requestDate)}
                                 </span>
                               </div>
                               {item.inspection.inspectionDate && (
                                 <div className="text-text-muted">
                                   Inspection Date:{" "}
                                   <span className="text-text-primary font-medium">
-                                    {item.inspection.inspectionDate}
+                                    {displayDate(item.inspection.inspectionDate)}
                                   </span>
                                 </div>
                               )}
@@ -2073,9 +2074,7 @@ export default function InspectionRequestPage() {
                                             <div className="mt-1 text-xs text-text-muted">
                                               RFI #{group.inspection.id}
                                               {group.inspection.requestDate
-                                                ? ` â€¢ Raised ${new Date(
-                                                    group.inspection.requestDate,
-                                                  ).toLocaleDateString()}`
+                                                ? ` â€¢ Raised ${displayDate(group.inspection.requestDate)}`
                                                 : ""}
                                             </div>
                                           )}
@@ -2118,9 +2117,7 @@ export default function InspectionRequestPage() {
                                                   </div>
                                                 </div>
                                                 <span className="text-xs font-medium text-rose-500">
-                                                  {new Date(
-                                                    obs.createdAt,
-                                                  ).toLocaleString()}
+                                                  {displayDateTime(obs.createdAt)}
                                                 </span>
                                               </div>
                                               <p className="rounded border border-rose-100 bg-surface-card p-2 text-sm italic text-rose-800">
@@ -2167,7 +2164,7 @@ export default function InspectionRequestPage() {
                                                     )}
                                                     {audit.at && (
                                                       <div className="text-[11px] text-text-muted">
-                                                        {new Date(audit.at).toLocaleString()}
+                                                        {displayDateTime(audit.at)}
                                                       </div>
                                                     )}
                                                   </div>
@@ -2218,9 +2215,7 @@ export default function InspectionRequestPage() {
                                                               </span>
                                                               <span className="text-[10px] text-text-muted">
                                                                 {entry.at
-                                                                  ? new Date(
-                                                                      entry.at,
-                                                                    ).toLocaleString()
+                                                                  ? displayDateTime(entry.at)
                                                                   : ""}
                                                               </span>
                                                             </div>
