@@ -8,6 +8,8 @@ import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { AiInsightsService } from './ai-insights.service';
 import { AiModelConfigService } from './ai-model-config.service';
+import { AiJobConfigService } from './ai-job-config.service';
+import type { AiJob, AiJobConfig } from './ai-job-config.service';
 import { RunInsightDto, InsightRunQueryDto } from './dto/run-insight.dto';
 import {
   CreateInsightTemplateDto,
@@ -25,6 +27,7 @@ export class AiInsightsController {
   constructor(
     private readonly insightsService: AiInsightsService,
     private readonly modelConfigService: AiModelConfigService,
+    private readonly jobs: AiJobConfigService,
   ) {}
 
   @Get('templates')
@@ -97,6 +100,12 @@ export class AiInsightsController {
   listModelConfigs() {
     return this.modelConfigService.findAll();
   }
+  @Get('admin/jobs')
+  @Permissions('AI.INSIGHTS.ADMIN')
+  listJobs(){return this.jobs.list();}
+  @Put('admin/jobs/:job')
+  @Permissions('AI.INSIGHTS.ADMIN')
+  saveJob(@Param('job') job:AiJob,@Body() body:AiJobConfig){return this.jobs.save(job,body);}
 
   @Get('admin/model-configs/active')
   @Permissions('AI.INSIGHTS.ADMIN')

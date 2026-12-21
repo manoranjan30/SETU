@@ -4,7 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, Like, IsNull, Brackets } from 'typeorm';
+import { Repository, In, Like, IsNull, Brackets, EntityManager } from 'typeorm';
 import * as XLSX from 'xlsx';
 import {
   BoqActivityPlan,
@@ -1000,19 +1000,27 @@ export class PlanningService {
       mappingRules?: Record<string, unknown>;
       createdBy?: string;
     },
+    manager?: EntityManager,
   ) {
-    const activity = await this.activityRepo.findOne({
+    if(!manager)return this.woItemRepo.manager.transaction(async m=>{
+      await m.getRepository(WorkOrderItem).createQueryBuilder('i').where('i.id=:id',{id:workOrderItemId}).setLock('pessimistic_write').getOne();
+      return this.distributeWoItemToActivity(workOrderItemId,activityId,quantity,options,m);
+    });
+    const planRepo=manager.getRepository(WoActivityPlan);
+    const activity = await manager.getRepository(Activity).findOne({
       where: { id: activityId },
     });
     if (!activity) throw new NotFoundException('Activity not found');
 
     // Fetch the WO item to resolve parent IDs (Vendor, WO, BOQ)
-    const woItem = await this.woItemRepo.findOne({
+    const woItem = await manager.getRepository(WorkOrderItem).findOne({
       where: { id: workOrderItemId },
       relations: ['workOrder', 'workOrder.vendor'],
     });
 
     if (!woItem) throw new NotFoundException('Work Order Item not found');
+    const root=woItem.workOrder?.projectId;
+    if(root!==activity.projectId){const [scope]=await manager.query(`WITH RECURSIVE tree AS (SELECT id FROM eps_node WHERE id=$1 UNION ALL SELECT n.id FROM eps_node n JOIN tree t ON n."parentId"=t.id) SELECT id FROM tree WHERE id=$2`,[root,activity.projectId]);if(!scope)throw new BadRequestException('Work order and activity must belong to the same project.');}
     if (woItem.nodeType !== WorkOrderItemNodeType.MEASUREMENT) {
       throw new BadRequestException(
         'Only measurement work order items can be linked to schedule activities.',
@@ -1030,7 +1038,7 @@ export class PlanningService {
     const leafQuantities = new Map<number, number>();
     if (quantity === -1) {
       for (const leaf of leafItems) {
-        const existingLinks = await this.planRepo.find({
+        const existingLinks = await planRepo.find({
           where: { workOrderItemId: leaf.id },
         });
         const mappedTotal = existingLinks
@@ -1043,6 +1051,10 @@ export class PlanningService {
         leafQuantities.set(leaf.id, remaining);
       }
     } else {
+      if(!Number.isFinite(quantity)||quantity<=0)throw new BadRequestException('Quantity must be positive.');
+      const existingLinks=await planRepo.find({where:{workOrderItemId:woItem.id}});
+      const elsewhere=existingLinks.filter(link=>link.activityId!==activityId).reduce((sum,link)=>sum+Number(link.plannedQuantity||0),0);
+      if(quantity>Number(woItem.allocatedQty||0)-elsewhere+0.000001)throw new BadRequestException('Quantity exceeds the available WO allocation.');
       const totalBaseQty = leafItems.reduce(
         (sum, leaf) => sum + Number(leaf.allocatedQty || 0),
         0,
@@ -1072,7 +1084,7 @@ export class PlanningService {
       const plannedQuantity = leafQuantities.get(leaf.id) || 0;
       if (plannedQuantity <= 0) continue;
 
-      let existing = await this.planRepo.findOne({
+      let existing = await planRepo.findOne({
         where: { activityId, workOrderItemId: leaf.id },
       });
 
@@ -1087,11 +1099,11 @@ export class PlanningService {
         if (!existing.createdBy && options?.createdBy) {
           existing.createdBy = options.createdBy;
         }
-        savedPlans.push(await this.planRepo.save(existing));
+        savedPlans.push(await planRepo.save(existing));
         continue;
       }
 
-      const plan = this.planRepo.create({
+      const plan = planRepo.create({
         projectId: activity.projectId,
         activityId,
         workOrderItemId: leaf.id,
@@ -1108,10 +1120,10 @@ export class PlanningService {
         createdBy: options?.createdBy || 'system',
       });
 
-      savedPlans.push(await this.planRepo.save(plan));
+      savedPlans.push(await planRepo.save(plan));
     }
 
-    await this.updateActivityFinancials(activityId);
+    await this.updateActivityFinancials(activityId,manager);
     return savedPlans;
   }
 
@@ -3995,14 +4007,18 @@ export class PlanningService {
    * Aggregates financial values for an activity and updates the Activity entity.
    * Also triggers a WBS rollup if context is available.
    */
-  async updateActivityFinancials(activityId: number): Promise<void> {
-    const activity = await this.activityRepo.findOne({
+  async updateActivityFinancials(activityId: number, manager?: EntityManager): Promise<void> {
+    const activityRepo=manager?.getRepository(Activity)||this.activityRepo;
+    const planRepo=manager?.getRepository(WoActivityPlan)||this.planRepo;
+    const entryRepo=manager?.getRepository(ExecutionProgressEntry)||this.executionEntryRepo;
+    const subItemRepo=manager?.getRepository(BoqSubItem)||this.subItemRepo;
+    const activity = await activityRepo.findOne({
       where: { id: activityId },
       relations: ['wbsNode'],
     });
     if (!activity) return;
 
-    const plans = await this.planRepo.find({
+    const plans = await planRepo.find({
       where: { activityId },
       relations: ['workOrderItem'],
       order: { id: 'ASC' },
@@ -4014,7 +4030,7 @@ export class PlanningService {
     let totalActualValue = 0;
     let allPlansComplete = true;
 
-    const approvedDateWindow = await this.executionEntryRepo
+    const approvedDateWindow = await entryRepo
       .createQueryBuilder('entry')
       .select('MIN(entry.entryDate)', 'minDate')
       .addSelect('MAX(entry.entryDate)', 'maxDate')
@@ -4027,7 +4043,7 @@ export class PlanningService {
     for (const plan of plans) {
       const subItemId = plan.boqSubItemId || plan.workOrderItem?.boqSubItemId;
       const rateSource = subItemId
-        ? await this.subItemRepo.findOne({
+        ? await subItemRepo.findOne({
             where: { id: subItemId },
             select: ['id', 'rate'],
           })
@@ -4045,7 +4061,7 @@ export class PlanningService {
       totalPlannedQty += plannedQty;
       totalBudgetedValue += plannedQty * rate;
 
-      const actualRes = await this.executionEntryRepo
+      const actualRes = await entryRepo
         .createQueryBuilder('entry')
         .select('COALESCE(SUM(entry.enteredQty), 0)', 'sum')
         .where('entry.woActivityPlanId = :planId', { planId: plan.id })
@@ -4098,7 +4114,7 @@ export class PlanningService {
       activity.finishDateActual = null;
     }
 
-    await this.activityRepo.save(activity);
+    await activityRepo.save(activity);
 
     // NOTE: Rollup is NOT triggered here to avoid redundant heavy operations
     // during bulk updates. Caller should trigger rollup separately if needed.

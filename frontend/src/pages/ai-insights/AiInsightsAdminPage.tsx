@@ -6,10 +6,11 @@ import {
 } from "lucide-react";
 import { aiInsightsService } from "../../services/aiInsights.service";
 import type { AiModelConfig, InsightTemplate } from "../../services/aiInsights.service";
+import AiJobRouting from "./AiJobRouting";
 
 // ─── Tabs ──────────────────────────────────────────────────────────────────
 
-type Tab = "providers" | "templates";
+type Tab = "providers" | "templates" | "jobs";
 
 const AiInsightsAdminPage: React.FC = () => {
   const [tab, setTab] = useState<Tab>("providers");
@@ -26,7 +27,7 @@ const AiInsightsAdminPage: React.FC = () => {
 
       {/* Tab Bar */}
       <div className="flex gap-1 bg-gray-100 p-1 rounded-xl w-fit">
-        {(["providers", "templates"] as Tab[]).map((t) => (
+        {(["providers", "jobs", "templates"] as Tab[]).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -36,13 +37,14 @@ const AiInsightsAdminPage: React.FC = () => {
                 : "text-gray-500 hover:text-gray-800"
               }`}
           >
-            {t === "providers" ? "AI Providers" : "Templates"}
+            {t === "providers" ? "AI Providers" : t==="jobs"?"Job Routing":"Templates"}
           </button>
         ))}
       </div>
 
       {tab === "providers" && <ProviderPanel />}
       {tab === "templates" && <TemplatesPanel />}
+      {tab === "jobs" && <AiJobRouting />}
     </div>
   );
 };

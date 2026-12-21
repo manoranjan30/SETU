@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation, useParams } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import Login from "./pages/Login";
@@ -19,6 +19,7 @@ const CalendarEditor = lazy(() => import("./pages/admin/CalendarEditor"));
 const BoqPage = lazy(() => import("./pages/scope/BoqPage"));
 const ExecutionMapper = lazy(() => import("./pages/execution/ExecutionMapper"));
 const ExecutionDashboard = lazy(() => import("./pages/execution/ExecutionDashboard"));
+const FinishingTracker = lazy(() => import("./pages/execution/FinishingTracker"));
 const ProgressDashboard = lazy(() => import("./views/progress/ProgressDashboard"));
 const PlanningPage = lazy(() => import("./pages/PlanningPage"));
 const ScheduleComparisonGrid = lazy(
@@ -78,7 +79,7 @@ const AiInsightsAdminPage = lazy(() => import("./pages/ai-insights/AiInsightsAdm
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  permission?: string;
+  permission?: string | string[];
 }
 
 const ProtectedRoute = ({ children, permission }: ProtectedRouteProps) => {
@@ -93,7 +94,7 @@ const ProtectedRoute = ({ children, permission }: ProtectedRouteProps) => {
     return <Navigate to={location.pathname.startsWith("/m") ? "/m/login" : "/login"} />;
   }
 
-  if (permission && !hasPermission(permission)) {
+  if (permission && !(Array.isArray(permission) ? permission.some(hasPermission) : hasPermission(permission))) {
     return (
       <div className="p-8 text-error">
         You do not have permission to view this page.
@@ -117,6 +118,11 @@ const RouteFallback = () => (
     </div>
   </div>
 );
+
+const LegacyFinishingRoute = () => {
+  const { projectId } = useParams();
+  return <Navigate to={`/dashboard/projects/${projectId}/planning?view=finishing`} replace />;
+};
 
 const AppRoutes = () => {
   return (
@@ -149,6 +155,8 @@ const AppRoutes = () => {
             </ProtectedRoute>
           }
         />
+        <Route path="execution/finishing" element={<ProtectedRoute permission="EXECUTION.FINISHING.READ"><FinishingTracker /></ProtectedRoute>} />
+        <Route path="projects/:projectId/finishing" element={<ProtectedRoute permission="EXECUTION.FINISHING.READ"><LegacyFinishingRoute /></ProtectedRoute>} />
         <Route
           path="users"
           element={
@@ -392,7 +400,7 @@ const AppRoutes = () => {
         <Route
           path="projects/:projectId/planning"
           element={
-            <ProtectedRoute permission="SCHEDULE.READ">
+            <ProtectedRoute permission={["SCHEDULE.READ", "EXECUTION.FINISHING.READ"]}>
               <PlanningPage />
             </ProtectedRoute>
           }
@@ -582,16 +590,14 @@ const AppRoutes = () => {
   );
 };
 
-function App() {
-  return (
-    <BrowserRouter>
+const appRouter = createBrowserRouter([{path:"*",element:
       <AuthProvider>
         <PluginRuntimeProvider>
           <AppRoutes />
         </PluginRuntimeProvider>
       </AuthProvider>
-    </BrowserRouter>
-  );
-}
+}]);
+
+function App() { return <RouterProvider router={appRouter}/>; }
 
 export default App;

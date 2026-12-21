@@ -1,0 +1,11 @@
+# AI-assisted WO quantity mapping
+
+AI Admin > Job Routing supports independent model configurations for executive insights and WO mapping. WO mapping is disabled until an administrator explicitly enables it and selects a provider configuration. Existing insights routing remains unchanged unless separately configured. WO limits: maximum rows, candidate count, input characters and output tokens. Actual billed token count depends on the selected model and is displayed when returned by the provider.
+
+WO Qty Mapper > Map using AI lists measurement leaves with full BOQ/WO scope, EPS location, allocated, linked and remaining quantities and units. Filter by work order/tower/floor, select a batch, request suggestions, and review the target WBS path. Select an alternate compatible activity if needed, reduce quantity if necessary, enter a manual reason for uncertain location, and explicitly check each approved row. Confirm links writes only approved rows. Existing same-activity links require the manual mapper. No implicit quantity splits or unit conversions.
+
+The backend uses project-scoped live WBS activities and active WO leaves, deterministic location filtering and token-bounded candidate ranking. The model sees compact source descriptions, measurement context, remaining quantity and candidate paths, not rates, credentials or vendor contact data. Unknown locations and invalid IDs cannot produce an automatic recommendation. Confirmation reloads facts and locks measurement rows, rejects stale balances, conflicts and duplicate links, then writes the same WO plan records and recalculates activity financials transactionally. Audit records identify the reviewer and mapping context.
+
+Access: internal full-project membership with `PLANNING.MATRIX.UPDATE` and `PLANNING.MATRIX.AI`; model/job configuration requires `AI.INSIGHTS.ADMIN`. No automatic fallback for WO mapping. A provider failure or invalid response cannot create links. The detailed skill is at `.codex/skills/wo-quantity-ai-mapping/SKILL.md`.
+
+API: `GET /planning/:projectId/wo-mapper/ai/catalog`, `POST .../ai/suggest` (`ids`), `POST .../ai/confirm` (`rows`: workOrderItemId, activityId, quantity, expectedRemaining, reason). Job settings persist using the existing SystemSetting entity; no new schema migration required.

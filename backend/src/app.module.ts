@@ -211,6 +211,8 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { PluginsModule } from './plugins/plugins.module';
 import { MilestoneModule } from './milestone/milestone.module';
 import { SnagModule } from './snag/snag.module';
+import { FinishingModule } from './finishing/finishing.module';
+import { FinishingActivity, FinishingProgress, FinishingProgressHistory, FinishingTargetSchedule, FinishingScheduleHistory } from './finishing/finishing.entity';
 import { PluginPackage } from './plugins/entities/plugin-package.entity';
 import { PluginInstall } from './plugins/entities/plugin-install.entity';
 import { PluginPermission } from './plugins/entities/plugin-permission.entity';
@@ -362,6 +364,11 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
         QualityFloorStructure,
         QualityUnit,
         QualityRoom,
+        FinishingActivity,
+        FinishingTargetSchedule,
+        FinishingScheduleHistory,
+        FinishingProgress,
+        FinishingProgressHistory,
         BuildingLineCoordinate,
         IssueTrackerDepartment,
         IssueTrackerDeptProjectConfig,
@@ -510,6 +517,7 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
     PluginsModule,
     MilestoneModule,
     SnagModule,
+    FinishingModule,
     AiInsightsModule,
     SyncModule,
     AppConfigModule,

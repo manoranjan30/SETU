@@ -34,6 +34,8 @@ import {
 import BoqGridPanel from "./BoqGridPanel";
 import ActivityPickerModal from "./ActivityPickerModal";
 import WoBulkMappingImportWizard from "./WoBulkMappingImportWizard";
+import AiWoMapper from "./AiWoMapper";
+import {useAuth} from "../../../context/AuthContext";
 import {
   buildActivitySuggestionIndex,
   computeActivitySuggestionsFromIndex,
@@ -1273,6 +1275,8 @@ const MapperAssistantPanel: React.FC<AssistantPanelProps> = ({
 };
 
 const ExecutionMapper: React.FC = () => {
+  const {hasPermission}=useAuth();
+  const [mapperTab,setMapperTab]=useState<"manual"|"ai">("manual");
   const { projectId } = useParams<{ projectId: string }>();
   const numericProjectId = Number(projectId || 0);
   const sessionKey = `${REVIEW_SESSION_PREFIX}:${numericProjectId}`;
@@ -2751,12 +2755,14 @@ const ExecutionMapper: React.FC = () => {
     }
   };
 
+  if(mapperTab==="ai"&&hasPermission("PLANNING.MATRIX.AI")&&hasPermission("PLANNING.MATRIX.UPDATE"))return <div className="flex h-full min-h-0 flex-col bg-surface-base"><nav className="flex shrink-0 gap-2 border-b border-border-default bg-surface-card p-2"><button className="px-3 py-1 text-sm" onClick={()=>setMapperTab("manual")}>Manual mapper</button><button className="px-3 py-1 text-sm border-b-2 border-primary font-semibold" aria-current="page">Map using AI</button></nav><AiWoMapper projectId={numericProjectId} onMapped={()=>setRefreshTrigger(v=>v+1)}/></div>;
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface-base">
       <div className="sticky top-0 z-50 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b bg-surface-card px-4 py-2 shadow-sm">
         <div className="flex min-w-0 items-center gap-2 text-text-secondary">
           <Split className="text-primary" size={20} />
           <h1 className="shrink-0 font-bold text-lg">WO Qty Mapper</h1>
+          {hasPermission("PLANNING.MATRIX.AI")&&hasPermission("PLANNING.MATRIX.UPDATE")&&<button className="flex shrink-0 items-center gap-1 rounded border border-border-default px-2 py-1 text-sm" onClick={()=>setMapperTab("ai")}><Sparkles size={15}/> Map using AI</button>}
           <span className="rounded-full bg-info-muted px-2 py-0.5 text-xs font-medium text-blue-800">
             Project #{numericProjectId}
           </span>

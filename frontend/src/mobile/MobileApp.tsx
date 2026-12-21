@@ -67,6 +67,12 @@ const compliancePermissions = [
 ];
 
 const MobileFieldWorkspace = lazy(() => import("./MobileFieldWorkspaces"));
+const MobileFinishingWorkspace = lazy(() => import("../pages/execution/FinishingTracker").then((m) => ({ default: m.FinishingWorkspace })));
+
+function MobileFinishingPage() {
+  const { projectId } = useParams();
+  return <MobileShell title="Finishing Tracker" hideQuickActions><Suspense fallback={<LoadingCard />}><MobileFinishingWorkspace key={projectId} project={Number(projectId)} mobile /></Suspense></MobileShell>;
+}
 
 const fieldMenus = {
   planning: [
@@ -442,7 +448,7 @@ function MobileQuickFab({ projectId }: { projectId?: string }) {
   );
 }
 
-function MobileShell({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
+function MobileShell({ title, subtitle, children, hideQuickActions = false }: { title: string; subtitle?: string; children: React.ReactNode; hideQuickActions?: boolean }) {
   const navigate = useNavigate();
   const { projectId } = useParams();
   const { logout } = useAuth();
@@ -527,7 +533,7 @@ function MobileShell({ title, subtitle, children }: { title: string; subtitle?: 
           </details>
         </header>
         <main className="mobile-page">{children}</main>
-        <MobileQuickFab projectId={projectId} />
+        {!hideQuickActions && <MobileQuickFab projectId={projectId} />}
         <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
           <NavLink to="/m/projects" end>
             <Home size={19} />
@@ -744,6 +750,7 @@ function ProjectModulesPage() {
     { title: "Approvals", subtitle: "My pending actions", icon: Bell, to: "quality/approvals", tone: "amber" },
     { title: "Planning", subtitle: "Schedule, work orders and tasks", icon: ClipboardList, to: "planning", tone: "blue" },
     { title: "Progress", subtitle: "Field quantities and attendance", icon: TrendingUp, to: "progress", tone: "green" },
+    ...(hasPermission(PermissionCode.FINISHING_READ) ? [{ title: "Finishing Tracker", subtitle: "Floor, unit and room completion", icon: ListChecks, to: "finishing", tone: "green" }] : []),
     { title: "Design", subtitle: "Drawings and revisions", icon: FileText, to: "design", tone: "blue" },
     { title: "QR Scan", subtitle: "Signature and lookup", icon: QrCode, to: "qr", tone: "green" },
     { title: "Profile", subtitle: "Signature and account", icon: User, to: "/m/profile", tone: "blue" },
@@ -4464,6 +4471,7 @@ export default function MobileApp() {
       <Route index element={<Navigate to="projects" replace />} />
       <Route path="projects" element={<ProjectsPage />} />
       <Route path="projects/:projectId" element={<ProjectModulesPage />} />
+      <Route path="projects/:projectId/finishing" element={<MobileFinishingPage />} />
       <Route path="projects/:projectId/tasks" element={<MyTasksPage />} />
       {(Object.keys(fieldMenus) as (keyof typeof fieldMenus)[]).flatMap((module) => [
         <Route key={module} path={`projects/:projectId/${module}`} element={<FieldHub module={module} />} />,

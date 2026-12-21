@@ -58,6 +58,7 @@ export class OpenRouterProvider implements IAiProvider {
 
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
+      signal: AbortSignal.timeout(60000),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.apiKey}`,

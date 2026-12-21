@@ -22,14 +22,17 @@ import PlanningReportsPage from "./planning/PlanningReportsPage";
 import ProjectHealthPage from "./planning/ProjectHealthPage";
 import PlanningActionsPage from "./planning/PlanningActionsPage";
 import CustomTrackerPage from "./planning/CustomTrackerPage";
+import { FinishingWorkspace } from "./execution/FinishingTracker";
+import { useAuth } from "../context/AuthContext";
 
 const PlanningPage = () => {
   const { projectId } = useParams();
   const pId = parseInt(projectId || "0");
+  const { hasPermission } = useAuth();
   // projectId is available via useParams in child components if needed, or we can pass it down.
   // Ideally, we keep it here if we need to fetch project-wide planning settings.
   const [searchParams, setSearchParams] = useSearchParams();
-  const currentView = searchParams.get("view") || "schedule"; // Default to schedule
+  const currentView = searchParams.get("view") || (hasPermission("SCHEDULE.READ") ? "schedule" : "finishing");
 
   const setCurrentView = (view: string) => {
     window.dispatchEvent(new Event("setu-route-loading-start"));
@@ -44,7 +47,10 @@ const PlanningPage = () => {
   };
 
   const renderContent = () => {
+    if (currentView !== "finishing" && !hasPermission("SCHEDULE.READ")) return <div className="p-8 text-error">You do not have permission to view this page.</div>;
     switch (currentView) {
+      case "finishing":
+        return <FinishingWorkspace key={pId} project={pId} />;
       case "schedule":
         return <SchedulePage />;
       case "matrix":

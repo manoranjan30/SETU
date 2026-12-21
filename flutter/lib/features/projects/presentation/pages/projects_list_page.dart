@@ -15,6 +15,7 @@ import 'package:setu_mobile/features/quality/presentation/pages/signature_qr_sca
 import 'package:setu_mobile/features/settings/offline_data_page.dart';
 import 'package:setu_mobile/features/sync/presentation/pages/sync_log_page.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/shared/widgets/app_version_text.dart';
 import 'package:shimmer/shimmer.dart';
 
 /// Landing page shown after successful login.
@@ -118,7 +119,23 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
               ),
             ),
             const SizedBox(width: 10),
-            const Text('SETU'),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('SETU'),
+                AppVersionText(
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                    color: Theme.of(context)
+                        .appBarTheme
+                        .foregroundColor
+                        ?.withValues(alpha: 0.7),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         actions: [

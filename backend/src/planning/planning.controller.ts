@@ -17,6 +17,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PlanningService } from './planning.service';
+import { WoAiMappingService } from './wo-ai-mapping.service';
 import { PlanningBasis } from './entities/boq-activity-plan.entity';
 import { MappingType } from './entities/wo-activity-plan.entity';
 import { ScheduleVersionService } from './schedule-version.service';
@@ -69,6 +70,7 @@ export class PlanningController {
     private readonly buildingLineCoordinateService: BuildingLineCoordinateService,
     private readonly issueTrackerService: IssueTrackerService,
     private readonly smartDistributeService: SmartDistributeService,
+    private readonly woAi:WoAiMappingService,
   ) {}
 
   // ── Tower Lens — 3D progress visualization ────────────────────────────────
@@ -737,6 +739,16 @@ export class PlanningController {
   ) {
     return this.planningService.getWoMapperMappings(projectId);
   }
+  @Get(':projectId/wo-mapper/ai/catalog')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiCatalog(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.catalog(projectId,req.user);}
+  @Post(':projectId/wo-mapper/ai/suggest')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiSuggest(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[]){return this.woAi.suggest(projectId,req.user,ids);}
+  @Post(':projectId/wo-mapper/ai/confirm')
+  @Permissions('PLANNING.MATRIX.AI')
+  @Auditable('PLANNING','CONFIRM_AI_WO_MAPPING','projectId')
+  aiConfirm(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('rows') rows:any[]){return this.woAi.confirm(projectId,req.user,rows);}
 
   @Post(':projectId/wo-mapper/import/preview')
   @Permissions('PLANNING.MATRIX.UPDATE')

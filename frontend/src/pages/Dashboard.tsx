@@ -20,8 +20,9 @@ const Dashboard = () => {
   ].includes(location.pathname.toLowerCase());
   const routeSearchParams = new URLSearchParams(location.search);
   const routeOwnsScroll =
+    /^\/dashboard\/projects\/\d+\/finishing\/?$/.test(location.pathname) ||
     location.pathname.toLowerCase().includes("/planning") &&
-    routeSearchParams.get("view") === "mapper";
+    ["mapper", "finishing"].includes(routeSearchParams.get("view") || "");
 
   useEffect(() => {
     const handleRouteLoadingStart = () => {

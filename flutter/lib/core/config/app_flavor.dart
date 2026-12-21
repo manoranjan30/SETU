@@ -20,6 +20,9 @@ class AppFlavor {
 
   static const String _flavor = String.fromEnvironment('FLAVOR', defaultValue: 'internal');
 
+  /// Raw flavor name ('internal' / 'playstore') — used in crash reports.
+  static String get name => _flavor;
+
   static bool get isInternal => _flavor == 'internal';
   static bool get isPlayStore => _flavor == 'playstore';
 }

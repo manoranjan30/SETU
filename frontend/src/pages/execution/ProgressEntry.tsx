@@ -17,6 +17,7 @@ import { VendorProgressPane } from "../../components/execution/VendorProgressPan
 import { Tree, type TreeNodeData } from "../../components/common/Tree";
 import ExecutionLogTable from "./ExecutionLogTable";
 import ActivityLaborAllocation from "../../components/labor/ActivityLaborAllocation";
+import { useAuth } from "../../context/AuthContext";
 
 // ---------------------------------------------------------------------------
 // External Components (Stable References)
@@ -28,6 +29,9 @@ const ProgressEntry = () => {
   const { projectId } = useParams<{ projectId: string }>();
   const { cleanDashboard: cleanEnabled } = useTheme();
   const navigate = useNavigate();
+  const {hasPermission}=useAuth();
+  const [pushingFinishing,setPushingFinishing]=useState(false);
+  const pushFinishing=async()=>{if(!projectId||!window.confirm("Push saved Planning progress to all explicitly mapped finishing locations in this project?"))return;setPushingFinishing(true);try{const {data}=await api.post(`/finishing/${projectId}/push-planning`);window.alert(`${data.updated} finishing entries updated from ${data.sources} Planning activities.`);}catch(e){window.alert((e as {response?:{data?:{message?:string}}}).response?.data?.message||"Unable to push finishing progress.");}finally{setPushingFinishing(false);}};
 
   // Layout State
   const [showTree, setShowTree] = useState(true);
@@ -382,6 +386,7 @@ const ProgressEntry = () => {
         </div>
 
         <div className="flex items-center gap-3">
+          {hasPermission("EXECUTION.FINISHING.PUSH")&&<button className="border border-border-default rounded px-3 py-2 text-text-primary bg-surface-card" disabled={pushingFinishing} onClick={()=>void pushFinishing()}>{pushingFinishing?"Pushing...":"Push to Finishing"}</button>}
           <div className="flex items-center bg-surface-raised rounded-md px-3 py-1.5 border border-transparent focus-within:border-primary focus-within:bg-surface-card transition-all">
             <Calendar className="w-4 h-4 text-text-muted mr-2" />
             <input

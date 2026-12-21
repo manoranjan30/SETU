@@ -44,7 +44,7 @@ export async function owningEpsProject(manager: EntityManager, id: unknown) {
 // Resolve record ownership on the server; a project ID supplied by the client is not proof of ownership.
 export async function resolveVendorRequestProject(manager: EntityManager, req: any): Promise<number | null> {
   const path = String(req.route?.path || req.path || '').replace(/^\/(?:api\/)?/, '').replace(/\/$/, '');
-  if (!/^(quality|execution|snag|progress|micro-schedules)(\/|$)/.test(path)) return null;
+  if (!/^(quality|execution|snag|progress|micro-schedules|finishing)(\/|$)/.test(path)) return null;
   const params = req.params || {};
   const lookup = async (entity: EntityTarget<any>, id: unknown, select: string, numeric = true) => {
     const key = numeric ? Number(id) : id;

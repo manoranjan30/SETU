@@ -7,6 +7,10 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
+    // Crash reports (Java/Kotlin, native and Dart) → Firebase console
+    // (project setu-723bb › Crashlytics). Also uploads the R8 mapping file on
+    // release builds so minified Java stack traces are readable.
+    id("com.google.firebase.crashlytics")
 }
 
 // Release signing — reads android/key.properties if present (git-ignored; see
