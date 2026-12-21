@@ -88,6 +88,8 @@ import {
 } from './entities/custom-tracker.entity';
 import { CustomTrackerController } from './custom-tracker.controller';
 import { CustomTrackerService } from './custom-tracker.service';
+import { AiInsightsModule } from '../ai-insights/ai-insights.module';
+import { WoAiMappingService } from './wo-ai-mapping.service';
 
 @Module({
   imports: [
@@ -155,6 +157,7 @@ import { CustomTrackerService } from './custom-tracker.service';
     WbsModule,
     NotificationsModule,
     MilestoneModule,
+    AiInsightsModule,
   ],
   controllers: [
     PlanningController,
@@ -166,6 +169,7 @@ import { CustomTrackerService } from './custom-tracker.service';
   ],
   providers: [
     PlanningService,
+    WoAiMappingService,
     CostService,
     BudgetService,
     ScheduleVersionService,

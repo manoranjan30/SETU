@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -172,9 +172,9 @@ class EhsIncidentBloc extends Bloc<EhsIncidentEvent, EhsIncidentState> {
     Emitter<EhsIncidentState> emit,
   ) async {
     // ── Serve SharedPreferences cache immediately ────────────────────────────
-    final prefs = await SharedPreferences.getInstance();
+    final blobs = OfflineBlobStore.instance;
     final cached =
-        prefs.getString(BackgroundDownloadService.ehsIncidentsKey(projectId));
+        await blobs.read(BackgroundDownloadService.ehsIncidentsKey(projectId));
     if (cached != null) {
       try {
         final list = jsonDecode(cached) as List<dynamic>;
@@ -193,7 +193,7 @@ class EhsIncidentBloc extends Bloc<EhsIncidentEvent, EhsIncidentState> {
       final raw = await _api.getEhsIncidents(projectId);
       final incidents =
           raw.map((e) => EhsIncident.fromJson(e as Map<String, dynamic>)).toList();
-      await prefs.setString(
+      await blobs.write(
           BackgroundDownloadService.ehsIncidentsKey(projectId), jsonEncode(raw));
       emit(EhsIncidentLoaded(incidents));
     } catch (_) {

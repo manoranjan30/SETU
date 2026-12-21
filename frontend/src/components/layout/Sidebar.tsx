@@ -183,7 +183,7 @@ const SidebarItem = ({
 };
 
 const Sidebar = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, hasPermission } = useAuth();
   const { installs } = usePluginRuntime();
   const location = useLocation();
   const navigate = useNavigate();
@@ -344,7 +344,7 @@ const Sidebar = () => {
                   label: "Planning & Schedule",
                   path: `/dashboard/projects/${activeProjectId}/planning`,
                   icon: Grid,
-                  permission: "PLANNING.MATRIX.READ",
+                  permission: hasPermission("EXECUTION.FINISHING.READ") ? "EXECUTION.FINISHING.READ" : "PLANNING.MATRIX.READ",
                 }}
               />
               <SidebarItem

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/utils/natural_sort.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/snag_desnag_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/snag_unit_workspace_page.dart';
@@ -158,6 +159,7 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
           entries: floors.entries.map((e) => (id: e.key, label: e.value)).toList(),
           icon: Icons.layers_outlined,
           emptyMessage: 'No floors found.',
+          compare: compareFloorLabels,
           onTap: (id, label) => setState(() {
             _selectedFloorId = id;
             _selectedFloorLabel = label;
@@ -166,7 +168,7 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
 
       case _Level.unit:
         final scoped = _units.where((u) => u.floorId == _selectedFloorId).toList()
-          ..sort((a, b) => a.unitLabel.compareTo(b.unitLabel));
+          ..sort((a, b) => naturalCompare(a.unitLabel, b.unitLabel));
         if (scoped.isEmpty) {
           return const Center(child: Text('No units on this floor.', style: TextStyle(color: Colors.grey)));
         }
@@ -376,11 +378,15 @@ class _EntryList extends StatelessWidget {
   final String emptyMessage;
   final void Function(int id, String label) onTap;
 
+  /// Label ordering; defaults to [naturalCompare] ("Tower 2" < "Tower 10").
+  final int Function(String a, String b)? compare;
+
   const _EntryList({
     required this.entries,
     required this.icon,
     required this.emptyMessage,
     required this.onTap,
+    this.compare,
   });
 
   @override
@@ -388,7 +394,8 @@ class _EntryList extends StatelessWidget {
     if (entries.isEmpty) {
       return Center(child: Text(emptyMessage, style: const TextStyle(color: Colors.grey)));
     }
-    final sorted = [...entries]..sort((a, b) => a.label.compareTo(b.label));
+    final cmp = compare ?? naturalCompare;
+    final sorted = [...entries]..sort((a, b) => cmp(a.label, b.label));
     return ListView.separated(
       padding: const EdgeInsets.all(12),
       itemCount: sorted.length,

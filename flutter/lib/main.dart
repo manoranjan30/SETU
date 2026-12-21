@@ -3,6 +3,9 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
+import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/auth/auth_service.dart';
 import 'package:setu_mobile/core/auth/token_manager.dart';
@@ -63,13 +66,37 @@ void main() async {
 
   // Initialize Firebase (reads google-services.json locally — fast)
   // Must complete before any FCM or Firestore call is made.
-  await Firebase.initializeApp();
+  var firebaseReady = true;
+  try {
+    await Firebase.initializeApp();
+  } catch (_) {
+    firebaseReady = false;
+  }
+
+  // Crash capture first — before anything touches SharedPreferences, so a
+  // crash in the rest of startup is still recorded and reported.
+  await CrashReporter.instance.init(firebaseReady: firebaseReady);
 
   // Load saved server URL before ApiClient is constructed so that
   // ApiEndpoints.baseUrl already returns the user-selected URL when Dio
   // builds its BaseOptions. ServerConfigService.init() reads SharedPreferences
   // and calls ApiEndpoints.setRuntimeUrl() if a saved URL exists.
+  CrashReporter.instance.breadcrumb('Startup: loading settings');
   await ServerConfigService.init();
+
+  // Move large offline caches left in SharedPreferences by older versions
+  // into files — they made the next launch run out of memory (see
+  // OfflineBlobStore). One-time; a no-op afterwards.
+  try {
+    final moved = await OfflineBlobStore.instance
+        .migrateFromPrefs(await SharedPreferences.getInstance());
+    if (moved > 0) {
+      CrashReporter.instance.breadcrumb('Startup: moved $moved offline caches to files');
+    }
+  } catch (e, st) {
+    CrashReporter.instance.recordError(e, st, context: 'offline cache migration');
+  }
+  CrashReporter.instance.breadcrumb('Startup: services');
 
   // Initialize secure storage
   // A single shared instance is passed down so that TokenManager and any
@@ -124,7 +151,9 @@ void main() async {
   );
 
   // Hand control to Flutter — the widget tree starts rendering here.
+  CrashReporter.instance.breadcrumb('Startup: first frame');
   runApp(const SETUMobileApp());
+  CrashReporter.instance.startStableTimer();
 
   // Post-startup non-blocking tasks
   // These run after the first frame is committed, so they never delay startup.

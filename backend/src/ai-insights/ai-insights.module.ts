@@ -8,6 +8,7 @@ import { AiInsightsService } from './ai-insights.service';
 import { AiModelConfigService } from './ai-model-config.service';
 import { AiProviderFactory } from './providers/ai-provider.factory';
 import { InsightDataAggregatorService } from './insight-data-aggregator.service';
+import { AiJobConfigService } from './ai-job-config.service';
 
 @Module({
   imports: [
@@ -18,8 +19,9 @@ import { InsightDataAggregatorService } from './insight-data-aggregator.service'
     AiInsightsService,
     AiModelConfigService,
     AiProviderFactory,
+    AiJobConfigService,
     InsightDataAggregatorService,
   ],
-  exports: [AiInsightsService, AiModelConfigService],
+  exports: [AiInsightsService, AiModelConfigService, AiJobConfigService],
 })
 export class AiInsightsModule {}

@@ -181,6 +181,7 @@ export const BOQ_PERMISSIONS: PermissionDef[] = [
 export const PLANNING_PERMISSIONS: PermissionDef[] = [
   perm('PLANNING.MATRIX.READ', 'View Distribution Matrix', 'PLANNING', R),
   perm('PLANNING.MATRIX.UPDATE', 'Distribute / Undistribute', 'PLANNING', U),
+  perm('PLANNING.MATRIX.AI', 'Review and Confirm AI WO Mapping', 'PLANNING', S),
   perm('PLANNING.ANALYSIS.READ', 'View Gap Analysis', 'PLANNING', R),
   perm('PLANNING.RECOVERY.MANAGE', 'Create Recovery Plan', 'PLANNING', S),
   perm('PLANNING.LOOKAHEAD.CREATE', 'Create Look-Ahead Plan', 'PLANNING', C),
@@ -256,6 +257,13 @@ export const EXECUTION_PERMISSIONS: PermissionDef[] = [
   perm('EXECUTION.ENTRY.DELETE', 'Delete Progress Log', 'EXECUTION', D),
   perm('EXECUTION.MICRO.CREATE', 'Submit Micro-Schedule Log', 'EXECUTION', C),
   perm('EXECUTION.ENTRY.APPROVE', 'Approve / Reject Progress', 'EXECUTION', S),
+  perm('EXECUTION.FINISHING.READ', 'View Finishing Tracker', 'EXECUTION', R),
+  perm('EXECUTION.FINISHING.MANAGE', 'Configure Finishing Activities', 'EXECUTION', S),
+  perm('EXECUTION.FINISHING.UPDATE', 'Update Finishing Progress', 'EXECUTION', U),
+  perm('EXECUTION.FINISHING.SCHEDULE', 'Update Finishing Target Dates', 'EXECUTION', U),
+  perm('EXECUTION.FINISHING.LINK', 'Link Planning Activities to Finishing', 'EXECUTION', S),
+  perm('EXECUTION.FINISHING.PUSH', 'Push Approved Planning Progress to Finishing', 'EXECUTION', S),
+  perm('EXECUTION.FINISHING.VERIFY', 'Verify Finishing Completion', 'EXECUTION', S),
 ];
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:in_app_update/in_app_update.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -45,12 +47,23 @@ class PlayStoreUpdateService {
       {required bool silent}) async {
     AppUpdateInfo info;
     try {
-      info = await InAppUpdate.checkForUpdate();
+      // Timeout: Play Core can hang (Play Store signed out / updating
+      // itself). Without it `_running` stayed true forever and no later
+      // launch, resume or manual tap could ever check again.
+      info = await InAppUpdate.checkForUpdate()
+          .timeout(const Duration(seconds: 25));
     } catch (e) {
       debugPrint('[PlayStoreUpdate] check failed (non-fatal): $e');
       if (!silent && context.mounted) {
-        _snack(context,
-            'Could not check Google Play for updates. Make sure you are online and the app was installed from Play Store.');
+        final s = e.toString();
+        final why = s.contains('APP_NOT_OWNED') || s.contains('(-10)')
+            ? 'This copy was not installed from Google Play, so Play cannot update it. Install SETU from the Play Store (testing link) once.'
+            : s.contains('API_NOT_AVAILABLE') || s.contains('(-3)')
+                ? 'Google Play Store is not available or not signed in on this phone.'
+                : e is TimeoutException
+                    ? 'Google Play did not respond. Check the internet and try again.'
+                    : 'Could not check Google Play for updates. Make sure you are online and the app was installed from Play Store.';
+        _snack(context, why);
       }
       return;
     }

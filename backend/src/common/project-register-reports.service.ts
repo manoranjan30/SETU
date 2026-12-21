@@ -73,8 +73,8 @@ export function registerExcel(report: RegisterSnapshot): Buffer {
   return write(book, { type: 'buffer', bookType: 'xlsx' });
 }
 
-export async function registerPdf(report: RegisterSnapshot): Promise<Buffer> {
-  const doc = new PDFDocument({ size: report.columns.length > 10 ? 'A3' : 'A4', layout: 'landscape', margin: 32, info: { Title: report.title } });
+export async function registerPdf(report: RegisterSnapshot, options?: {size?: 'A3'|'A4'; weights?: number[]}): Promise<Buffer> {
+  const doc = new PDFDocument({ size: options?.size || (report.columns.length > 10 ? 'A3' : 'A4'), layout: 'landscape', margin: 32, info: { Title: report.title } });
   const result = new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     doc.on('data', (chunk) => chunks.push(chunk));
@@ -84,7 +84,7 @@ export async function registerPdf(report: RegisterSnapshot): Promise<Buffer> {
   const left = doc.page.margins.left;
   const totalWidth = doc.page.width - left - doc.page.margins.right;
   const bottom = doc.page.height - doc.page.margins.bottom;
-  const scale = report.columns.map((name) => /description|remarks|action|requirement|issue|point/i.test(name) ? 2 : 1);
+  const scale = options?.weights?.length===report.columns.length?options.weights:report.columns.map((name) => /description|remarks|action|requirement|issue|point/i.test(name) ? 2 : 1);
   const widths = scale.map((factor) => totalWidth * factor / scale.reduce((a, b) => a + b, 0));
   let y = 32;
   let page = 0;

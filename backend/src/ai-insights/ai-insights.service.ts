@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { InsightTemplate } from './entities/insight-template.entity';
 import { InsightRun } from './entities/insight-run.entity';
 import { AiProviderFactory } from './providers/ai-provider.factory';
+import { AiJobConfigService } from './ai-job-config.service';
 import { InsightDataAggregatorService } from './insight-data-aggregator.service';
 import { RunInsightDto, InsightRunQueryDto } from './dto/run-insight.dto';
 import {
@@ -28,6 +29,7 @@ export class AiInsightsService {
     @InjectRepository(InsightRun)
     private readonly runRepo: Repository<InsightRun>,
     private readonly providerFactory: AiProviderFactory,
+    private readonly jobs: AiJobConfigService,
     private readonly aggregator: InsightDataAggregatorService,
   ) {}
 
@@ -161,7 +163,9 @@ export class AiInsightsService {
 
     try {
       // 1. Get all providers (active first) for fallback rotation
-      const candidates = await this.providerFactory.getAllWithKeys();
+      const job=await this.jobs.get('INSIGHTS');
+      if(!job.enabled)throw new ServiceUnavailableException('Insights AI job is disabled.');
+      const candidates = job.modelConfigId?[await this.providerFactory.getProviderForConfig(job.modelConfigId)]:await this.providerFactory.getAllWithKeys();
       if (candidates.length === 0) {
         throw new NotFoundException(
           'No AI model configurations with API keys found. ' +

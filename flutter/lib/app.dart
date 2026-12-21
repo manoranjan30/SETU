@@ -5,6 +5,7 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/config/app_flavor.dart';
+import 'package:setu_mobile/core/diagnostics/crash_report_prompt.dart';
 import 'package:setu_mobile/core/config/server_config_service.dart';
 import 'package:setu_mobile/core/navigation/deep_link_service.dart';
 import 'package:setu_mobile/core/navigation/pending_qr_service.dart';
@@ -50,6 +51,7 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
 
   late final Future<bool> _isServerConfigured;
   StreamSubscription<Uri>? _deepLinkSub;
+  Timer? _updateTimer;
 
   @override
   void initState() {
@@ -58,13 +60,36 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
     _isServerConfigured = ServerConfigService.instance.isConfigured();
     sl<NotificationService>().onNotificationTap = _handleNotificationTap;
     _checkForUpdate();
+    // The first check runs while the phone may still be bringing up the
+    // network after a cold start — a failed Play check is silent, so the
+    // user would never be prompted until the next resume. Re-check shortly
+    // after, then periodically while the app stays open (users often keep
+    // SETU in the foreground for a whole site visit).
+    // Play flavor only: PlayStoreUpdateService skips a check while its
+    // dialog is already open, so repeats can never stack dialogs.
+    if (AppFlavor.isPlayStore) {
+      Future.delayed(const Duration(seconds: 20), _checkForUpdate);
+      _updateTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
+          _checkForUpdate();
+        }
+      });
+    }
     _initDeepLinks();
+    // Offer to send the crash report saved by the previous (crashed) launch.
+    // Delayed so it doesn't fight the login screen / update dialog.
+    Future.delayed(const Duration(seconds: 3), () {
+      final ctx = _navigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) CrashReportPrompt.maybeShow(ctx);
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _deepLinkSub?.cancel();
+    _updateTimer?.cancel();
     super.dispose();
   }
 
@@ -145,6 +170,10 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
     // site) covers both the cold-start and resume triggers in one place, and
     // any future caller automatically inherits the same guard.
     // The Play build uses Google Play's in-app update API instead.
+    if (!mounted) return;
+    // scheduleFrame: on resume / from a timer no frame may be pending, and a
+    // post-frame callback would otherwise wait until the user touches the UI.
+    WidgetsBinding.instance.scheduleFrame();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = _navigatorKey.currentContext;
       if (ctx == null) return;

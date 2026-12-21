@@ -456,7 +456,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   /// has ever been cached for this project.
   Future<SnagDesnagOverviewLoaded?> _tryLoadCachedOverview(int projectId) async {
     final cache = await SnagOfflineCache.create();
-    final cached = cache.readOverview(projectId);
+    final cached = await cache.readOverview(projectId);
     if (cached == null) return null;
     final (rawSteps, rawUnits) = cached;
     final processSteps = rawSteps
@@ -496,7 +496,7 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     } catch (e) {
       if (_isNetwork(e)) {
         final cache = await SnagOfflineCache.create();
-        final cachedData = cache.readListDetail(event.snagListId!);
+        final cachedData = await cache.readListDetail(event.snagListId!);
         if (cachedData != null) {
           final list = await _withPendingQueue(SnagList.fromJson(cachedData));
           _currentList = list;

@@ -8,6 +8,8 @@ import 'package:setu_mobile/core/api/api_endpoints.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/media/photo_cache_manager.dart';
+import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
+import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 
 // ---------------------------------------------------------------------------
@@ -158,6 +160,8 @@ class BackgroundDownloadService {
   final SetuApiClient _apiClient;
   final AppDatabase _database;
   final Logger _log = Logger();
+  final OfflineBlobStore _blobs = OfflineBlobStore.instance;
+  String? _lastCrumb;
 
   bool _isDownloading = false;
 
@@ -526,8 +530,9 @@ class BackgroundDownloadService {
 
       _emit(DownloadProgress(status: DownloadStatus.done, bytesUsed: bytesUsed));
       _log.i('BackgroundDownload: done. Storage: ${_fmt(bytesUsed)}');
-    } catch (e) {
+    } catch (e, st) {
       _log.e('BackgroundDownload error: $e');
+      CrashReporter.instance.recordError(e, st, context: 'offline download');
       _emit(DownloadProgress(
           status: DownloadStatus.error, errorMessage: e.toString()));
     } finally {
@@ -718,7 +723,6 @@ class BackgroundDownloadService {
   /// bloc reads from this cache when the network is unavailable.
   Future<int> _downloadTowerProgress(int alreadyUsedBytes) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
@@ -726,7 +730,7 @@ class BackgroundDownloadService {
         if (raw != null) {
           final encoded = jsonEncode(raw);
           // Persist as JSON string under a per-project key.
-          await prefs.setString(towerProgressKey(projectId), encoded);
+          await _blobs.write(towerProgressKey(projectId), encoded);
           totalBytes += encoded.length;
         }
         if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
@@ -743,14 +747,13 @@ class BackgroundDownloadService {
   /// painter can render real building footprints without a network call.
   Future<int> _downloadBuildingCoordinates(int alreadyUsedBytes) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
         final raw = await _apiClient.getBuildingLineCoordinates(projectId);
         if (raw != null) {
           final encoded = jsonEncode(raw);
-          await prefs.setString(buildingCoordsKey(projectId), encoded);
+          await _blobs.write(buildingCoordsKey(projectId), encoded);
           totalBytes += encoded.length;
         }
         if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
@@ -837,13 +840,12 @@ class BackgroundDownloadService {
   /// [EhsIncidentBloc] can display them when the network is unavailable.
   Future<int> _downloadEhsIncidents(int alreadyUsedBytes) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
         final raw = await _apiClient.getEhsIncidents(projectId);
         final encoded = jsonEncode(raw);
-        await prefs.setString(ehsIncidentsKey(projectId), encoded);
+        await _blobs.write(ehsIncidentsKey(projectId), encoded);
         totalBytes += encoded.length;
         if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
       }
@@ -859,14 +861,13 @@ class BackgroundDownloadService {
   /// inspection list even when the server is unreachable.
   Future<int> _downloadQualityInspections(int alreadyUsedBytes) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
         final raw = await _apiClient.getQualityInspections(
             projectId: projectId);
         final encoded = jsonEncode(raw);
-        await prefs.setString(qualityInspectionsKey(projectId), encoded);
+        await _blobs.write(qualityInspectionsKey(projectId), encoded);
         totalBytes += encoded.length;
         if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
       }
@@ -893,7 +894,7 @@ class BackgroundDownloadService {
       int totalBytes = 0;
 
       for (final projectId in projectIds) {
-        final cachedJson = prefs.getString(qualityInspectionsKey(projectId));
+        final cachedJson = await _blobs.read(qualityInspectionsKey(projectId));
         if (cachedJson == null) continue;
 
         final list = (jsonDecode(cachedJson) as List<dynamic>).cast<Map<String, dynamic>>();
@@ -909,7 +910,7 @@ class BackgroundDownloadService {
             // Smart: 3 API calls per inspection — skip when its list entry
             // (status, stages, updatedAt…) is unchanged and already cached.
             final summary = jsonEncode(inspection);
-            if (prefs.getString(inspectionDetailKey(inspectionId)) != null &&
+            if (await _blobs.exists(inspectionDetailKey(inspectionId)) &&
                 _unchanged(prefs, 'insp_$inspectionId', summary)) {
               continue;
             }
@@ -925,7 +926,7 @@ class BackgroundDownloadService {
               'observations': results[1],
               'workflow': results[2],
             });
-            await prefs.setString(inspectionDetailKey(inspectionId), encoded);
+            await _blobs.write(inspectionDetailKey(inspectionId), encoded);
             await _remember(prefs, 'insp_$inspectionId', summary);
             totalBytes += encoded.length;
           } catch (_) {
@@ -993,29 +994,26 @@ class BackgroundDownloadService {
   /// cache. URLs come from what was cached in P10/P12b.
   Future<int> _preCacheInspectionAndIncidentPhotos(int alreadyUsedBytes) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
-      final details = <String>[];
-      final incidents = <String>[];
+      // URLs are extracted one cached file at a time — never hold every
+      // inspection detail in memory together.
+      final urlSet = <String>{};
       for (final projectId in projectIds) {
-        final list = prefs.getString(qualityInspectionsKey(projectId));
+        final list = await _blobs.read(qualityInspectionsKey(projectId));
         if (list != null) {
           try {
             for (final i in (jsonDecode(list) as List<dynamic>)
                 .whereType<Map<String, dynamic>>()) {
               final id = i['id'];
-              final d = id is int ? prefs.getString(inspectionDetailKey(id)) : null;
-              if (d != null) details.add(d);
+              final d = id is int ? await _blobs.read(inspectionDetailKey(id)) : null;
+              if (d != null) urlSet.addAll(inspectionPhotoUrls([d]));
             }
           } catch (_) {}
         }
-        final inc = prefs.getString(ehsIncidentsKey(projectId));
-        if (inc != null) incidents.add(inc);
+        final inc = await _blobs.read(ehsIncidentsKey(projectId));
+        if (inc != null) urlSet.addAll(incidentPhotoUrls([inc]));
       }
-      final urls = <String>{
-        ...inspectionPhotoUrls(details),
-        ...incidentPhotoUrls(incidents),
-      }.toList();
+      final urls = urlSet.toList();
 
       final cacheManager = SetuPhotoCacheManager();
       int totalBytes = 0;
@@ -1209,7 +1207,7 @@ class BackgroundDownloadService {
         final listId = u['snagListId'];
         if (listId is! int) continue; // unit not started — nothing to fetch
         final summary = jsonEncode(u);
-        if (cache.readListDetail(listId) != null &&
+        if (await cache.hasListDetail(listId) &&
             _unchanged(prefs, 'snag_list_$listId', summary,
                 maxAge: const Duration(hours: 6))) {
           continue;
@@ -1256,6 +1254,16 @@ class BackgroundDownloadService {
     final tiers = <List<String>>[[], [], []];
     final seen = <String>{};
     for (final list in lists) {
+      collectSnagPhotoUrls(list, tiers, seen);
+    }
+    return [...tiers[0], ...tiers[1], ...tiers[2]];
+  }
+
+  /// Adds one unit detail's photo URLs into [tiers] (see [snagPhotoUrls]),
+  /// so callers can stream unit files without holding them all in memory.
+  static void collectSnagPhotoUrls(
+      Map<String, dynamic> list, List<List<String>> tiers, Set<String> seen) {
+    {
       final current = list['currentRound'];
       for (final round in (list['rounds'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()) {
@@ -1278,7 +1286,6 @@ class BackgroundDownloadService {
         }
       }
     }
-    return [...tiers[0], ...tiers[1], ...tiers[2]];
   }
 
   /// Downloads snag evidence photos into the shared photo cache — the same
@@ -1290,11 +1297,15 @@ class BackgroundDownloadService {
     try {
       final projectIds = (await _database.selectOnlyDistinctProjectIds()).toSet();
       final cache = await SnagOfflineCache.create();
-      final lists = cache.readAllListDetails().where((l) {
+      final tiers = <List<String>>[[], [], []];
+      final seen = <String>{};
+      await cache.forEachListDetail((l) {
         final pid = l['projectId'];
-        return pid is! int || projectIds.contains(pid);
-      }).toList();
-      final urls = snagPhotoUrls(lists);
+        if (pid is! int || projectIds.contains(pid)) {
+          collectSnagPhotoUrls(l, tiers, seen);
+        }
+      });
+      final urls = [...tiers[0], ...tiers[1], ...tiers[2]];
       if (urls.isEmpty) return 0;
 
       final cacheManager = SetuPhotoCacheManager();
@@ -1334,6 +1345,14 @@ class BackgroundDownloadService {
   /// The `isClosed` guard prevents a `Bad state: Cannot add event after close`
   /// error if `dispose()` is called while a download is still in progress.
   void _emit(DownloadProgress p) {
+    // Trail for crash reports — one line per step (not per photo).
+    final label = p.stepLabel?.replaceAll(RegExp(r' \d+/\d+…$'), '');
+    final crumb = '${p.status.name}${label != null ? ': $label' : ''}';
+    if (crumb != _lastCrumb) {
+      _lastCrumb = crumb;
+      CrashReporter.instance.breadcrumb('Offline download $crumb'
+          '${p.errorMessage != null ? ' — ${p.errorMessage}' : ''}');
+    }
     if (!_progressCtrl.isClosed) _progressCtrl.add(p);
   }
 
@@ -1409,5 +1428,7 @@ class BackgroundDownloadService {
     for (final k in prefs.getKeys().where((k) => k.startsWith(_fpPrefix)).toList()) {
       await prefs.remove(k);
     }
+    // Large offline caches live in files now — clear them with the rest.
+    await OfflineBlobStore.instance.clear();
   }
 }

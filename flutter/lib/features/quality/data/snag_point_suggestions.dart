@@ -71,7 +71,7 @@ class SnagPointSuggestions {
       final cache = await SnagOfflineCache.create();
 
       // Configured common points (all steps, all activities).
-      final overview = cache.readOverview(projectId);
+      final overview = await cache.readOverview(projectId);
       if (overview != null) {
         for (final step in overview.$1.whereType<Map<String, dynamic>>()) {
           for (final act in (step['activities'] as List<dynamic>? ?? const [])
@@ -92,9 +92,9 @@ class SnagPointSuggestions {
       }
 
       // Points from every cached unit of this project.
-      for (final list in cache.readAllListDetails()) {
+      await cache.forEachListDetail((list) {
         final pid = list['projectId'];
-        if (pid is int && pid != projectId) continue;
+        if (pid is int && pid != projectId) return;
         for (final round in (list['rounds'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()) {
           for (final item in (round['items'] as List<dynamic>? ?? const [])
@@ -105,7 +105,7 @@ class SnagPointSuggestions {
                 trade: item['trade'] as String?);
           }
         }
-      }
+      });
     } catch (_) {}
 
     // Points raised offline, not yet on the server.

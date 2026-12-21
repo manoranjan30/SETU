@@ -21,6 +21,23 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.setu.mobile/diagnostics")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "exitReasons" -> result.success(
+                            Diagnostics.exitReasons(this, (call.argument<Number>("sinceMs"))?.toLong() ?: 0L)
+                        )
+                        "deviceInfo" -> result.success(Diagnostics.deviceInfo(this))
+                        "nativeLog" -> result.success(
+                            DiagnosticsLog.file(this).takeIf { it.exists() }?.readText() ?: ""
+                        )
+                        else -> result.notImplemented()
+                    }
+                } catch (t: Throwable) {
+                    result.error("DIAG_FAILED", t.toString(), null)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

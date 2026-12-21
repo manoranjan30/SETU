@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:setu_mobile/core/utils/natural_sort.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/snag_unit_workspace_page.dart';
 
@@ -27,7 +28,12 @@ class SnagFullFinalApprovedPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final approved = units.where((u) => u.overallStatus == SnagListStatus.handoverReady).toList()
-      ..sort((a, b) => a.unitLabel.compareTo(b.unitLabel));
+      ..sort((a, b) {
+        final t = naturalCompare(a.towerLabel, b.towerLabel);
+        if (t != 0) return t;
+        final f = compareFloorLabels(a.floorLabel, b.floorLabel);
+        return f != 0 ? f : naturalCompare(a.unitLabel, b.unitLabel);
+      });
 
     return Scaffold(
       appBar: AppBar(

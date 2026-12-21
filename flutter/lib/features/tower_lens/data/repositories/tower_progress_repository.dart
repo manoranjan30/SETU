@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/floor_progress.dart';
@@ -87,9 +87,8 @@ class TowerProgressRepository {
   /// Read tower progress from SharedPreferences (written by BackgroundDownloadService).
   Future<Map<String, dynamic>?> _loadCachedTowerProgress(int projectId) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final json =
-          prefs.getString(BackgroundDownloadService.towerProgressKey(projectId));
+      final json = await OfflineBlobStore.instance
+          .read(BackgroundDownloadService.towerProgressKey(projectId));
       if (json == null) return null;
       return jsonDecode(json) as Map<String, dynamic>?;
     } catch (_) {
@@ -100,9 +99,8 @@ class TowerProgressRepository {
   /// Read building coordinates from SharedPreferences.
   Future<Map<String, dynamic>?> _loadCachedBuildingCoords(int projectId) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final json = prefs
-          .getString(BackgroundDownloadService.buildingCoordsKey(projectId));
+      final json = await OfflineBlobStore.instance
+          .read(BackgroundDownloadService.buildingCoordsKey(projectId));
       if (json == null) return null;
       return jsonDecode(json) as Map<String, dynamic>?;
     } catch (_) {
@@ -115,8 +113,7 @@ class TowerProgressRepository {
   void _persistTowerProgress(
       int projectId, Map<String, dynamic> data) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      await OfflineBlobStore.instance.write(
           BackgroundDownloadService.towerProgressKey(projectId),
           jsonEncode(data));
     } catch (_) {}
@@ -125,8 +122,7 @@ class TowerProgressRepository {
   void _persistBuildingCoords(
       int projectId, Map<String, dynamic> data) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      await OfflineBlobStore.instance.write(
           BackgroundDownloadService.buildingCoordsKey(projectId),
           jsonEncode(data));
     } catch (_) {}

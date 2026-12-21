@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -500,8 +500,7 @@ class QualityApprovalBloc
           .map((e) => QualityInspection.fromJson(e as Map<String, dynamic>))
           .toList();
 
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      await OfflineBlobStore.instance.write(
           BackgroundDownloadService.qualityInspectionsKey(event.projectId),
           jsonEncode(raw));
 
@@ -518,8 +517,7 @@ class QualityApprovalBloc
               e.toString().toLowerCase().contains('socket');
       if (isNetworkError) {
         try {
-          final prefs = await SharedPreferences.getInstance();
-          final cached = prefs.getString(
+          final cached = await OfflineBlobStore.instance.read(
               BackgroundDownloadService.qualityInspectionsKey(event.projectId));
           if (cached != null) {
             final list = jsonDecode(cached) as List<dynamic>;
@@ -583,8 +581,7 @@ class QualityApprovalBloc
 
       // Persist for next offline session.
       try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(
+        await OfflineBlobStore.instance.write(
           BackgroundDownloadService.inspectionDetailKey(event.inspection.id),
           jsonEncode({
             'detail': detailRaw,
@@ -612,8 +609,7 @@ class QualityApprovalBloc
               e.toString().toLowerCase().contains('socket');
       if (isNetworkError) {
         try {
-          final prefs = await SharedPreferences.getInstance();
-          final cached = prefs.getString(
+          final cached = await OfflineBlobStore.instance.read(
               BackgroundDownloadService.inspectionDetailKey(event.inspection.id));
           if (cached != null) {
             final map = jsonDecode(cached) as Map<String, dynamic>;

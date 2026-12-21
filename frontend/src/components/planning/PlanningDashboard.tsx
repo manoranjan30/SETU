@@ -49,6 +49,12 @@ const PlanningDashboard: React.FC<PlanningDashboardProps> = ({
       permission: PermissionCode.MICRO_SCHEDULE_READ,
     },
     {
+      key: "finishing",
+      icon: <ClipboardList size={18} />,
+      label: "Finishing Tracker",
+      permission: PermissionCode.FINISHING_READ,
+    },
+    {
       key: "matrix",
       icon: <Layers size={18} />,
       label: "Schedule Mapper",
@@ -160,7 +166,7 @@ const PlanningDashboard: React.FC<PlanningDashboardProps> = ({
   ];
 
   const visibleMenuItems = menuItems.filter(
-    (item: any) => !item.permission || hasPermission(item.permission),
+    (item: any) => (item.key === "finishing" || hasPermission(PermissionCode.SCHEDULE_READ)) && (!item.permission || hasPermission(item.permission)),
   );
   const isRecognizedView =
     currentView === "gantt_version" ||
@@ -176,7 +182,7 @@ const PlanningDashboard: React.FC<PlanningDashboardProps> = ({
     <div
       className={clsx(
         "ui-shell flex overflow-hidden ui-animate-page",
-        currentView === "mapper" ? "h-full min-h-0" : "min-h-full",
+        currentView === "mapper" || currentView === "finishing" ? "h-full min-h-0" : "min-h-full",
       )}
     >
       {/* Sidebar */}
@@ -218,6 +224,7 @@ const PlanningDashboard: React.FC<PlanningDashboardProps> = ({
           "schedule",
           "micro_schedule",
           "mapper",
+          "finishing",
           "matrix",
           "schedules",
           "gantt_version",

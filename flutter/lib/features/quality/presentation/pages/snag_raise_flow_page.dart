@@ -127,7 +127,7 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
         raw = await sl<SetuApiClient>().getSnagVendors(widget.projectId);
         await cache.saveVendors(widget.projectId, raw);
       } catch (e) {
-        final cached = cache.readVendors(widget.projectId);
+        final cached = await cache.readVendors(widget.projectId);
         if (cached == null) rethrow;
         raw = cached;
       }

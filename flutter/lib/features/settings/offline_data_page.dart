@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/injection_container.dart';
 
@@ -238,6 +239,28 @@ class _OfflineDataPageState extends State<OfflineDataPage> {
                 style: TextStyle(color: Colors.red.shade700)),
             style: OutlinedButton.styleFrom(
               side: BorderSide(color: Colors.red.shade300),
+              minimumSize: const Size(double.infinity, 48),
+            ),
+          ),
+
+          const SizedBox(height: 8),
+
+          // ---- Crash / diagnostic report ----
+          OutlinedButton.icon(
+            onPressed: () async {
+              try {
+                await CrashReporter.instance.shareReport();
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Could not create report: $e')),
+                  );
+                }
+              }
+            },
+            icon: const Icon(Icons.bug_report_outlined),
+            label: const Text('Send Crash / Diagnostic Report'),
+            style: OutlinedButton.styleFrom(
               minimumSize: const Size(double.infinity, 48),
             ),
           ),

@@ -1,0 +1,27 @@
+import { BadRequestException } from '@nestjs/common';
+import { WoAiMappingService } from './wo-ai-mapping.service';
+
+describe('WO AI review boundary',()=>{
+  const location={tower:'A',floor:'1',towerKey:'1',floorKey:'11'};
+  const source={id:1,description:'Steel reinforcement',boq:'Rebar',measurement:'Slab',path:'A/1',location,remaining:10,uom:'kg',eligible:true,existing:[]};
+  const candidate={id:2,name:'Slab reinforcement',code:'A2',path:'A/1',location};
+  function setup(){
+    const complete=jest.fn().mockResolvedValue({text:JSON.stringify({rows:[{id:1,activityId:2,reason:'Same floor and scope'}]}),modelUsed:'test',tokensUsed:120});
+    const jobs={provider:jest.fn().mockResolvedValue({provider:{complete},config:{model:'test',maxTokens:1000},limits:{maxRows:2,maxCandidates:3,maxInputChars:10000,maxOutputTokens:200}})};
+    const db={transaction:jest.fn()};const service=new WoAiMappingService(db as any,jobs as any,{} as any);
+    jest.spyOn(service as any,'access').mockResolvedValue(undefined);
+    const context=jest.spyOn(service as any,'context').mockResolvedValue({sources:[source],candidates:[candidate]});
+    return {service,complete,context,db};
+  }
+  it('returns a bounded proposal without writing a mapping',async()=>{
+    const {service,complete,db}=setup();const result=await service.suggest(7,{id:1},[1]);
+    expect(result.rows[0].activityId).toBe(2);expect(result.tokens).toBe(120);expect(complete.mock.calls[0][0].maxTokens).toBe(200);expect(db.transaction).not.toHaveBeenCalled();
+  });
+  it('does not call a model for cross-floor candidates',async()=>{
+    const {service,complete,context}=setup();context.mockResolvedValue({sources:[source],candidates:[{...candidate,location:{...location,floor:'10',floorKey:'110'}}]});
+    const result=await service.suggest(7,{id:1},[1]);expect(result.rows[0].activityId).toBeNull();expect(complete).not.toHaveBeenCalled();
+  });
+  it('rejects oversized requests before inference',async()=>{
+    const {service,complete}=setup();await expect(service.suggest(7,{id:1},[1,2,3])).rejects.toThrow(BadRequestException);expect(complete).not.toHaveBeenCalled();
+  });
+});

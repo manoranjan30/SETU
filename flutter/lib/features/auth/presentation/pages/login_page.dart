@@ -9,6 +9,7 @@ import 'package:setu_mobile/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:setu_mobile/features/auth/presentation/pages/otp_verification_page.dart';
 import 'package:setu_mobile/features/projects/presentation/pages/projects_list_page.dart';
 import 'package:setu_mobile/features/server_setup/presentation/pages/server_setup_page.dart';
+import 'package:setu_mobile/shared/widgets/app_version_text.dart';
 
 /// The app's entry screen.
 /// Divided into two sections: a cream-coloured brand panel (42% of screen
@@ -352,9 +353,17 @@ class _LoginPageState extends State<LoginPage> {
                             const SizedBox(height: 16),
 
                             // App version + copyright notice
+                            // Real installed version + build (was hard-coded).
+                            const Center(
+                              child: AppVersionText(
+                                prefix: 'Version ',
+                                style: TextStyle(
+                                    fontSize: 11, color: AppColors.textHint),
+                              ),
+                            ),
                             const Center(
                               child: Text(
-                                'Version 1.1.0  ·  © 2026 SETU',
+                                '© 2026 SETU',
                                 style: TextStyle(
                                     fontSize: 11, color: AppColors.textHint),
                               ),
