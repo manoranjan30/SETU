@@ -1,4 +1,6 @@
-import { BadRequestException, ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { AiProviderError } from '../ai-insights/providers/ai-provider-error';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
 import { AiJobConfigService } from '../ai-insights/ai-job-config.service';
 import { EpsNode } from '../eps/eps.entity';
@@ -20,6 +22,8 @@ const round=(v:number)=>Math.round(v*1000)/1000;
 @Injectable()
 export class WoAiMappingService {
   private running=new Set<number>();
+  private readonly logger=new Logger(WoAiMappingService.name);
+  private readonly traces=new Map<string,{project:number;userId:number;updated:number;events:{at:string;stage:string;message:string}[]}>();
   constructor(private db:DataSource,private jobs:AiJobConfigService,private planning:PlanningService){}
 
   private async access(projectId:number,user:any,permission:string){
@@ -46,7 +50,7 @@ export class WoAiMappingService {
     const wbsMap=new Map(wbs.map(n=>[n.id,n]));const itemMap=new Map(items.map(i=>[i.id,i]));
     const pathFor=(id?:number)=>{const names:string[]=[];const seen=new Set<number>();for(let n=id?wbsMap.get(id):undefined;n&&!seen.has(n.id);n=n.parentId?wbsMap.get(n.parentId):undefined){seen.add(n.id);names.unshift(n.wbsName);}return names;};
     const matchNode=(segments:string[],types:string[],parentKey?:string|null)=>{const matches=nodes.filter(n=>types.includes(n.type)&&(!parentKey||ancestry(n.id).some(a=>String(a.id)===parentKey))&&segments.some(s=>norm(s)===norm(n.name)||(norm(n.name).length>2&&(' '+norm(s)+' ').includes(' '+norm(n.name)+' '))));return matches.length===1?matches[0]:null;};
-    const candidates:Candidate[]=activities.filter(a=>!a.isMilestone&&a.activityType!=='MILESTONE').map(a=>{const parts=pathFor(a.wbsNode?.id);const tower=matchNode([...parts,a.activityName],['TOWER'])||matchNode([...parts,a.activityName],['BLOCK']);const floor=matchNode([...parts,a.activityName],['FLOOR'],tower?String(tower.id):null);const explicit=location(a.projectId);return {id:a.id,code:a.activityCode,name:a.activityName,path:parts.join(' / '),location:explicit.tower?explicit:location(tower?(floor?.id||tower.id):null)};});
+    const candidates:Candidate[]=activities.filter(a=>!a.isMilestone&&a.activityType!=='MILESTONE').map(a=>{const parts=pathFor(a.wbsNode?.id);const explicit=location(a.projectId);const tower=explicit.towerKey?byNode.get(Number(explicit.towerKey)):matchNode([...parts,a.activityName],['TOWER'])||matchNode([...parts,a.activityName],['BLOCK']);const floor=explicit.floorKey?byNode.get(Number(explicit.floorKey)):matchNode([...parts,a.activityName],['FLOOR'],tower?String(tower.id):null);return {id:a.id,code:a.activityCode,name:a.activityName,path:parts.join(' / '),location:location(tower?(floor?.id||tower.id):null)};});
     const byItem=new Map<number,WoActivityPlan[]>();for(const p of plans){const list=byItem.get(p.workOrderItemId)||[];list.push(p);byItem.set(p.workOrderItemId,list);}
     const sources:Source[]=items.filter(i=>i.nodeType==='MEASUREMENT').map(i=>{const names:string[]=[];const seen=new Set<number>();for(let x:WorkOrderItem|undefined=i;x&&!seen.has(x.id);x=x.parentWorkOrderItemId?itemMap.get(x.parentWorkOrderItemId):undefined){seen.add(x.id);names.unshift(x.description);}
       const rawId=i.measurementElement?.epsNodeId||i.boqItem?.epsNodeId||null;const locationId=rawId&&byNode.has(rawId)?rawId:null;
@@ -58,29 +62,43 @@ export class WoAiMappingService {
     return {sources,candidates,itemMap,activityById:new Map(activities.map(a=>[a.id,a]))};
   }
 
-  async catalog(projectId:number,user:any){await this.access(projectId,user,'PLANNING.MATRIX.AI');const {sources,candidates}=await this.context(projectId);const limits=await this.jobs.get('WO_MAPPING');return {sources,candidates,limits};}
+  async catalog(projectId:number,user:any){await this.access(projectId,user,'PLANNING.MATRIX.AI');const {sources,candidates}=await this.context(projectId);const limits=await this.jobs.get('WO_MAPPING');const job=await this.jobs.status('WO_MAPPING');return {sources,candidates,limits,job,summary:{eligible:sources.filter(s=>s.eligible).length,locatedCandidates:candidates.filter(c=>c.location.tower).length,blocked:sources.reduce((counts,s)=>{if(s.reason)counts[s.reason]=(counts[s.reason]||0)+1;return counts;},{} as Record<string,number>)}};}
 
-  async suggest(projectId:number,user:any,ids:number[]){
+  async trace(projectId:number,user:any,id:string){await this.access(projectId,user,'PLANNING.MATRIX.AI');const t=this.traces.get(id);return t&&t.project===projectId&&t.userId===user.id?t.events:[];}
+
+  async suggest(projectId:number,user:any,ids:number[],requestId?:string){
     await this.access(projectId,user,'PLANNING.MATRIX.AI');
     if(this.running.has(projectId))throw new BadRequestException('A mapping AI request is already running for this project.');
+    const id=typeof requestId==='string'&&/^[a-zA-Z0-9-]{1,80}$/.test(requestId)?requestId:randomUUID();
+    for(const [key,t] of this.traces)if(Date.now()-t.updated>3600000||this.traces.size>=100)this.traces.delete(key);
+    if(this.traces.has(id))throw new BadRequestException('Request ID already used. Start a new request.');
+    const trace={project:projectId,userId:user.id,updated:Date.now(),events:[] as {at:string;stage:string;message:string}[]};this.traces.set(id,trace);
+    const log=(stage:string,message:string)=>{trace.events.push({at:new Date().toISOString(),stage,message});trace.updated=Date.now();this.logger.log(`[${id}] project=${projectId} ${stage}: ${message}`);};
     this.running.add(projectId);
     try{
+      log('START',`Selected ${Array.isArray(ids)?ids.length:0} measurements.`);
       const {provider,config,limits}=await this.jobs.provider('WO_MAPPING');
+      log('MODEL',`${config.provider||'provider'} / ${config.model}; output cap ${Math.min(config.maxTokens,limits.maxOutputTokens)} tokens.`);
       if(config.provider==='openrouter'&&config.endpoint&&!/^https:\/\/openrouter\.ai\/api\/v1\/?$/.test(config.endpoint))throw new BadRequestException('WO mapping OpenRouter configuration must use the OpenRouter endpoint.');
       if(!Array.isArray(ids)||!ids.length||ids.length>limits.maxRows||new Set(ids).size!==ids.length||ids.some(id=>!Number.isInteger(id)))throw new BadRequestException(`Select 1-${limits.maxRows} distinct measurements.`);
       const {sources,candidates}=await this.context(projectId);const lookup=new Map(sources.map(s=>[s.id,s]));
+      log('CONTEXT',`${sources.length} measurement leaves; ${candidates.length} schedule activities; ${candidates.filter(c=>c.location.tower).length} with resolved tower.`);
       const rows=ids.map(id=>{const source=lookup.get(id);if(!source)throw new BadRequestException('A selected item is not in this project.');const choices=source.eligible?shortlist(source,candidates.filter(c=>!source.existing.some(p=>p.activityId===c.id)),limits.maxCandidates):[];return {source,choices,activityId:null as number|null,reason:source.reason||'No eligible AI match'};});
       const batch=rows.filter(r=>r.choices.length&&r.source.location.tower);
       const allowed=new Map(batch.map(r=>[r.source.id,new Set(r.choices.filter(c=>c.compatibility==='MATCH'&&!r.source.existing.some(p=>p.activityId===c.id)).map(c=>c.id))]));
+      for(const r of rows){const count=allowed.get(r.source.id)?.size||0;if(!count)r.reason=r.source.reason||(!r.source.location.tower?'Source tower unresolved: select manually after checking EPS.':'No exact tower/floor candidate; review WBS/EPS context manually.');log('SHORTLIST',`Measurement ${r.source.id}: ${count} exact location candidates${count?'':`; ${r.reason}`}.`);}
       const prompt=JSON.stringify(batch.filter(r=>allowed.get(r.source.id)?.size).map(({source:s,choices})=>({id:s.id,description:compact(s.description),boq:compact(s.boq,400),measurement:compact(s.measurement),path:compact(s.path,400),location:[s.location.tower,s.location.floor],remaining:s.remaining,uom:s.uom,candidates:choices.filter(c=>allowed.get(s.id)?.has(c.id)).map(c=>[c.id,compact(c.name),compact(c.path,300),c.location.tower,c.location.floor])})));
-      if(prompt.length+WO_MAPPING_SKILL.length>limits.maxInputChars)throw new BadRequestException('Input budget exceeded. Select fewer measurements.');
-      if(!batch.length||![...allowed.values()].some(s=>s.size))return {rows,model:config.model,tokens:0,inputChars:0};
-      let response;try{response=await provider.complete({systemPrompt:WO_MAPPING_SKILL,userPrompt:prompt,maxTokens:Math.min(config.maxTokens,limits.maxOutputTokens),temperature:0});}catch{throw new ServiceUnavailableException('AI provider failed. Check the configured model/key and retry; no mapping was saved.');}
+      if(prompt.length+WO_MAPPING_SKILL.length>limits.maxInputChars)throw new BadRequestException(`Input budget exceeded (${prompt.length+WO_MAPPING_SKILL.length}/${limits.maxInputChars} characters). Select fewer measurements.`);
+      if(!batch.length||![...allowed.values()].some(s=>s.size)){log('SKIPPED','No exact location candidates. No external request or token cost.');return {rows,model:config.model,tokens:0,inputChars:0,requestId:id,trace:trace.events};}
+      log('REQUEST',`Sending ${prompt.length+WO_MAPPING_SKILL.length} input characters; no quantities will be saved.`);
+      let response;try{response=await provider.complete({systemPrompt:WO_MAPPING_SKILL,userPrompt:prompt,maxTokens:Math.min(config.maxTokens,limits.maxOutputTokens),temperature:0,strictJson:true,...(/^google\/gemini-3\.1-flash-lite$/.test(config.model)?{reasoningEffort:'minimal' as const}:{})});}catch(e){if(e instanceof AiProviderError)throw new ServiceUnavailableException(`${e.message}${e.retryAfter?` Retry after ${e.retryAfter}.`:''}`);throw new ServiceUnavailableException('AI provider failed. Check provider activity logs and connectivity; no mapping was saved.');}
+      log('RESPONSE',`Model ${response.modelUsed}; finish ${response.finishReason||'unknown'}; input ${response.inputTokens??'unknown'}, output ${response.outputTokens??'unknown'}, reasoning ${response.reasoningTokens??'unknown'}, total ${response.tokensUsed??'unknown'} tokens; cost ${response.costUsd==null?'unreported':`USD ${response.costUsd}`}${response.generationId?`; generation ${response.generationId}`:''}.`);
       if(response.finishReason==='length')throw new ServiceUnavailableException('AI response truncated. Reduce selected measurements.');
       let parsed;try{parsed=parseSuggestions(response.text,allowed);}catch{throw new ServiceUnavailableException('AI returned invalid mapping JSON. No mapping was saved.');}
       for(const r of rows){const match=parsed.get(r.source.id);if(match){r.activityId=match.activityId;r.reason=match.reason;}}
-      return {rows,model:response.modelUsed,tokens:response.tokensUsed,inputChars:prompt.length+WO_MAPPING_SKILL.length};
-    }finally{this.running.delete(projectId);}
+      log('REVIEW',`${rows.filter(r=>r.activityId!==null).length}/${rows.length} suggestions. Human approval required.`);
+      return {rows,model:response.modelUsed,tokens:response.tokensUsed,inputChars:prompt.length+WO_MAPPING_SKILL.length,requestId:id,trace:trace.events};
+    }catch(e){const message=e instanceof HttpException?e.message:'Internal AI mapping error. Check server logs using the request ID.';log('ERROR',message);if(e instanceof BadRequestException)throw new BadRequestException({message,requestId:id,trace:trace.events});if(e instanceof HttpException)throw new HttpException({message,requestId:id,trace:trace.events},e.getStatus());this.logger.error(`[${id}] Internal failure: ${e instanceof Error?e.name:'unknown'}`);throw new ServiceUnavailableException({message,requestId:id,trace:trace.events});}finally{this.running.delete(projectId);}
   }
 
   async confirm(projectId:number,user:any,rows:{workOrderItemId:number;activityId:number;quantity:number;expectedRemaining:number;reason?:string}[]){

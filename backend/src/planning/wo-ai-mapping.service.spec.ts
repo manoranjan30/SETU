@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { WoAiMappingService } from './wo-ai-mapping.service';
+import { AiProviderError } from '../ai-insights/providers/ai-provider-error';
 
 describe('WO AI review boundary',()=>{
   const location={tower:'A',floor:'1',towerKey:'1',floorKey:'11'};
@@ -23,5 +24,9 @@ describe('WO AI review boundary',()=>{
   });
   it('rejects oversized requests before inference',async()=>{
     const {service,complete}=setup();await expect(service.suggest(7,{id:1},[1,2,3])).rejects.toThrow(BadRequestException);expect(complete).not.toHaveBeenCalled();
+  });
+  it('exposes provider billing failures with a trace and no writes',async()=>{
+    const {service,complete,db}=setup();complete.mockRejectedValue(new AiProviderError(402,'HTTP_ERROR'));
+    await expect(service.suggest(7,{id:1},[1])).rejects.toThrow(/credits or budget/);expect(db.transaction).not.toHaveBeenCalled();
   });
 });

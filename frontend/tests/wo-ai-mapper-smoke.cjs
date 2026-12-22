@@ -12,7 +12,7 @@ async function run(){
     let confirmed=0;
     await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname;
       if(path.endsWith('/ai/catalog'))return route.fulfill({json:{sources:[source],candidates:[candidate,{...candidate,id:81,code:'A-110',location:{...location,floor:'Floor 10',floorKey:'110'}}],limits:{enabled:true,maxRows:12,maxCandidates:6,maxInputChars:18000,maxOutputTokens:1200}}});
-      if(path.endsWith('/ai/suggest')){assert.deepEqual(route.request().postDataJSON(),{ids:[71]});return route.fulfill({json:{rows:[{source,choices:[candidate],activityId:80,reason:'Matching tower, floor and reinforcement scope'}],model:'configured-model',tokens:322,inputChars:1020}});}
+      if(path.endsWith('/ai/suggest')){assert.deepEqual(route.request().postDataJSON().ids,[71]);return route.fulfill({json:{rows:[{source,choices:[candidate],activityId:80,reason:'Matching tower, floor and reinforcement scope'}],model:'configured-model',tokens:322,inputChars:1020,trace:[{at:new Date().toISOString(),stage:'RESPONSE',message:'322 tokens consumed'}]}});}
       if(path.endsWith('/ai/confirm')){const {rows}=route.request().postDataJSON();assert.equal(rows.length,1);assert.equal(rows[0].activityId,80);assert.equal(rows[0].quantity,800);assert.equal(rows[0].expectedRemaining,1000);confirmed++;return route.fulfill({json:{created:1,ids:[1]}});}
       return route.fulfill({json:[]});});
     await page.goto(base+'/dashboard/projects/7/planning?view=mapper');
@@ -20,6 +20,7 @@ async function run(){
     await page.getByRole('checkbox',{name:'Select measurement 71'}).check();
     await page.getByRole('button',{name:'Suggest links'}).click();
     await page.getByText('Matching tower, floor and reinforcement scope').waitFor();
+    await page.getByRole('log',{name:'AI execution log'}).getByText('322 tokens consumed').waitFor();
     assert.equal(await page.getByRole('button',{name:'Confirm links'}).isDisabled(),true);
     assert.equal(await page.getByLabel('Schedule activity for 71').locator('option[value="81"]').count(),0);
     await page.getByLabel('Link quantity for 71').fill('800');

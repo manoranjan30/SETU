@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { AiModelConfig } from '../entities/ai-model-config.entity';
+import { AiProviderError } from './ai-provider-error';
 import {
   IAiProvider,
   AiCompletionRequest,
@@ -37,6 +38,7 @@ export class OpenRouterProvider implements IAiProvider {
   }
 
   async complete(req: AiCompletionRequest): Promise<AiCompletionResponse> {
+    if(!this.apiKey.trim())throw new AiProviderError(401,'MISSING_KEY');
     const model = req.modelOverride ?? this.defaultModel;
     const messages: { role: string; content: string }[] = [];
 
@@ -52,11 +54,14 @@ export class OpenRouterProvider implements IAiProvider {
       temperature: req.temperature ?? 0.2,
       // Tell the model to respond with JSON where possible
       response_format: { type: 'json_object' },
+      ...(req.reasoningEffort&&this.baseUrl==='https://openrouter.ai/api/v1'?{reasoning:{effort:req.reasoningEffort}}:{}),
+      ...(req.strictJson&&this.baseUrl==='https://openrouter.ai/api/v1'?{provider:{require_parameters:true}}:{}),
     };
 
     this.logger.debug(`OpenRouter call → model=${model} tokens=${body.max_tokens}`);
 
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+    let response:Response;
+    try { response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: AbortSignal.timeout(60000),
       headers: {
@@ -67,22 +72,23 @@ export class OpenRouterProvider implements IAiProvider {
         'X-Title': 'SETU Construction PM',
       },
       body: JSON.stringify(body),
-    });
+    }); }catch(error){throw new AiProviderError(0,error instanceof Error&&['TimeoutError','AbortError'].includes(error.name)?'TIMEOUT':'NETWORK');}
 
     if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(
-        `OpenRouter API error ${response.status}: ${errText}`,
-      );
+      await response.body?.cancel();
+      throw new AiProviderError(response.status,'HTTP_ERROR',response.headers.get('retry-after')||undefined);
     }
 
     const data = (await response.json()) as {
       choices: { message?: { content?: unknown }; text?: string; finish_reason?: string }[];
       model: string;
-      usage?: { total_tokens: number };
+      usage?: { total_tokens: number; prompt_tokens?:number;completion_tokens?:number;cost?:number;completion_tokens_details?:{reasoning_tokens?:number} };
+      id?:string;
+      error?:{code?:number};
       output_text?: string;
     };
 
+    if(data.error)throw new AiProviderError(Number(data.error.code)||502,'RESPONSE_ERROR');
     const text = this.extractText(data).trim();
 
     return {
@@ -90,6 +96,11 @@ export class OpenRouterProvider implements IAiProvider {
       modelUsed: data.model ?? model,
       tokensUsed: data.usage?.total_tokens ?? null,
       finishReason: data.choices?.[0]?.finish_reason ?? null,
+      inputTokens:data.usage?.prompt_tokens??null,
+      outputTokens:data.usage?.completion_tokens??null,
+      reasoningTokens:data.usage?.completion_tokens_details?.reasoning_tokens??null,
+      costUsd:data.usage?.cost??null,
+      generationId:data.id??null,
       raw: data,
     };
   }
