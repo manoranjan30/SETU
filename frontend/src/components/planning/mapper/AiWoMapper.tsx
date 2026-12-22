@@ -63,6 +63,7 @@ type BlockRun = {
   pending: number;
   highConfidence: number;
   recommendations: number;
+  scopeOnly?: number;
   deferred: number;
   skipped: number;
   batches: number;
@@ -130,7 +131,13 @@ type Review = {
   reviewReason: string;
   highConfidence?: boolean;
 };
-type QueueView = "NEW" | "CONFIDENT" | "RECOMMENDED" | "DEFERRED" | "ALL";
+type QueueView =
+  | "NEW"
+  | "CONFIDENT"
+  | "RECOMMENDED"
+  | "SCOPE_ONLY"
+  | "DEFERRED"
+  | "ALL";
 const queueCategory = (q?: QueueItem): Exclude<QueueView, "ALL"> =>
   !q
     ? "NEW"
@@ -138,7 +145,9 @@ const queueCategory = (q?: QueueItem): Exclude<QueueView, "ALL"> =>
       ? "DEFERRED"
       : q.origin === "LEARNED" && q.activityId
         ? "CONFIDENT"
-        : "RECOMMENDED";
+        : q.activityId
+          ? "RECOMMENDED"
+          : "SCOPE_ONLY";
 const err = (e: unknown) => {
   const error = e as {
     code?: string;
@@ -310,7 +319,7 @@ export default function AiWoMapper({
             acc[status]++;
             return acc;
           },
-          { NEW: 0, CONFIDENT: 0, RECOMMENDED: 0, DEFERRED: 0 },
+          { NEW: 0, CONFIDENT: 0, RECOMMENDED: 0, SCOPE_ONLY: 0, DEFERRED: 0 },
         ),
     [scopedSources, queueById],
   );
@@ -513,7 +522,10 @@ export default function AiWoMapper({
       window.clearInterval(timer);
     };
   }, [runningRequest, path]);
-  const openReview = (ids: number[], selectConfident = false) => {
+  const openReview = (
+    ids: number[],
+    bulk: "CONFIDENT" | "RECOMMENDED" | false = false,
+  ) => {
     if (
       reviews.some((r) => r.approved) &&
       !confirm("Replace current review selections?")
@@ -533,7 +545,12 @@ export default function AiWoMapper({
           ? target.id
           : null;
       const highConfidence = !!activityId && queueCategory(q) === "CONFIDENT";
-      if (selectConfident && !highConfidence) return [];
+      if (
+        bulk &&
+        (!activityId ||
+          (bulk === "CONFIDENT" ? !highConfidence : highConfidence))
+      )
+        return [];
       return [
         {
           source,
@@ -542,14 +559,15 @@ export default function AiWoMapper({
           reason: q?.reason || "Manual review",
           origin: q?.origin,
           quantity: source.remaining,
-          approved: selectConfident && highConfidence,
+          approved:
+            !!bulk && !!target && known(source.location, target.location),
           highConfidence,
           reviewReason: "",
         },
       ];
     });
     setReviews(rows);
-    setReviewView(selectConfident ? "CONFIDENT" : "ALL");
+    setReviewView(bulk || "ALL");
     setReviewPage(0);
     setSelected([]);
     setUsage(null);
@@ -576,6 +594,27 @@ export default function AiWoMapper({
     } catch (e) {
       setMessage(err(e));
       append("ERROR", err(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const resolveRecommendations = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post<{ count: number; queue: QueueItem[] }>(
+        `${path}/resolve-recommendations`,
+        { blockKey: block, towerKey: tower, floor, workOrder: wo },
+        { ...silent, timeout: 180000 },
+      );
+      setCatalog((old) => (old ? { ...old, queue: data.queue } : old));
+      setQueueView("RECOMMENDED");
+      setSelected([]);
+      setPage(0);
+      setMessage(
+        `${data.count} scope suggestions resolved to schedule activities. No AI tokens used. Unmatched scopes remain in Needs activity.`,
+      );
+    } catch (e) {
+      setMessage(err(e));
     } finally {
       setBusy(false);
     }
@@ -716,13 +755,8 @@ export default function AiWoMapper({
     Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
   );
   const confirmMappings = async () => {
-    if (
-      approved.length > 5000 ||
-      (approved.length > 100 && approved.some((r) => !r.highConfidence))
-    ) {
-      setMessage(
-        "Confirm up to 5000 high-confidence links separately, or up to 100 mixed/manual links.",
-      );
+    if (approved.length > 5000) {
+      setMessage("Confirm up to 5000 reviewed links at a time.");
       return;
     }
     if (
@@ -922,6 +956,10 @@ export default function AiWoMapper({
                 <strong>{blockRun.recommendations}</strong>
               </div>
               <div>
+                <small>Needs activity</small>
+                <strong>{blockRun.scopeOnly ?? 0}</strong>
+              </div>
+              <div>
                 <small>Deferred</small>
                 <strong>{blockRun.deferred}</strong>
               </div>
@@ -1057,31 +1095,40 @@ export default function AiWoMapper({
         )}
       </section>
       <nav className="wam-queue-tabs" aria-label="Mapping queue">
-        {(["NEW", "CONFIDENT", "RECOMMENDED", "DEFERRED", "ALL"] as const).map(
-          (status) => (
-            <button
-              key={status}
-              aria-pressed={queueView === status}
-              disabled={busy}
-              onClick={() => {
-                setQueueView(status);
-                setPage(0);
-                setSelected([]);
-              }}
-            >
-              {status === "NEW"
-                ? "New"
-                : status === "CONFIDENT"
-                  ? "High confidence"
-                  : status === "RECOMMENDED"
-                    ? "Recommendations"
+        {(
+          [
+            "NEW",
+            "CONFIDENT",
+            "RECOMMENDED",
+            "SCOPE_ONLY",
+            "DEFERRED",
+            "ALL",
+          ] as const
+        ).map((status) => (
+          <button
+            key={status}
+            aria-pressed={queueView === status}
+            disabled={busy}
+            onClick={() => {
+              setQueueView(status);
+              setPage(0);
+              setSelected([]);
+            }}
+          >
+            {status === "NEW"
+              ? "New"
+              : status === "CONFIDENT"
+                ? "High confidence"
+                : status === "RECOMMENDED"
+                  ? "Recommendations"
+                  : status === "SCOPE_ONLY"
+                    ? "Needs activity"
                     : status === "DEFERRED"
                       ? "Deferred / manual"
                       : "All"}{" "}
-              {status !== "ALL" && <strong>{queueCounts[status]}</strong>}
-            </button>
-          ),
-        )}
+            {status !== "ALL" && <strong>{queueCounts[status]}</strong>}
+          </button>
+        ))}
       </nav>
       <div className="wam-filters">
         <label>
@@ -1285,18 +1332,46 @@ export default function AiWoMapper({
           <button onClick={() => setSelected([])} disabled={busy}>
             Clear
           </button>
-          {queueView === "CONFIDENT" && (
+          {(queueView === "CONFIDENT" || queueView === "RECOMMENDED") && (
             <button
               className="wam-primary"
               disabled={busy || !filtered.some((s) => s.eligible)}
               onClick={() =>
                 openReview(
                   filtered.filter((s) => s.eligible).map((s) => s.id),
-                  true,
+                  queueView,
                 )
               }
             >
-              <Check size={15} /> Select all high confidence
+              <Check size={15} />{" "}
+              {queueView === "CONFIDENT"
+                ? "Select all high confidence"
+                : "Select all recommended links"}
+            </button>
+          )}
+          {queueView === "SCOPE_ONLY" && (
+            <button
+              className="wam-primary"
+              disabled={busy || !filtered.length}
+              onClick={() => void resolveRecommendations()}
+            >
+              <Search size={15} /> Resolve missing targets
+            </button>
+          )}
+          {queueView === "SCOPE_ONLY" && (
+            <button
+              disabled={busy || !filtered.some((s) => s.eligible)}
+              onClick={() => {
+                const ids = filtered.filter((s) => s.eligible).map((s) => s.id);
+                if (
+                  confirm(
+                    `Return ${ids.length} unresolved recommendations to the new queue? A subsequent AI run may incur charges.`,
+                  )
+                )
+                  void queueAction(ids, "retry");
+              }}
+            >
+              Requeue all unresolved
             </button>
           )}
           <button
@@ -1330,10 +1405,17 @@ export default function AiWoMapper({
           >
             <Clock size={15} /> Defer
           </button>
-          {queueView === "DEFERRED" && (
+          {(queueView === "DEFERRED" || queueView === "SCOPE_ONLY") && (
             <button
               disabled={busy || !selected.length}
-              onClick={() => void queueAction(selected, "retry")}
+              onClick={() => {
+                if (
+                  confirm(
+                    "Return selected unresolved measurements to the AI queue for a new attempt?",
+                  )
+                )
+                  void queueAction(selected, "retry");
+              }}
             >
               Return to AI queue
             </button>
@@ -1347,6 +1429,7 @@ export default function AiWoMapper({
                 <th>WO / Vendor</th>
                 <th>Quantity scope</th>
                 <th>Location</th>
+                <th>Suggested activity</th>
                 <th>Allocated</th>
                 <th>Already linked</th>
                 <th>Available</th>
@@ -1390,6 +1473,28 @@ export default function AiWoMapper({
                     )}
                   </td>
                   <td>{locationText(s.location)}</td>
+                  <td>
+                    {(() => {
+                      const q = queueById.get(s.id);
+                      const target = q?.activityId
+                        ? candidateById.get(q.activityId)
+                        : null;
+                      return target ? (
+                        <>
+                          <strong>
+                            {target.code} - {target.name}
+                          </strong>
+                          <small>{target.path}</small>
+                        </>
+                      ) : q?.status === "PROPOSED" ? (
+                        <span className="wam-warning">
+                          No verified target yet
+                        </span>
+                      ) : (
+                        "-"
+                      );
+                    })()}
+                  </td>
                   <td>{qty(s.allocated)}</td>
                   <td>{qty(s.mapped)}</td>
                   <td>
@@ -1435,6 +1540,29 @@ export default function AiWoMapper({
           <span>
             {approved.length}/{reviews.length} approved
           </span>
+          <button
+            disabled={busy || !displayedReviews.some(valid)}
+            onClick={() => {
+              const ids = new Set(
+                displayedReviews.filter(valid).map((r) => r.source.id),
+              );
+              setReviews((old) =>
+                old.map((r) =>
+                  ids.has(r.source.id) ? { ...r, approved: true } : r,
+                ),
+              );
+            }}
+          >
+            <Check size={15} /> Select all valid links
+          </button>
+          <button
+            disabled={busy || !approved.length}
+            onClick={() =>
+              setReviews((old) => old.map((r) => ({ ...r, approved: false })))
+            }
+          >
+            Clear approvals
+          </button>
           <button
             disabled={
               busy || !reviews.some((r) => r.highConfidence && valid(r))

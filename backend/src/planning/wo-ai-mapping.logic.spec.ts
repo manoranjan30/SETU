@@ -4,6 +4,8 @@ import {
   parseSuggestions,
   mappingReasoningEffort,
   buildMappingMemory,
+  resolveRecommendedScope,
+  storedRecommendedScope,
   type Candidate,
   type MappingSource,
 } from './wo-ai-mapping.logic';
@@ -32,6 +34,60 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it('accepts numeric-string identifiers only when they are supplied local candidates', () => {
+    expect(
+      parseSuggestions(
+        JSON.stringify({
+          rows: [{ id: '7', activityId: '1', reason: 'match' }],
+        }),
+        new Map([[7, new Set([1])]]),
+      ).get(7)?.activityId,
+    ).toBe(1);
+    expect(
+      parseSuggestions(
+        JSON.stringify({
+          rows: [{ id: '7', activityId: '2', reason: 'wrong' }],
+        }),
+        new Map([[7, new Set([1])]]),
+      ).get(7)?.activityId,
+    ).toBeNull();
+  });
+  it('resolves a recommended activity name uniquely within its physical location', () => {
+    const c = candidate(1, 'Slab reinforcement');
+    expect(
+      resolveRecommendedScope(
+        source,
+        [
+          c,
+          candidate(2, 'Slab reinforcement', {
+            ...location,
+            floor: 'Floor 10',
+            floorKey: '110',
+          }),
+        ],
+        'Slab reinforcement',
+      )?.id,
+    ).toBe(1);
+    expect(
+      resolveRecommendedScope(
+        source,
+        [c, candidate(2, 'Slab reinforcement')],
+        'Slab reinforcement',
+      ),
+    ).toBeNull();
+    expect(
+      resolveRecommendedScope(
+        source,
+        [candidate(3, 'Slab concrete')],
+        'Slab reinforcement',
+      ),
+    ).toBeNull();
+    expect(
+      storedRecommendedScope(
+        'Saved mapping precedent: Slab reinforcement. Suggested scope: Slab reinforcement. Match',
+      ),
+    ).toBe('Slab reinforcement');
+  });
   it('excludes different towers and floor 10', () => {
     const choices = shortlist(
       source,

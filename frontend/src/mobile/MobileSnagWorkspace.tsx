@@ -186,9 +186,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
     snagService.listUnits(projectId).then((rows) => { if (live) setUnits(rows); })
       .catch((err) => { if (live) setError(messageFor(err)); })
       .finally(() => { if (live) setLoading(false); });
-    if (hasPermission(PermissionCode.QUALITY_SNAG_CONFIG_READ)) {
-      snagService.listProcessSteps(projectId).then((rows) => { if (live) setSteps(rows); }).catch(() => undefined);
-    }
+    snagService.listProcessSteps(projectId).then((rows) => { if (live) setSteps(rows); }).catch(() => undefined);
     if (canApprove) {
       snagService.listVendors(projectId).then((rows) => { if (live) setVendors(rows); }).catch(() => undefined);
       api.get("/users/me/signature").then(({ data }) => { if (live) setSignature(data?.signatureData || null); }).catch(() => undefined);

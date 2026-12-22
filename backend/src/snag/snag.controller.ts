@@ -55,7 +55,7 @@ export class SnagController {
   constructor(private readonly service: SnagService) {}
 
   @Get(':projectId/config/process-steps')
-  @Permissions('QUALITY.SNAG_CONFIG.READ')
+  @Permissions('QUALITY.SNAG_CONFIG.READ', 'QUALITY.SNAG.READ')
   listProcessSteps(@Param('projectId', ParseIntPipe) projectId: number) {
     return this.service.listProcessSteps(projectId);
   }
@@ -98,7 +98,7 @@ export class SnagController {
   }
 
   @Get(':projectId/config/activity-map')
-  @Permissions('QUALITY.SNAG_CONFIG.READ')
+  @Permissions('QUALITY.SNAG_CONFIG.READ', 'QUALITY.SNAG.READ')
   listActivityMap(@Param('projectId', ParseIntPipe) projectId: number) {
     return this.service.listActivityMap(projectId);
   }

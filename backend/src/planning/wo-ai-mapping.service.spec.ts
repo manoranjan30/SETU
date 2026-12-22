@@ -283,6 +283,40 @@ describe('WO AI review boundary', () => {
     });
     expect(db.transaction).not.toHaveBeenCalled();
   });
+  it('resolves a scope-only answer to a real local schedule target', async () => {
+    const { service, complete, queue } = setup();
+    complete.mockResolvedValue({
+      text: JSON.stringify({
+        rows: [
+          {
+            id: 1,
+            activityId: null,
+            recommendedScope: 'Slab reinforcement',
+            reason: 'Equivalent scope',
+          },
+        ],
+      }),
+    });
+    await service.suggest(7, { id: 1 }, [1]);
+    expect(queue.get(1)).toMatchObject({ status: 'PROPOSED', activityId: 2 });
+  });
+  it('repairs stored scope-only recommendations without paying the model again', async () => {
+    const { service, complete, queue, db } = setup();
+    queue.set(1, {
+      projectId: 7,
+      workOrderItemId: 1,
+      status: 'PROPOSED',
+      origin: 'AI',
+      activityId: null,
+      reason: 'Suggested scope: Slab reinforcement. Equivalent scope',
+    });
+    expect(
+      (await service.resolveQueuedRecommendations(7, { id: 1 })).count,
+    ).toBe(1);
+    expect(queue.get(1).activityId).toBe(2);
+    expect(complete).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
   it('uses authorized foreign mappings as scope evidence, not foreign targets', async () => {
     const { service, complete, jobs, queue } = setup();
     jobs.provider.mockResolvedValue({

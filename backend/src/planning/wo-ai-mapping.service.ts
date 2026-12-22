@@ -41,6 +41,8 @@ import {
   mappingReasoningEffort,
   buildMappingMemory,
   mappingReferenceHints,
+  resolveRecommendedScope,
+  storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
 import { AiCompletionResponse } from '../ai-insights/providers/ai-provider.interface';
@@ -79,6 +81,7 @@ type BlockRun = {
   remaining: number[];
   highConfidence: number;
   recommendations: number;
+  scopeOnly: number;
   deferred: number;
   skipped: number;
   batches: number;
@@ -258,15 +261,32 @@ export class WoAiMappingService {
       .filter((a) => !a.isMilestone && a.activityType !== 'MILESTONE')
       .map((a) => {
         const parts = pathFor(a.wbsNode?.id);
-        const explicit = location(a.projectId);
-        const tower = explicit.towerKey
-          ? byNode.get(Number(explicit.towerKey))
-          : matchNode([...parts, a.activityName], ['TOWER']) ||
-            matchNode([...parts, a.activityName], ['BLOCK']);
+        const direct = location(a.projectId);
+        // Imported activities may belong to the project root while their WBS
+        // node carries the physical floor or tower assignment.
+        const wbsLocation = location(a.wbsNode?.projectId || null);
+        const directNode = byNode.get(a.projectId);
+        const wbsWithinDirect =
+          !!a.wbsNode?.projectId &&
+          ancestry(a.wbsNode.projectId).some((n) => n.id === a.projectId);
+        const explicit =
+          direct.floorKey || (direct.towerKey && !wbsWithinDirect)
+            ? direct
+            : wbsLocation.towerKey &&
+                (wbsWithinDirect ||
+                  !directNode ||
+                  directNode.type === 'PROJECT')
+              ? wbsLocation
+              : direct;
+        const segments = [...parts, a.activityName];
+        const explicitNode = explicit.towerKey ? byNode.get(Number(explicit.towerKey)) : null;
+        const block = explicit.blockKey ? byNode.get(Number(explicit.blockKey)) : matchNode(segments,['BLOCK']);
+        const tower = explicitNode?.type==='TOWER' ? explicitNode :
+          matchNode(segments,['TOWER'],block?String(block.id):null) || block || explicitNode;
         const floor = explicit.floorKey
           ? byNode.get(Number(explicit.floorKey))
           : matchNode(
-              [...parts, a.activityName],
+              segments,
               ['FLOOR'],
               tower ? String(tower.id) : null,
             );
@@ -455,6 +475,7 @@ export class WoAiMappingService {
         remaining,
         highConfidence: 0,
         recommendations: 0,
+        scopeOnly: 0,
         deferred: 0,
         skipped: 0,
         batches: 0,
@@ -581,7 +602,8 @@ export class WoAiMappingService {
             if (q.status === 'DEFERRED') run.deferred++;
             else if (q.origin === 'LEARNED' && q.activityId)
               run.highConfidence++;
-            else run.recommendations++;
+            else if (q.activityId) run.recommendations++;
+            else run.scopeOnly++;
             done.add(id);
           }
         }
@@ -780,6 +802,84 @@ export class WoAiMappingService {
       job: await this.jobs.status('WO_MAPPING'),
       queue: await this.getReviews(projectId),
     };
+  }
+
+  async resolveQueuedRecommendations(
+    projectId: number,
+    user: any,
+    scope: {
+      blockKey?: string;
+      towerKey?: string;
+      floor?: string;
+      workOrder?: string;
+    } = {},
+  ) {
+    await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    if (
+      !scope ||
+      typeof scope !== 'object' ||
+      Object.values(scope).some((v) => typeof v !== 'string')
+    )
+      throw new BadRequestException('Invalid mapping scope.');
+    if (this.running.has(projectId) || this.autoActive(projectId))
+      throw new BadRequestException(
+        'Pause the mapping run before resolving recommendations.',
+      );
+    this.running.add(projectId);
+    try {
+      const [{ sources, candidates }, queue] = await Promise.all([
+        this.context(projectId),
+        this.getReviews(projectId),
+      ]);
+      const byId = new Map(sources.map((s) => [s.id, s]));
+      const updates = queue.flatMap((q) => {
+        const s = byId.get(q.workOrderItemId);
+        if (
+          q.status !== 'PROPOSED' ||
+          q.activityId ||
+          !s?.eligible ||
+          (scope.blockKey && s.location.blockKey !== scope.blockKey) ||
+          (scope.towerKey && s.location.towerKey !== scope.towerKey) ||
+          (scope.floor && s.location.floor !== scope.floor) ||
+          (scope.workOrder && s.workOrder !== scope.workOrder)
+        )
+          return [];
+        const recommendation = storedRecommendedScope(q.reason);
+        const match = recommendation
+          ? resolveRecommendedScope(
+              s,
+              candidates.filter(
+                (c) => !s.existing.some((p) => p.activityId === c.id),
+              ),
+              recommendation,
+            )
+          : null;
+        return match
+          ? [
+              {
+                projectId,
+                workOrderItemId: s.id,
+                activityId: match.id,
+                status: q.status,
+                origin: q.origin,
+                reason:
+                  `Resolved scope to ${match.code} - ${match.name}. ${q.reason}`.slice(
+                    0,
+                    1500,
+                  ),
+                updatedBy: user.id,
+              },
+            ]
+          : [];
+      });
+      for (let i = 0; i < updates.length; i += 500)
+        await this.db
+          .getRepository(WoAiReview)
+          .upsert(updates.slice(i, i + 500), ['projectId', 'workOrderItemId']);
+      return { count: updates.length, queue: await this.getReviews(projectId) };
+    } finally {
+      this.running.delete(projectId);
+    }
   }
 
   async updateQueue(
@@ -1253,11 +1353,24 @@ export class WoAiMappingService {
       for (const r of rows) {
         const match = parsed.get(r.source.id);
         if (match) {
-          r.activityId = match.activityId;
+          const fallback =
+            !match.activityId && match.recommendedScope
+              ? resolveRecommendedScope(
+                  r.source,
+                  candidates.filter(
+                    (c) =>
+                      !r.source.existing.some((p) => p.activityId === c.id),
+                  ),
+                  match.recommendedScope,
+                )
+              : null;
+          r.activityId = match.activityId || fallback?.id || null;
           r.reason = match.reason;
-          r.recommendation = !!match.activityId || !!match.recommendedScope;
+          r.recommendation = !!r.activityId || !!match.recommendedScope;
           if (match.recommendedScope)
             r.reason = `Suggested scope: ${match.recommendedScope}. ${match.reason}`;
+          if (fallback)
+            r.reason = `Resolved scope to ${fallback.code} - ${fallback.name}. ${r.reason}`;
           if (r.references.length) {
             r.origin = 'REFERENCE';
             r.reason =
@@ -1270,7 +1383,7 @@ export class WoAiMappingService {
       }
       log(
         'REVIEW',
-        `${rows.filter((r) => r.activityId !== null).length}/${rows.length} suggestions. Human approval required.`,
+        `${rows.filter((r) => r.activityId !== null).length}/${rows.length} actual activity targets; ${rows.filter((r) => r.recommendation && !r.activityId).length} scope-only recommendations. Human approval required.`,
       );
       return {
         rows,
