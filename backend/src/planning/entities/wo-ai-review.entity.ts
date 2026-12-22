@@ -18,7 +18,7 @@ export class WoAiReview {
   reason: string;
 
   @Column({ type: 'varchar', length: 20 })
-  origin: 'AI' | 'LEARNED' | 'MANUAL';
+  origin: 'AI' | 'LEARNED' | 'MANUAL' | 'REFERENCE';
 
   @Column({ type: 'int' })
   updatedBy: number;

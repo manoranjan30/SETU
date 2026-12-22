@@ -14,6 +14,8 @@ type Job = {
   maxCandidates: number;
   maxInputChars: number;
   maxOutputTokens: number;
+  reasoningMode?: "auto" | "off" | "low" | "high" | "provider";
+  useProjectReferences?: boolean;
 };
 export default function AiJobRouting() {
   const [jobs, setJobs] = useState<Job[]>([]),
@@ -123,9 +125,9 @@ export default function AiJobRouting() {
               {(
                 [
                   ["maxRows", "Rows per request", 1, 100],
-                  ["maxCandidates", "Candidates per row", 2, 12],
+                  ["maxCandidates", "Candidates per row", 2, 30],
                   ["maxInputChars", "Input character cap", 2000, 100000],
-                  ["maxOutputTokens", "Output token cap", 100, 8192],
+                  ["maxOutputTokens", "Output token cap", 100, 128000],
                 ] as const
               ).map(([key, label, min, max]) => (
                 <label key={key} className="text-xs">
@@ -152,7 +154,7 @@ export default function AiJobRouting() {
                   j.maxOutputTokens,
                   models.find((m) => m.id === j.modelConfigId)?.maxTokens ||
                     j.maxOutputTokens,
-                  8192,
+                  128000,
                 )}{" "}
                 tokens
               </strong>{" "}
@@ -163,6 +165,40 @@ export default function AiJobRouting() {
                 Infinity)
                 ? "Increase Model Max Tokens to use the full job limit."
                 : ""}
+            </div>
+          )}
+          {j.job === "WO_MAPPING" && (
+            <div className="mt-3 flex flex-wrap items-end gap-4 text-sm">
+              <label>
+                Reasoning
+                <select
+                  className="block mt-1 border border-border-default bg-surface-base rounded p-2"
+                  value={j.reasoningMode || "auto"}
+                  onChange={(e) =>
+                    patch(j.job, {
+                      reasoningMode: e.target.value as Job["reasoningMode"],
+                    })
+                  }
+                >
+                  <option value="auto">
+                    Automatic (complex recommendations)
+                  </option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="high">High</option>
+                  <option value="provider">Model default</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={j.useProjectReferences ?? true}
+                  onChange={(e) =>
+                    patch(j.job, { useProjectReferences: e.target.checked })
+                  }
+                />{" "}
+                Use authorized project references
+              </label>
             </div>
           )}
           <div className="flex justify-end mt-4">

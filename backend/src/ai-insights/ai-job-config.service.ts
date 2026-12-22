@@ -13,6 +13,8 @@ export interface AiJobConfig {
   maxCandidates: number;
   maxInputChars: number;
   maxOutputTokens: number;
+  reasoningMode?: 'auto' | 'off' | 'low' | 'high' | 'provider';
+  useProjectReferences?: boolean;
 }
 const defaults: AiJobConfig = {
   modelConfigId: null,
@@ -21,6 +23,8 @@ const defaults: AiJobConfig = {
   maxCandidates: 6,
   maxInputChars: 18000,
   maxOutputTokens: 1200,
+  reasoningMode: 'auto',
+  useProjectReferences: true,
 };
 export function effectiveOutputLimit(
   config: Pick<AiModelConfig, 'maxTokens' | 'provider'> | null,
@@ -29,7 +33,7 @@ export function effectiveOutputLimit(
   return Math.min(
     config?.maxTokens || limits.maxOutputTokens,
     limits.maxOutputTokens,
-    config?.provider === 'azure' ? 128000 : 8192,
+    128000,
   );
 }
 
@@ -94,9 +98,9 @@ export class AiJobConfigService {
       typeof value.enabled !== 'boolean' ||
       ![
         ['maxRows', 1, 100],
-        ['maxCandidates', 2, 12],
+        ['maxCandidates', 2, 30],
         ['maxInputChars', 2000, 100000],
-        ['maxOutputTokens', 100, 8192],
+        ['maxOutputTokens', 100, 128000],
       ].every(
         ([k, min, max]) =>
           Number.isInteger(value[k as keyof AiJobConfig]) &&
@@ -105,7 +109,7 @@ export class AiJobConfigService {
       )
     )
       throw new BadRequestException(
-        'Invalid job limits: rows 1-100, candidates 2-12, input characters 2000-100000, output tokens 100-8192.',
+        'Invalid job limits: rows 1-100, candidates 2-30, input characters 2000-100000, output tokens 100-128000.',
       );
     if (
       value.modelConfigId !== null &&
@@ -117,6 +121,16 @@ export class AiJobConfigService {
       throw new BadRequestException('Choose an existing model configuration.');
     if (job === 'WO_MAPPING' && value.enabled && value.modelConfigId === null)
       throw new BadRequestException('Select an explicit model for WO mapping.');
+    if (
+      value.reasoningMode !== undefined &&
+      !['auto', 'off', 'low', 'high', 'provider'].includes(value.reasoningMode)
+    )
+      throw new BadRequestException('Invalid reasoning mode.');
+    if (
+      value.useProjectReferences !== undefined &&
+      typeof value.useProjectReferences !== 'boolean'
+    )
+      throw new BadRequestException('Invalid project reference setting.');
     const config: AiJobConfig = {
       modelConfigId: value.modelConfigId,
       enabled: value.enabled,
@@ -124,18 +138,18 @@ export class AiJobConfigService {
       maxCandidates: value.maxCandidates,
       maxInputChars: value.maxInputChars,
       maxOutputTokens: value.maxOutputTokens,
+      reasoningMode: value.reasoningMode ?? 'auto',
+      useProjectReferences: value.useProjectReferences ?? true,
     };
-    await this.db
-      .getRepository(SystemSetting)
-      .upsert(
-        {
-          key: `AI_JOB_${job}`,
-          value: JSON.stringify(config),
-          group: 'AI',
-          description: `AI job configuration: ${job}`,
-        },
-        ['key'],
-      );
+    await this.db.getRepository(SystemSetting).upsert(
+      {
+        key: `AI_JOB_${job}`,
+        value: JSON.stringify(config),
+        group: 'AI',
+        description: `AI job configuration: ${job}`,
+      },
+      ['key'],
+    );
     return this.get(job);
   }
   async provider(job: AiJob) {

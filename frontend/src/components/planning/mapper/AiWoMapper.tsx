@@ -8,6 +8,8 @@ import {
   Copy,
   ListTree,
   Clock,
+  Play,
+  Pause,
   X,
 } from "lucide-react";
 import ScheduleTreePanel from "./ScheduleTreePanel";
@@ -19,6 +21,8 @@ type Location = {
   floor: string | null;
   towerKey?: string | null;
   floorKey?: string | null;
+  block?: string | null;
+  blockKey?: string | null;
 };
 type Candidate = {
   id: number;
@@ -29,6 +33,7 @@ type Candidate = {
   wbsNodeId?: number;
   compatibility?: string;
   score?: number;
+  hasWoLink?: boolean;
 };
 type Source = {
   id: number;
@@ -48,18 +53,49 @@ type Source = {
   existing: { activityId: number; quantity: number }[];
 };
 type TraceEvent = { at: string; stage: string; message: string };
+type BlockRun = {
+  id: string;
+  blockKey: string;
+  blockName: string;
+  state: "RUNNING" | "PAUSING" | "PAUSED" | "COMPLETED" | "FAILED";
+  total: number;
+  processed: number;
+  pending: number;
+  highConfidence: number;
+  recommendations: number;
+  deferred: number;
+  skipped: number;
+  batches: number;
+  batchSize: number;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  providerCalls: number;
+  unknownTokens: number;
+  unknownCost: number;
+  canControl: boolean;
+  error: string | null;
+  events: TraceEvent[];
+};
 type QueueItem = {
   workOrderItemId: number;
   activityId: number | null;
   status: "PROPOSED" | "DEFERRED";
   reason: string;
-  origin: "AI" | "LEARNED" | "MANUAL";
+  origin: "AI" | "LEARNED" | "MANUAL" | "REFERENCE";
   updatedAt: string;
 };
 type Catalog = {
   sources: Source[];
   candidates: Candidate[];
-  wbsNodes?: {id:number;parentId:number|null;wbsCode:string;wbsName:string}[];
+  wbsNodes?: {
+    id: number;
+    parentId: number | null;
+    wbsCode: string;
+    wbsName: string;
+  }[];
   queue: QueueItem[];
   limits: {
     enabled: boolean;
@@ -92,7 +128,17 @@ type Review = {
   quantity: number;
   approved: boolean;
   reviewReason: string;
+  highConfidence?: boolean;
 };
+type QueueView = "NEW" | "CONFIDENT" | "RECOMMENDED" | "DEFERRED" | "ALL";
+const queueCategory = (q?: QueueItem): Exclude<QueueView, "ALL"> =>
+  !q
+    ? "NEW"
+    : q.status === "DEFERRED"
+      ? "DEFERRED"
+      : q.origin === "LEARNED" && q.activityId
+        ? "CONFIDENT"
+        : "RECOMMENDED";
 const err = (e: unknown) => {
   const error = e as {
     code?: string;
@@ -111,7 +157,9 @@ const err = (e: unknown) => {
 };
 const silent = { headers: { "X-Setu-Silent-Loader": "true" } };
 const locationText = (l: Location) =>
-  [l.tower, l.floor].filter(Boolean).join(" / ") || "Unresolved location";
+  [l.block, l.tower === l.block ? null : l.tower, l.floor]
+    .filter(Boolean)
+    .join(" / ") || "Unresolved location";
 const qty = (n: number) =>
   n.toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const norm = (s: string) =>
@@ -123,6 +171,7 @@ const norm = (s: string) =>
     .replace(/^0+(?=\d)/, "");
 const compatible = (a: Location, b: Location) =>
   !(
+    (a.blockKey && b.blockKey && a.blockKey !== b.blockKey) ||
     (a.towerKey && b.towerKey && a.towerKey !== b.towerKey) ||
     (a.floorKey && b.floorKey && a.floorKey !== b.floorKey) ||
     (a.tower && b.tower && norm(a.tower) !== norm(b.tower)) ||
@@ -144,12 +193,13 @@ export default function AiWoMapper({
     [selected, setSelected] = useState<number[]>([]),
     [reviews, setReviews] = useState<Review[]>([]);
   const [search, setSearch] = useState(""),
+    [block, setBlock] = useState(""),
     [tower, setTower] = useState(""),
     [floor, setFloor] = useState(""),
     [wo, setWo] = useState(""),
     [page, setPage] = useState(0),
     [onlyOpen, setOnlyOpen] = useState(true),
-    [busy, setBusy] = useState(false),
+    [localBusy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [usage, setUsage] = useState<{
       model: string;
@@ -160,9 +210,17 @@ export default function AiWoMapper({
     [consoleOpen, setConsoleOpen] = useState(true),
     [requestId, setRequestId] = useState(""),
     [runningRequest, setRunningRequest] = useState("");
-  const [queueView, setQueueView] = useState<
-    "NEW" | "PROPOSED" | "DEFERRED" | "ALL"
-  >("NEW");
+  const [queueView, setQueueView] = useState<QueueView>("NEW");
+  const [blockRun, setBlockRun] = useState<BlockRun | null>(null);
+  const [runControlBusy, setRunControlBusy] = useState(false);
+  const [runConnectionError, setRunConnectionError] = useState(false);
+  const autoActive =
+    blockRun?.state === "RUNNING" || blockRun?.state === "PAUSING";
+  const busy = localBusy || autoActive || runControlBusy;
+  const [reviewView, setReviewView] = useState<
+    "ALL" | "CONFIDENT" | "RECOMMENDED"
+  >("ALL");
+  const [reviewPage, setReviewPage] = useState(0);
   const [picker, setPicker] = useState<{
     id: number;
     activityId: number | null;
@@ -209,31 +267,61 @@ export default function AiWoMapper({
     () => new Map((catalog?.queue || []).map((q) => [q.workOrderItemId, q])),
     [catalog?.queue],
   );
+  const blockPending = sources.filter(
+    (s) =>
+      block &&
+      s.location.blockKey === block &&
+      s.eligible &&
+      !queueById.has(s.id),
+  ).length;
+  const scopedSources = useMemo(
+    () =>
+      sources.filter(
+        (s) =>
+          (!block || s.location.blockKey === block) &&
+          (!tower || s.location.towerKey === tower) &&
+          (!floor || s.location.floor === floor) &&
+          (!wo || s.workOrder === wo),
+      ),
+    [sources, block, tower, floor, wo],
+  );
+  const scopedActivityCounts = useMemo(() => {
+    const linked = new Set(
+      sources.flatMap((s) => s.existing.map((e) => e.activityId)),
+    );
+    const scoped = candidates.filter(
+      (c) =>
+        (!block || c.location.blockKey === block) &&
+        (!tower || c.location.towerKey === tower) &&
+        (!floor || c.location.floor === floor),
+    );
+    return {
+      total: scoped.length,
+      unlinked: scoped.filter((c) => !(c.hasWoLink ?? linked.has(c.id))).length,
+    };
+  }, [sources, candidates, block, tower, floor]);
   const queueCounts = useMemo(
     () =>
-      sources
+      scopedSources
         .filter((s) => s.eligible)
         .reduce(
           (acc, s) => {
-            const status = queueById.get(s.id)?.status || "NEW";
+            const status = queueCategory(queueById.get(s.id));
             acc[status]++;
             return acc;
           },
-          { NEW: 0, PROPOSED: 0, DEFERRED: 0 },
+          { NEW: 0, CONFIDENT: 0, RECOMMENDED: 0, DEFERRED: 0 },
         ),
-    [sources, queueById],
+    [scopedSources, queueById],
   );
   const filtered = useMemo(
     () =>
-      sources
+      scopedSources
         .filter(
           (s) =>
             (!onlyOpen || s.eligible) &&
             (queueView === "ALL" ||
-              (queueById.get(s.id)?.status || "NEW") === queueView) &&
-            (!tower || s.location.tower === tower) &&
-            (!floor || s.location.floor === floor) &&
-            (!wo || s.workOrder === wo) &&
+              queueCategory(queueById.get(s.id)) === queueView) &&
             (!search ||
               `${s.description} ${s.path} ${s.boq} ${s.measurement} ${s.workOrder} ${s.vendor}`
                 .toLowerCase()
@@ -255,7 +343,7 @@ export default function AiWoMapper({
             ) ||
             a.id - b.id,
         ),
-    [sources, onlyOpen, tower, floor, wo, search, queueView, queueById],
+    [scopedSources, onlyOpen, search, queueView, queueById],
   );
   const refreshLimits = async () => {
     const { data } = await api.get<Pick<Catalog, "limits" | "job" | "queue">>(
@@ -264,6 +352,120 @@ export default function AiWoMapper({
     );
     setCatalog((old) => (old ? { ...old, ...data } : old));
     return data;
+  };
+  useEffect(() => {
+    let alive = true;
+    let polling = false;
+    let seen = "";
+    let lastState = "";
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const { data } = await api.get<BlockRun | null>(`${path}/block-run`, {
+          ...silent,
+          timeout: 15000,
+        });
+        if (!alive) return;
+        setRunConnectionError(false);
+        setBlockRun(data);
+        if (!data) return;
+        const stamp = `${data.id}:${data.batches}:${data.state}`;
+        const active = data.state === "RUNNING" || data.state === "PAUSING";
+        if (
+          active ||
+          (seen !== stamp && lastState !== "") ||
+          (!seen && data.state !== "COMPLETED")
+        ) {
+          setEvents(data.events);
+          setRequestId(data.id);
+        }
+        if (seen !== stamp) {
+          const refreshed = await api.get<
+            Pick<Catalog, "limits" | "job" | "queue">
+          >(`${path}/limits`, silent);
+          if (alive) {
+            seen = stamp;
+            lastState = data.state;
+            setCatalog((old) => (old ? { ...old, ...refreshed.data } : old));
+          }
+        }
+      } catch {
+        if (alive) setRunConnectionError(true);
+      } finally {
+        polling = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [path]);
+  const startAuto = async () => {
+    if (!block || !blockPending) return;
+    if (
+      blockRun &&
+      ["PAUSED", "FAILED"].includes(blockRun.state) &&
+      !confirm(
+        "Replace the paused run? Its saved proposals will remain, but its usage totals and remaining-run history will be replaced.",
+      )
+    )
+      return;
+    const name =
+      sources.find((s) => s.location.blockKey === block)?.location.block ||
+      block;
+    if (
+      !confirm(
+        `Run AI for all ${blockPending} new eligible measurements in block ${name}? This may incur provider charges. Existing proposals will be skipped; no links will be saved automatically.`,
+      )
+    )
+      return;
+    setRunControlBusy(true);
+    try {
+      const { data } = await api.post<BlockRun>(
+        `${path}/block-run`,
+        { blockKey: block },
+        silent,
+      );
+      setBlockRun(data);
+      setEvents(data.events);
+      setRequestId(data.id);
+      setConsoleOpen(true);
+      setSelected([]);
+      setMessage("");
+    } catch (e) {
+      setMessage(err(e));
+    } finally {
+      setRunControlBusy(false);
+    }
+  };
+  const controlAuto = async (action: "pause" | "resume") => {
+    if (!blockRun) return;
+    if (
+      action === "resume" &&
+      blockRun.state === "FAILED" &&
+      !confirm(
+        "Resume the remaining queue? The failed batch may have incurred provider charges and will be retried explicitly.",
+      )
+    )
+      return;
+    setRunControlBusy(true);
+    try {
+      const { data } = await api.post<BlockRun>(
+        `${path}/block-run/${blockRun.id}/control`,
+        { action },
+        silent,
+      );
+      setBlockRun(data);
+      setEvents(data.events);
+      setMessage("");
+    } catch (e) {
+      setMessage(err(e));
+    } finally {
+      setRunControlBusy(false);
+    }
   };
   useEffect(() => {
     const refresh = () => {
@@ -311,37 +513,72 @@ export default function AiWoMapper({
       window.clearInterval(timer);
     };
   }, [runningRequest, path]);
-  const openReview = (ids: number[]) => {
-    if (reviews.some(r=>r.approved) && !confirm('Replace current review selections?')) return;
+  const openReview = (ids: number[], selectConfident = false) => {
+    if (
+      reviews.some((r) => r.approved) &&
+      !confirm("Replace current review selections?")
+    )
+      return;
+    const sourceMap = new Map(sources.map((s) => [s.id, s]));
+    const candidateMap = new Map(candidates.map((c) => [c.id, c]));
     const rows = ids.flatMap((id) => {
-      const source = sources.find((s) => s.id === id);
+      const source = sourceMap.get(id);
       const q = queueById.get(id);
       if (!source?.eligible) return [];
+      const target = q?.activityId ? candidateMap.get(q.activityId) : undefined;
+      const activityId =
+        target &&
+        compatible(source.location, target.location) &&
+        !source.existing.some((e) => e.activityId === target.id)
+          ? target.id
+          : null;
+      const highConfidence = !!activityId && queueCategory(q) === "CONFIDENT";
+      if (selectConfident && !highConfidence) return [];
       return [
         {
           source,
           choices: [],
-          activityId:
-            q?.activityId &&
-            candidates.some(
-              (c) =>
-                c.id === q.activityId &&
-                compatible(source.location, c.location) &&
-                !source.existing.some((e) => e.activityId === c.id),
-            )
-              ? q.activityId
-              : null,
+          activityId,
           reason: q?.reason || "Manual review",
           origin: q?.origin,
           quantity: source.remaining,
-          approved: false,
+          approved: selectConfident && highConfidence,
+          highConfidence,
           reviewReason: "",
         },
       ];
     });
     setReviews(rows);
+    setReviewView(selectConfident ? "CONFIDENT" : "ALL");
+    setReviewPage(0);
     setSelected([]);
     setUsage(null);
+  };
+  const discoverConfident = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post<{ count: number; queue: QueueItem[] }>(
+        `${path}/discover-confident`,
+        { blockKey: block, towerKey: tower, floor, workOrder: wo },
+        { ...silent, timeout: 180000 },
+      );
+      setCatalog((old) => (old ? { ...old, queue: data.queue } : old));
+      setQueueView("CONFIDENT");
+      setSelected([]);
+      setPage(0);
+      setMessage(
+        `${data.count} verified high-confidence proposals found. No AI tokens used.`,
+      );
+      append(
+        "LEARNED",
+        `Verified ${data.count} high-confidence proposals without an AI request.`,
+      );
+    } catch (e) {
+      setMessage(err(e));
+      append("ERROR", err(e));
+    } finally {
+      setBusy(false);
+    }
   };
   const queueAction = async (ids: number[], action: "defer" | "retry") => {
     if (!ids.length) return;
@@ -399,7 +636,7 @@ export default function AiWoMapper({
       const { data } = await api.post(
         `${path}/suggest`,
         { ids: selected, requestId: id },
-        silent,
+        { ...silent, timeout: 240000 },
       );
       setCatalog((old) =>
         old ? { ...old, queue: data.queue || old.queue } : old,
@@ -410,11 +647,14 @@ export default function AiWoMapper({
             ...r,
             quantity: r.source.remaining,
             approved: false,
+            highConfidence: r.origin === "LEARNED" && !!r.activityId,
             reviewReason: "",
           }),
         ),
       );
       setSelected([]);
+      setReviewView("ALL");
+      setReviewPage(0);
       setUsage({
         model: data.model,
         tokens: data.tokens,
@@ -422,8 +662,14 @@ export default function AiWoMapper({
       });
       if (Array.isArray(data.trace)) setEvents(data.trace);
       else append("REVIEW", `${data.rows.length} rows returned.`);
-      const deferredIds = new Set((data.queue as QueueItem[] || []).filter(q=>q.status==='DEFERRED').map(q=>q.workOrderItemId));
-      const skipped = data.rows.filter((r: Review) => deferredIds.has(r.source.id)).length;
+      const deferredIds = new Set(
+        ((data.queue as QueueItem[]) || [])
+          .filter((q) => q.status === "DEFERRED")
+          .map((q) => q.workOrderItemId),
+      );
+      const skipped = data.rows.filter((r: Review) =>
+        deferredIds.has(r.source.id),
+      ).length;
       if (skipped)
         setMessage(
           `${skipped} unresolved measurements saved to the deferred queue.`,
@@ -443,8 +689,12 @@ export default function AiWoMapper({
     setReviews((old) =>
       old.map((r) => (r.source.id === id ? { ...r, ...p } : r)),
     );
+  const candidateById = useMemo(
+    () => new Map(candidates.map((c) => [c.id, c])),
+    [candidates],
+  );
   const valid = (r: Review) => {
-    const a = candidates.find((c) => c.id === r.activityId);
+    const a = r.activityId ? candidateById.get(r.activityId) : undefined;
     return (
       r.source.eligible &&
       !!a &&
@@ -456,7 +706,25 @@ export default function AiWoMapper({
     );
   };
   const approved = reviews.filter((r) => r.approved && valid(r));
+  const displayedReviews = reviews.filter(
+    (r) =>
+      reviewView === "ALL" ||
+      (reviewView === "CONFIDENT" ? r.highConfidence : !r.highConfidence),
+  );
+  const reviewCurrent = Math.min(
+    reviewPage,
+    Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
+  );
   const confirmMappings = async () => {
+    if (
+      approved.length > 5000 ||
+      (approved.length > 100 && approved.some((r) => !r.highConfidence))
+    ) {
+      setMessage(
+        "Confirm up to 5000 high-confidence links separately, or up to 100 mixed/manual links.",
+      );
+      return;
+    }
     if (
       !approved.length ||
       !confirm(
@@ -465,26 +733,34 @@ export default function AiWoMapper({
     )
       return;
     setBusy(true);
+    let savedCount = 0;
     append(
       "CONFIRM",
       `Checking ${approved.length} reviewed links against current allocations.`,
     );
     try {
-      const { data } = await api.post(
-        `${path}/confirm`,
-        {
-          rows: approved.map((r) => ({
-            workOrderItemId: r.source.id,
-            activityId: r.activityId,
-            quantity: r.quantity,
-            expectedRemaining: r.source.remaining,
-            reason: r.reviewReason || r.reason,
-          })),
-        },
-        silent,
-      );
-      setMessage(`${data.created} links saved.`);
-      append("SAVED", `${data.created} links committed.`);
+      for (let offset = 0; offset < approved.length; offset += 100) {
+        const batch = approved.slice(offset, offset + 100);
+        const { data } = await api.post(
+          `${path}/confirm`,
+          {
+            rows: batch.map((r) => ({
+              workOrderItemId: r.source.id,
+              activityId: r.activityId,
+              quantity: r.quantity,
+              expectedRemaining: r.source.remaining,
+              reason: r.reviewReason || r.reason,
+              highConfidence: !!r.highConfidence,
+            })),
+          },
+          { ...silent, timeout: 120000 },
+        );
+        savedCount += data.created;
+        const committed = new Set(batch.map((r) => r.source.id));
+        setReviews((old) => old.filter((r) => !committed.has(r.source.id)));
+        append("SAVED", `${savedCount}/${approved.length} links committed.`);
+      }
+      setMessage(`${savedCount} links saved.`);
       onMapped();
       const refreshed = await api.get<Catalog>(`${path}/catalog`, silent);
       setCatalog(refreshed.data);
@@ -493,8 +769,19 @@ export default function AiWoMapper({
       );
       setSelected([]);
     } catch (e) {
-      setMessage(err(e));
+      setMessage(
+        `${savedCount ? `${savedCount} links already saved. ` : ""}${err(e)} Refresh before retrying remaining links.`,
+      );
       append("ERROR", err(e));
+      if (savedCount) {
+        onMapped();
+        try {
+          const refreshed = await api.get<Catalog>(`${path}/catalog`, silent);
+          setCatalog(refreshed.data);
+        } catch {
+          /* Keep the remaining review selections. */
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -540,12 +827,170 @@ export default function AiWoMapper({
           </span>
         </div>
       )}
+      <section
+        className="wam-panel wam-auto-run"
+        aria-label="Automatic block mapping"
+      >
+        <div className="wam-section-head">
+          <h3>Automatic block mapping</h3>
+          <span>
+            {block
+              ? `${blockPending} new measurements in selected block`
+              : "Select a block below"}
+          </span>
+          <button
+            className="wam-primary"
+            disabled={
+              busy ||
+              runConnectionError ||
+              !block ||
+              !blockPending ||
+              !catalog?.job?.ready
+            }
+            onClick={() => void startAuto()}
+          >
+            <Play size={15} /> Run all pending
+          </button>
+          {blockRun?.state === "RUNNING" && (
+            <button
+              disabled={!blockRun.canControl || runControlBusy}
+              onClick={() => void controlAuto("pause")}
+            >
+              <Pause size={15} /> Pause
+            </button>
+          )}
+          {blockRun && ["PAUSED", "FAILED"].includes(blockRun.state) && (
+            <button
+              disabled={
+                !blockRun.canControl ||
+                localBusy ||
+                runControlBusy ||
+                runConnectionError
+              }
+              onClick={() => void controlAuto("resume")}
+            >
+              <Play size={15} /> Resume
+            </button>
+          )}
+        </div>
+        {runConnectionError && (
+          <p className="wam-notice" role="status">
+            Could not refresh run status. The server may still be working.
+            Reconnecting...
+          </p>
+        )}
+        {blockRun && (
+          <div className="wam-auto-body">
+            <div className="wam-auto-status">
+              <strong>Block {blockRun.blockName}</strong>
+              <span className="wam-auto-state">
+                {blockRun.state === "PAUSING"
+                  ? "Pausing after current batch"
+                  : blockRun.state === "FAILED"
+                    ? "Paused on error"
+                    : blockRun.state
+                        .toLowerCase()
+                        .replace(/^./, (c) => c.toUpperCase())}
+              </span>
+              <span>
+                {blockRun.processed.toLocaleString("en-IN")} /{" "}
+                {blockRun.total.toLocaleString("en-IN")} processed
+              </span>
+              <strong>
+                {blockRun.total
+                  ? Math.round((blockRun.processed / blockRun.total) * 100)
+                  : 100}
+                %
+              </strong>
+            </div>
+            <progress
+              max={Math.max(1, blockRun.total)}
+              value={blockRun.total ? blockRun.processed : 1}
+              aria-label="Block mapping progress"
+            />
+            <div className="wam-auto-metrics">
+              <div>
+                <small>Remaining</small>
+                <strong>{blockRun.pending}</strong>
+              </div>
+              <div>
+                <small>High confidence</small>
+                <strong>{blockRun.highConfidence}</strong>
+              </div>
+              <div>
+                <small>Recommendations</small>
+                <strong>{blockRun.recommendations}</strong>
+              </div>
+              <div>
+                <small>Deferred</small>
+                <strong>{blockRun.deferred}</strong>
+              </div>
+              <div>
+                <small>Skipped / changed</small>
+                <strong>{blockRun.skipped}</strong>
+              </div>
+              <div>
+                <small>Batches completed</small>
+                <strong>{blockRun.batches}</strong>
+              </div>
+              <div>
+                <small>Provider requests</small>
+                <strong>{blockRun.providerCalls}</strong>
+              </div>
+              <div>
+                <small>Reported tokens</small>
+                <strong>
+                  {blockRun.tokens.toLocaleString("en-IN")}
+                  {blockRun.unknownTokens ? " + unknown" : ""}
+                </strong>
+              </div>
+              <div>
+                <small>Reported cost (USD)</small>
+                <strong>
+                  ${blockRun.costUsd.toFixed(6)}
+                  {blockRun.unknownCost ? " + unknown" : ""}
+                </strong>
+              </div>
+            </div>
+            <div className="wam-auto-details">
+              <span>Input: {blockRun.inputTokens.toLocaleString("en-IN")}</span>
+              <span>
+                Output: {blockRun.outputTokens.toLocaleString("en-IN")}
+              </span>
+              <span>
+                Reasoning (included in output):{" "}
+                {blockRun.reasoningTokens.toLocaleString("en-IN")}
+              </span>
+              {blockRun.batchSize > 0 && (
+                <span>Current batch: {blockRun.batchSize} measurements</span>
+              )}
+            </div>
+            {blockRun.error && (
+              <p role="alert" className="wam-warning">
+                {blockRun.error}
+              </p>
+            )}
+            {blockRun.state === "COMPLETED" && (
+              <span>
+                Proposals saved to the review queues. No quantity links have
+                been confirmed.
+              </span>
+            )}
+          </div>
+        )}
+      </section>
       <section className="wam-panel wam-console">
         <div className="wam-section-head">
           <h3>
             <Terminal size={15} /> AI console
           </h3>
-          <span>{runningRequest ? "Running" : busy ? "Working" : "Idle"}</span>
+          <span>
+            {runningRequest || autoActive
+              ? "Running"
+              : busy
+                ? "Working"
+                : "Idle"}
+          </span>
           {requestId && (
             <small title={requestId}>Request {requestId.slice(0, 8)}</small>
           )}
@@ -571,7 +1016,10 @@ export default function AiWoMapper({
           >
             <Copy size={14} /> Copy log
           </button>
-          <button disabled={!!runningRequest} onClick={() => setEvents([])}>
+          <button
+            disabled={!!runningRequest || autoActive}
+            onClick={() => setEvents([])}
+          >
             Clear log
           </button>
           <button
@@ -609,29 +1057,62 @@ export default function AiWoMapper({
         )}
       </section>
       <nav className="wam-queue-tabs" aria-label="Mapping queue">
-        {(["NEW", "PROPOSED", "DEFERRED", "ALL"] as const).map((status) => (
-          <button
-            key={status}
-            aria-pressed={queueView === status}
-            disabled={busy}
-            onClick={() => {
-              setQueueView(status);
+        {(["NEW", "CONFIDENT", "RECOMMENDED", "DEFERRED", "ALL"] as const).map(
+          (status) => (
+            <button
+              key={status}
+              aria-pressed={queueView === status}
+              disabled={busy}
+              onClick={() => {
+                setQueueView(status);
+                setPage(0);
+                setSelected([]);
+              }}
+            >
+              {status === "NEW"
+                ? "New"
+                : status === "CONFIDENT"
+                  ? "High confidence"
+                  : status === "RECOMMENDED"
+                    ? "Recommendations"
+                    : status === "DEFERRED"
+                      ? "Deferred / manual"
+                      : "All"}{" "}
+              {status !== "ALL" && <strong>{queueCounts[status]}</strong>}
+            </button>
+          ),
+        )}
+      </nav>
+      <div className="wam-filters">
+        <label>
+          <span>Block</span>
+          <select
+            value={block}
+            onChange={(e) => {
+              setBlock(e.target.value);
+              setTower("");
+              setFloor("");
               setPage(0);
               setSelected([]);
             }}
           >
-            {status === "NEW"
-              ? "New"
-              : status === "PROPOSED"
-                ? "Awaiting review"
-                : status === "DEFERRED"
-                  ? "Deferred / manual"
-                  : "All"}{" "}
-            {status !== "ALL" && <strong>{queueCounts[status]}</strong>}
-          </button>
-        ))}
-      </nav>
-      <div className="wam-filters">
+            <option value="">All blocks</option>
+            {[
+              ...new Map(
+                sources
+                  .filter((s) => s.location.blockKey)
+                  .map((s) => [
+                    s.location.blockKey!,
+                    s.location.block || s.location.blockKey!,
+                  ]),
+              ).entries(),
+            ].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           <span>Work order</span>
           <select
@@ -639,6 +1120,7 @@ export default function AiWoMapper({
             onChange={(e) => {
               setWo(e.target.value);
               setPage(0);
+              setSelected([]);
             }}
           >
             <option value="">All work orders</option>
@@ -655,13 +1137,27 @@ export default function AiWoMapper({
               setTower(e.target.value);
               setFloor("");
               setPage(0);
+              setSelected([]);
             }}
           >
             <option value="">All towers</option>
             {[
-              ...new Set(sources.map((s) => s.location.tower).filter(Boolean)),
-            ].map((t) => (
-              <option key={t!}>{t}</option>
+              ...new Map(
+                sources
+                  .filter(
+                    (s) =>
+                      (!block || s.location.blockKey === block) &&
+                      s.location.towerKey,
+                  )
+                  .map((s) => [
+                    s.location.towerKey!,
+                    s.location.tower || s.location.towerKey!,
+                  ]),
+              ).entries(),
+            ].map(([id, t]) => (
+              <option key={id} value={id}>
+                {t}
+              </option>
             ))}
           </select>
         </label>
@@ -672,13 +1168,18 @@ export default function AiWoMapper({
             onChange={(e) => {
               setFloor(e.target.value);
               setPage(0);
+              setSelected([]);
             }}
           >
             <option value="">All floors</option>
             {[
               ...new Set(
                 sources
-                  .filter((s) => !tower || s.location.tower === tower)
+                  .filter(
+                    (s) =>
+                      (!block || s.location.blockKey === block) &&
+                      (!tower || s.location.towerKey === tower),
+                  )
                   .map((s) => s.location.floor)
                   .filter(Boolean),
               ),
@@ -716,6 +1217,31 @@ export default function AiWoMapper({
           Available only
         </label>
       </div>
+      <div className="wam-readiness">
+        <strong>
+          {scopedSources.filter((s) => s.remaining > 0).length} pending
+          measurements
+        </strong>
+        <span>
+          {scopedSources.filter((s) => s.eligible).length} ready to link
+        </span>
+        <span>
+          {scopedSources.filter((s) => s.remaining > 0 && !s.eligible).length}{" "}
+          blocked
+        </span>
+        <span>
+          {
+            scopedSources.filter((s) => s.remaining === 0 && s.mapped > 0)
+              .length
+          }{" "}
+          fully linked
+        </span>
+        <span>
+          {scopedActivityCounts.unlinked}/{scopedActivityCounts.total} schedule
+          activities without WO links (location scope)
+        </span>
+        <span>{queueCounts.CONFIDENT} high-confidence proposals</span>
+      </div>
       <section className="wam-panel">
         <div className="wam-section-head">
           <h3>Select measurement quantities</h3>
@@ -723,14 +1249,35 @@ export default function AiWoMapper({
             {selected.length}/{limit} selected
           </span>
           <button
+            disabled={busy || !scopedSources.some((s) => s.eligible)}
+            onClick={() => void discoverConfident()}
+          >
+            <Search size={15} /> Find high-confidence links
+          </button>
+          <button
             disabled={busy}
             onClick={async () => {
               try {
-                const latest=await refreshLimits();
-                const liveQueue=new Map((latest.queue||[]).map(q=>[q.workOrderItemId,q]));
+                const latest = await refreshLimits();
+                const liveQueue = new Map(
+                  (latest.queue || []).map((q) => [q.workOrderItemId, q]),
+                );
                 setPage(0);
-                setSelected(filtered.filter(s=>s.eligible&&(queueView==='ALL'?!liveQueue.has(s.id):(liveQueue.get(s.id)?.status||'NEW')===queueView)).slice(0,latest.limits.maxRows).map(s=>s.id));
-              } catch(e) { setMessage(err(e)); }
+                setSelected(
+                  filtered
+                    .filter(
+                      (s) =>
+                        s.eligible &&
+                        (queueView === "ALL"
+                          ? !liveQueue.has(s.id)
+                          : queueCategory(liveQueue.get(s.id)) === queueView),
+                    )
+                    .slice(0, latest.limits.maxRows)
+                    .map((s) => s.id),
+                );
+              } catch (e) {
+                setMessage(err(e));
+              }
             }}
           >
             Select batch
@@ -738,6 +1285,20 @@ export default function AiWoMapper({
           <button onClick={() => setSelected([])} disabled={busy}>
             Clear
           </button>
+          {queueView === "CONFIDENT" && (
+            <button
+              className="wam-primary"
+              disabled={busy || !filtered.some((s) => s.eligible)}
+              onClick={() =>
+                openReview(
+                  filtered.filter((s) => s.eligible).map((s) => s.id),
+                  true,
+                )
+              }
+            >
+              <Check size={15} /> Select all high confidence
+            </button>
+          )}
           <button
             className="wam-primary"
             disabled={
@@ -745,12 +1306,17 @@ export default function AiWoMapper({
               !selected.length ||
               !catalog?.limits.enabled ||
               catalog.job?.ready === false ||
-              (queueView !== 'DEFERRED' && selected.every((id) => queueById.has(id)))
+              (queueView !== "DEFERRED" &&
+                selected.every((id) => queueById.has(id)))
             }
             onClick={() => void suggest()}
           >
             <Sparkles size={15} />
-            {busy ? "Working..." : queueView === 'DEFERRED' ? 'Check learned matches' : "Suggest links"}
+            {busy
+              ? "Working..."
+              : queueView === "DEFERRED"
+                ? "Check learned matches"
+                : "Suggest links"}
           </button>
           <button
             disabled={busy || !selected.length}
@@ -870,6 +1436,20 @@ export default function AiWoMapper({
             {approved.length}/{reviews.length} approved
           </span>
           <button
+            disabled={
+              busy || !reviews.some((r) => r.highConfidence && valid(r))
+            }
+            onClick={() =>
+              setReviews((old) =>
+                old.map((r) =>
+                  r.highConfidence && valid(r) ? { ...r, approved: true } : r,
+                ),
+              )
+            }
+          >
+            <Check size={15} /> Select high confidence
+          </button>
+          <button
             disabled={busy || !reviews.some((r) => !r.approved)}
             onClick={() =>
               void queueAction(
@@ -888,6 +1468,29 @@ export default function AiWoMapper({
             <Check size={16} /> Confirm links
           </button>
         </div>
+        <nav className="wam-queue-tabs" aria-label="Review confidence">
+          {(["ALL", "CONFIDENT", "RECOMMENDED"] as const).map((mode) => (
+            <button
+              key={mode}
+              aria-pressed={reviewView === mode}
+              onClick={() => {
+                setReviewView(mode);
+                setReviewPage(0);
+              }}
+            >
+              {mode === "ALL"
+                ? "All results"
+                : mode === "CONFIDENT"
+                  ? "High confidence"
+                  : "Recommendations"}{" "}
+              {mode === "ALL"
+                ? reviews.length
+                : reviews.filter((r) =>
+                    mode === "CONFIDENT" ? r.highConfidence : !r.highConfidence,
+                  ).length}
+            </button>
+          ))}
+        </nav>
         <div className="wam-scroll">
           <table>
             <thead>
@@ -900,133 +1503,174 @@ export default function AiWoMapper({
               </tr>
             </thead>
             <tbody>
-              {reviews.map((r) => {
-                const s = r.source,
-                  a = candidates.find((c) => c.id === r.activityId);
-                return (
-                  <tr key={s.id}>
-                    <td>
-                      <strong>{s.description}</strong>
-                      <small>{s.path}</small>
-                      <small>{s.boq}</small>
-                      <small>{s.measurement}</small>
-                      <strong>{locationText(s.location)}</strong>
-                      {s.existing.length > 0 && (
-                        <small>
-                          Existing:{" "}
-                          {s.existing
-                            .map(
-                              (e) =>
-                                `${candidates.find((c) => c.id === e.activityId)?.code || e.activityId}: ${qty(e.quantity)}`,
-                            )
-                            .join(", ")}
-                        </small>
-                      )}
-                    </td>
-                    <td>
-                      <button
-                        disabled={busy}
+              {displayedReviews
+                .slice(reviewCurrent * 50, (reviewCurrent + 1) * 50)
+                .map((r) => {
+                  const s = r.source,
+                    a = r.activityId
+                      ? candidateById.get(r.activityId)
+                      : undefined;
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        <strong>{s.description}</strong>
+                        <small>{s.path}</small>
+                        <small>{s.boq}</small>
+                        <small>{s.measurement}</small>
+                        <strong>{locationText(s.location)}</strong>
+                        {s.existing.length > 0 && (
+                          <small>
+                            Existing:{" "}
+                            {s.existing
+                              .map(
+                                (e) =>
+                                  `${candidates.find((c) => c.id === e.activityId)?.code || e.activityId}: ${qty(e.quantity)}`,
+                              )
+                              .join(", ")}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          disabled={busy}
                           onClick={() => {
-                            setTreeSelection(candidates.filter(c=>compatible(s.location,c.location)&&!s.existing.some(e=>e.activityId===c.id)));
+                            setTreeSelection(
+                              candidates.filter(
+                                (c) =>
+                                  compatible(s.location, c.location) &&
+                                  !s.existing.some(
+                                    (e) => e.activityId === c.id,
+                                  ),
+                              ),
+                            );
                             setPicker({ id: s.id, activityId: r.activityId });
                           }}
-                        className="wam-tree-button"
-                      >
-                        <ListTree size={15} />
-                        {a
-                          ? `${a.code} - ${a.name}`
-                          : "Choose from schedule tree"}
-                      </button>
-                      {r.activityId && (
-                        <button
-                          title="Clear selected activity"
-                          aria-label="Clear selected activity"
-                          disabled={busy}
-                          onClick={() =>
-                            patch(s.id, { activityId: null, approved: false })
-                          }
+                          className="wam-tree-button"
                         >
-                          <X size={14} />
+                          <ListTree size={15} />
+                          {a
+                            ? `${a.code} - ${a.name}`
+                            : "Choose from schedule tree"}
                         </button>
-                      )}
-                      {a && (
-                        <>
-                          <small>{a.path}</small>
-                          <strong>{locationText(a.location)}</strong>
-                          {!known(s.location, a.location) && (
-                            <small className="wam-warning">
-                              Location uncertain; manual reason required.
-                            </small>
-                          )}
-                        </>
-                      )}
-                    </td>
-                    <td>
-                      <small>
-                        {qty(s.remaining)} {s.uom} available
-                      </small>
-                      <input
-                        aria-label={`Link quantity for ${s.id}`}
-                        type="number"
-                        min={0.001}
-                        max={s.remaining}
-                        step={0.001}
-                        value={r.quantity}
-                        disabled={busy}
-                        onChange={(e) =>
-                          patch(s.id, {
-                            quantity: Number(e.target.value),
-                            approved: false,
-                          })
-                        }
-                      />
-                    </td>
-                    <td>
-                      {r.origin === "LEARNED" && (
-                        <strong>Learned mapping</strong>
-                      )}
-                      <p>{r.reason}</p>
-                      <button
-                        disabled={busy}
-                        onClick={() => void queueAction([s.id], "defer")}
-                      >
-                        Defer item
-                      </button>
-                      <textarea
-                        rows={2}
-                        aria-label={`Review reason for ${s.id}`}
-                        value={r.reviewReason}
-                        onChange={(e) =>
-                          patch(s.id, {
-                            reviewReason: e.target.value,
-                            approved: false,
-                          })
-                        }
-                      />
-                    </td>
-                    <td>
-                      <label className="wam-check">
+                        {r.activityId && (
+                          <button
+                            title="Clear selected activity"
+                            aria-label="Clear selected activity"
+                            disabled={busy}
+                            onClick={() =>
+                              patch(s.id, {
+                                activityId: null,
+                                approved: false,
+                                highConfidence: false,
+                              })
+                            }
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                        {a && (
+                          <>
+                            <small>{a.path}</small>
+                            <strong>{locationText(a.location)}</strong>
+                            {!known(s.location, a.location) && (
+                              <small className="wam-warning">
+                                Location uncertain; manual reason required.
+                              </small>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <small>
+                          {qty(s.remaining)} {s.uom} available
+                        </small>
                         <input
-                          type="checkbox"
-                          aria-label={`Approve measurement ${s.id}`}
-                          checked={r.approved}
-                          disabled={busy || !valid(r)}
+                          aria-label={`Link quantity for ${s.id}`}
+                          type="number"
+                          min={0.001}
+                          max={s.remaining}
+                          step={0.001}
+                          value={r.quantity}
+                          disabled={busy}
                           onChange={(e) =>
-                            patch(s.id, { approved: e.target.checked })
+                            patch(s.id, {
+                              quantity: Number(e.target.value),
+                              approved: false,
+                            })
                           }
-                        />{" "}
-                        Confirmed
-                      </label>
-                    </td>
-                  </tr>
-                );
-              })}
+                        />
+                      </td>
+                      <td>
+                        <strong>
+                          {r.highConfidence
+                            ? "High confidence - learned"
+                            : r.origin === "REFERENCE"
+                              ? "Reference recommendation"
+                              : "Manual / AI recommendation"}
+                        </strong>
+                        <p>{r.reason}</p>
+                        <button
+                          disabled={busy}
+                          onClick={() => void queueAction([s.id], "defer")}
+                        >
+                          Defer item
+                        </button>
+                        <textarea
+                          rows={2}
+                          aria-label={`Review reason for ${s.id}`}
+                          value={r.reviewReason}
+                          onChange={(e) =>
+                            patch(s.id, {
+                              reviewReason: e.target.value,
+                              approved: false,
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <label className="wam-check">
+                          <input
+                            type="checkbox"
+                            aria-label={`Approve measurement ${s.id}`}
+                            checked={r.approved}
+                            disabled={busy || !valid(r)}
+                            onChange={(e) =>
+                              patch(s.id, { approved: e.target.checked })
+                            }
+                          />{" "}
+                          Confirmed
+                        </label>
+                      </td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
-          {!reviews.length && (
+          {!displayedReviews.length && (
             <p className="wam-notice">No proposals awaiting review.</p>
           )}
         </div>
+        {displayedReviews.length > 50 && (
+          <div className="wam-pager">
+            <span>
+              {reviewCurrent * 50 + 1}–
+              {Math.min((reviewCurrent + 1) * 50, displayedReviews.length)} of{" "}
+              {displayedReviews.length} proposals
+            </span>
+            <button
+              disabled={reviewCurrent === 0}
+              onClick={() => setReviewPage(reviewCurrent - 1)}
+            >
+              Previous
+            </button>
+            <button
+              disabled={(reviewCurrent + 1) * 50 >= displayedReviews.length}
+              onClick={() => setReviewPage(reviewCurrent + 1)}
+            >
+              Next
+            </button>
+          </div>
+        )}
       </section>
       {picker &&
         (() => {
@@ -1061,7 +1705,10 @@ export default function AiWoMapper({
                     onSelectActivity={(activityId) =>
                       setPicker({ ...picker, activityId })
                     }
-                    suggestedActivityIds={[...row.choices.map((c) => c.id), ...(row.activityId ? [row.activityId] : [])]}
+                    suggestedActivityIds={[
+                      ...row.choices.map((c) => c.id),
+                      ...(row.activityId ? [row.activityId] : []),
+                    ]}
                   />
                 </div>
                 <div className="wam-section-head">
@@ -1073,6 +1720,9 @@ export default function AiWoMapper({
                       patch(row.source.id, {
                         activityId: picker.activityId,
                         approved: false,
+                        highConfidence:
+                          picker.activityId === row.activityId &&
+                          row.highConfidence,
                       });
                       setPicker(null);
                     }}

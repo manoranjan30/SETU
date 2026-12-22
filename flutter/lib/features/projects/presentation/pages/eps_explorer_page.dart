@@ -390,6 +390,9 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
               const SizedBox(height: 4),
               // View mode + title depth controls
               _buildActivityViewControls(),
+              const SizedBox(height: 6),
+              // Colour key + counts for the BOQ link coding below
+              _buildBoqLegend(directActivities),
               const SizedBox(height: 8),
               // Render flat list or WBS tree depending on toggle
               if (_treeView)
@@ -466,6 +469,42 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// "● BOQ linked (12)   ● Not linked (3)" — key for the card colours.
+  Widget _buildBoqLegend(List<Activity> activities) {
+    final linked = activities.where((a) => a.isBoqLinked).length;
+    final unlinked = activities.length - linked;
+    Widget item(bool isLinked, int n) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: boqLinkColor(isLinked),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              '${isLinked ? 'BOQ linked' : 'Not linked to BOQ'} ($n)',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: boqLinkColor(isLinked),
+              ),
+            ),
+          ],
+        );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Wrap(
+        spacing: 14,
+        runSpacing: 4,
+        children: [item(true, linked), item(false, unlinked)],
       ),
     );
   }
@@ -746,25 +785,29 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
     final progress = activity.progress;
     final progressPercent = (progress * 100).toStringAsFixed(0);
     final isCompleted = progress >= 1.0;
+    // BOQ link colour coding — same card in list view and tree view.
+    final boqColor = boqLinkColor(activity.isBoqLinked);
 
     return Card(
       margin: const EdgeInsets.only(bottom: AppDimensions.marginSM),
       elevation: 0,
+      color: Color.alphaBlend(
+          boqColor.withValues(alpha: 0.05), AppColors.surface),
+      clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppDimensions.cardRadius),
-        side: BorderSide(
-          // Tinted green border for completed activities
-          color: isCompleted
-              ? AppColors.success.withValues(alpha: 0.3)
-              : AppColors.divider,
-          width: 1,
-        ),
+        side: BorderSide(color: boqColor.withValues(alpha: 0.45), width: 1),
       ),
-      child: InkWell(
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Left colour stripe: teal = BOQ linked, orange = not linked.
+            Container(width: 4, color: boqColor),
+            Expanded(child: InkWell(
         onTap: () {
           _navigateToProgressEntry(activity, state);
         },
-        borderRadius: BorderRadius.circular(AppDimensions.cardRadius),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
           child: Row(
@@ -821,15 +864,19 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // Percentage completion text
-                        Text(
-                          '$progressPercent% Complete',
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
+                        // Percentage completion text + BOQ link tag
+                        Row(mainAxisSize: MainAxisSize.min, children: [
+                          Text(
+                            '$progressPercent% Complete',
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          BoqLinkTag(linked: activity.isBoqLinked),
+                        ]),
                         // Actual vs planned quantity when data is available
                         if (activity.unit != null && activity.plannedQuantity != null)
                           Text(
@@ -853,6 +900,9 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
               ),
             ],
           ),
+        ),
+            )),
+          ],
         ),
       ),
     );
@@ -1166,6 +1216,44 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
   }
 }
 
+// ── BOQ link colour coding ─────────────────────────────────────────────────────
+
+/// Teal = activity has BOQ lines linked (quantities can be booked);
+/// deep orange = no BOQ link yet. Kept distinct from the green used for
+/// "completed" progress so the two never get confused.
+const boqLinkedColor = Color(0xFF00897B);
+const boqUnlinkedColor = Color(0xFFE65100);
+
+Color boqLinkColor(bool linked) => linked ? boqLinkedColor : boqUnlinkedColor;
+
+/// Small "BOQ" / "No BOQ" tag shown on every activity card.
+class BoqLinkTag extends StatelessWidget {
+  final bool linked;
+  const BoqLinkTag({super.key, required this.linked});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = boqLinkColor(linked);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: c.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.withValues(alpha: 0.5), width: 0.8),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(linked ? Icons.link_rounded : Icons.link_off_rounded,
+            size: 10, color: c),
+        const SizedBox(width: 3),
+        Text(
+          linked ? 'BOQ linked' : 'No BOQ',
+          style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: c),
+        ),
+      ]),
+    );
+  }
+}
+
 // ── WBS tree data model ────────────────────────────────────────────────────────
 
 /// A node in the local WBS grouping tree built from [Activity.wbsPath] strings.
@@ -1210,21 +1298,45 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
     _expanded = widget.depth == 0;
   }
 
-  /// Total activities in this node and all its descendants.
-  int get _totalActivities => _countActivities(widget.node);
-
-  int _countActivities(_WbsNode node) {
-    int count = node.activities.length;
+  /// (BOQ-linked, not-linked) activity counts in this node and descendants.
+  (int, int) _countActivities(_WbsNode node) {
+    var linked = node.activities.where((a) => a.isBoqLinked).length;
+    var unlinked = node.activities.length - linked;
     for (final child in node.children) {
-      count += _countActivities(child);
+      final (l, u) = _countActivities(child);
+      linked += l;
+      unlinked += u;
     }
-    return count;
+    return (linked, unlinked);
   }
+
+  Widget _countPill(int n, Color c, IconData icon) => Container(
+        margin: const EdgeInsets.only(left: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(
+          color: c.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 10, color: c),
+          const SizedBox(width: 2),
+          Text('$n',
+              style: TextStyle(
+                  fontSize: 10, color: c, fontWeight: FontWeight.w700)),
+        ]),
+      );
 
   @override
   Widget build(BuildContext context) {
     // Indent each nesting level by 12 px
     final double leftInset = widget.depth * 12.0;
+    final (linked, unlinked) = _countActivities(widget.node);
+    // Folder tint: all linked → teal, none linked → orange, mixed → default.
+    final Color groupColor = unlinked == 0
+        ? boqLinkedColor
+        : linked == 0
+            ? boqUnlinkedColor
+            : AppColors.primary;
 
     return Padding(
       padding: EdgeInsets.only(left: leftInset, bottom: 4),
@@ -1239,21 +1351,22 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
               padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
               decoration: BoxDecoration(
                 // Slightly darker bg for top-level groups
-                color: AppColors.primary
-                    .withValues(alpha: widget.depth == 0 ? 0.07 : 0.04),
+                color: groupColor
+                    .withValues(alpha: widget.depth == 0 ? 0.08 : 0.05),
                 borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: groupColor.withValues(alpha: 0.25)),
               ),
               child: Row(children: [
                 Icon(
                   _expanded ? Icons.expand_less : Icons.expand_more,
                   size: 15,
-                  color: AppColors.primary,
+                  color: groupColor,
                 ),
                 const SizedBox(width: 5),
                 Icon(
                   Icons.folder_outlined,
                   size: 13,
-                  color: AppColors.primary.withValues(alpha: 0.7),
+                  color: groupColor.withValues(alpha: 0.7),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -1264,28 +1377,16 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
                           ? FontWeight.w700
                           : FontWeight.w600,
                       fontSize: 12,
-                      color: AppColors.primary,
+                      color: groupColor,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                // Activity count badge
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '$_totalActivities',
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
+                // Activity counts split by BOQ link (teal linked, orange not)
+                if (linked > 0)
+                  _countPill(linked, boqLinkedColor, Icons.link_rounded),
+                if (unlinked > 0)
+                  _countPill(unlinked, boqUnlinkedColor, Icons.link_off_rounded),
               ]),
             ),
           ),

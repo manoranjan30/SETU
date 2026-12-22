@@ -40,8 +40,10 @@ import {
   WO_MAPPING_SKILL,
   mappingReasoningEffort,
   buildMappingMemory,
+  mappingReferenceHints,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
+import { AiCompletionResponse } from '../ai-insights/providers/ai-provider.interface';
 
 type Source = MappingSource & {
   allocated: number;
@@ -66,9 +68,40 @@ const norm = (s: string) =>
     .trim();
 const round = (v: number) => Math.round(v * 1000) / 1000;
 
+type RunState = 'RUNNING' | 'PAUSING' | 'PAUSED' | 'COMPLETED' | 'FAILED';
+type BlockRun = {
+  id: string;
+  userId: number;
+  blockKey: string;
+  blockName: string;
+  state: RunState;
+  total: number;
+  remaining: number[];
+  highConfidence: number;
+  recommendations: number;
+  deferred: number;
+  skipped: number;
+  batches: number;
+  batchSize: number;
+  requestId: string | null;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  providerCalls: number;
+  unknownTokens: number;
+  unknownCost: number;
+  error: string | null;
+  startedAt: string;
+  updatedAt: string;
+  events: { at: string; stage: string; message: string }[];
+};
+
 @Injectable()
 export class WoAiMappingService {
   private running = new Set<number>();
+  private blockRuns = new Map<number, BlockRun>();
   private readonly logger = new Logger(WoAiMappingService.name);
   private readonly traces = new Map<
     string,
@@ -120,7 +153,8 @@ export class WoAiMappingService {
     if (
       !assignment ||
       !account ||
-      !codes.includes('PLANNING.MATRIX.UPDATE') ||
+      (permission !== 'PLANNING.MATRIX.READ' &&
+        !codes.includes('PLANNING.MATRIX.UPDATE')) ||
       !codes.includes(permission)
     )
       throw new ForbiddenException(
@@ -153,11 +187,14 @@ export class WoAiMappingService {
         path.find((n) => n.type === 'TOWER') ||
         path.find((n) => n.type === 'BLOCK');
       const floor = path.find((n) => n.type === 'FLOOR');
+      const block = path.find((n) => n.type === 'BLOCK');
       return {
         tower: tower?.name || null,
         floor: floor?.name || null,
         towerKey: tower ? String(tower.id) : null,
         floorKey: floor ? String(floor.id) : null,
+        block: block?.name || null,
+        blockKey: block ? String(block.id) : null,
       };
     };
     const scopeIds = nodes.map((n) => n.id);
@@ -216,6 +253,7 @@ export class WoAiMappingService {
       );
       return matches.length === 1 ? matches[0] : null;
     };
+    const linkedActivityIds = new Set(plans.map((p) => p.activityId));
     const candidates: Candidate[] = activities
       .filter((a) => !a.isMilestone && a.activityType !== 'MILESTONE')
       .map((a) => {
@@ -239,6 +277,7 @@ export class WoAiMappingService {
           path: parts.join(' / '),
           pathParts: parts,
           wbsNodeId: a.wbsNode?.id,
+          hasWoLink: linkedActivityIds.has(a.id),
           location: location(tower ? floor?.id || tower.id : null),
         };
       });
@@ -324,7 +363,12 @@ export class WoAiMappingService {
     return {
       sources,
       candidates,
-      wbsNodes: wbs.map(n=>({id:n.id,parentId:n.parentId,wbsCode:n.wbsCode,wbsName:n.wbsName})),
+      wbsNodes: wbs.map((n) => ({
+        id: n.id,
+        parentId: n.parentId,
+        wbsCode: n.wbsCode,
+        wbsName: n.wbsName,
+      })),
       itemMap,
       activityById: new Map(activities.map((a) => [a.id, a])),
     };
@@ -334,14 +378,380 @@ export class WoAiMappingService {
     return this.db.manager.findBy(WoAiReview, { projectId });
   }
 
+  private autoActive(projectId: number) {
+    const state = this.blockRuns.get(projectId)?.state;
+    return state === 'RUNNING' || state === 'PAUSING';
+  }
+
+  private runEvent(run: BlockRun, stage: string, message: string) {
+    run.updatedAt = new Date().toISOString();
+    run.events.push({ at: run.updatedAt, stage, message });
+    if (run.events.length > 150) run.events.splice(0, run.events.length - 150);
+  }
+
+  private runSnapshot(run: BlockRun, userId: number) {
+    const { remaining, events, ...summary } = run;
+    return {
+      ...summary,
+      pending: remaining.length,
+      processed: summary.total - remaining.length,
+      canControl: run.userId === userId,
+      events: [
+        ...events,
+        ...(run.requestId ? this.traces.get(run.requestId)?.events || [] : []),
+      ].slice(-150),
+    };
+  }
+
+  async blockRunStatus(projectId: number, user: any) {
+    await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    const run = this.blockRuns.get(projectId);
+    return run ? this.runSnapshot(run, user.id) : null;
+  }
+
+  async startBlockRun(projectId: number, user: any, blockKey: string) {
+    await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    if (typeof blockKey !== 'string' || !blockKey.trim())
+      throw new BadRequestException('Select a block before running AI.');
+    const previous = this.blockRuns.get(projectId);
+    if (this.running.has(projectId) || this.autoActive(projectId))
+      throw new BadRequestException('A mapping request is already running.');
+    if (
+      previous &&
+      previous.state !== 'COMPLETED' &&
+      previous.userId !== user.id
+    )
+      throw new ForbiddenException(
+        'The existing block run belongs to another user.',
+      );
+    this.running.add(projectId);
+    let run: BlockRun;
+    try {
+      await this.jobs.provider('WO_MAPPING');
+      const [{ sources }, queue] = await Promise.all([
+        this.context(projectId),
+        this.getReviews(projectId),
+      ]);
+      const blockSources = sources.filter(
+        (s) => s.location.blockKey === blockKey,
+      );
+      if (!blockSources.length)
+        throw new BadRequestException(
+          'No measurement rows exist for this block.',
+        );
+      const queued = new Set(queue.map((q) => q.workOrderItemId));
+      const remaining = blockSources
+        .filter((s) => s.eligible && !queued.has(s.id))
+        .sort((a, b) => a.id - b.id)
+        .map((s) => s.id);
+      const now = new Date().toISOString();
+      run = {
+        id: randomUUID(),
+        userId: user.id,
+        blockKey,
+        blockName: blockSources[0].location.block || blockKey,
+        state: remaining.length ? 'RUNNING' : 'COMPLETED',
+        total: remaining.length,
+        remaining,
+        highConfidence: 0,
+        recommendations: 0,
+        deferred: 0,
+        skipped: 0,
+        batches: 0,
+        batchSize: 0,
+        requestId: null,
+        tokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0,
+        providerCalls: 0,
+        unknownTokens: 0,
+        unknownCost: 0,
+        error: null,
+        startedAt: now,
+        updatedAt: now,
+        events: [],
+      };
+      this.blockRuns.set(projectId, run);
+      this.runEvent(
+        run,
+        'AUTO',
+        `Block ${run.blockName}: ${run.total} new eligible measurements. Existing reviews and links excluded.`,
+      );
+    } finally {
+      this.running.delete(projectId);
+    }
+    if (run.state === 'RUNNING')
+      void this.executeBlockRun(projectId, user, run);
+    return this.runSnapshot(run, user.id);
+  }
+
+  async controlBlockRun(
+    projectId: number,
+    user: any,
+    runId: string,
+    action: 'pause' | 'resume',
+  ) {
+    await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    const run = this.blockRuns.get(projectId);
+    if (!run || run.id !== runId)
+      throw new BadRequestException(
+        'This block run is no longer available. Refresh the mapper.',
+      );
+    if (run.userId !== user.id)
+      throw new ForbiddenException(
+        'Only the user who started the run may control it.',
+      );
+    if (action === 'pause' && run.state === 'RUNNING') {
+      run.state = 'PAUSING';
+      this.runEvent(run, 'PAUSE', 'Finishing the active batch before pausing.');
+    } else if (
+      action === 'resume' &&
+      (run.state === 'PAUSED' || run.state === 'FAILED')
+    ) {
+      if (this.running.has(projectId))
+        throw new BadRequestException(
+          'Wait for the current mapping request to finish.',
+        );
+      run.state = 'RUNNING';
+      run.error = null;
+      this.runEvent(
+        run,
+        'RESUME',
+        'Continuing remaining measurements using the saved job settings.',
+      );
+      void this.executeBlockRun(projectId, user, run);
+    } else if (
+      action !== 'pause' ||
+      (run.state !== 'PAUSING' && run.state !== 'PAUSED')
+    ) {
+      throw new BadRequestException(
+        'This action is not available in the current run state.',
+      );
+    }
+    return this.runSnapshot(run, user.id);
+  }
+
+  private recordRunUsage(run: BlockRun, response?: AiCompletionResponse) {
+    if (response?.tokensUsed != null) run.tokens += response.tokensUsed;
+    else run.unknownTokens++;
+    run.inputTokens += response?.inputTokens ?? 0;
+    run.outputTokens += response?.outputTokens ?? 0;
+    run.reasoningTokens += response?.reasoningTokens ?? 0;
+    if (response?.costUsd != null) run.costUsd += response.costUsd;
+    else run.unknownCost++;
+  }
+
+  private async executeBlockRun(projectId: number, user: any, run: BlockRun) {
+    try {
+      while (run.state === 'RUNNING' && run.remaining.length) {
+        // Re-read saved limits on every batch so a paused run can resume with new settings.
+        const limits = await this.jobs.get('WO_MAPPING');
+        if (run.state !== 'RUNNING') break;
+        if (!limits.enabled)
+          throw new BadRequestException('WO mapping job is disabled.');
+        const ids = run.remaining.slice(
+          0,
+          Math.max(1, Math.min(100, limits.maxRows)),
+        );
+        run.batchSize = ids.length;
+        run.requestId = randomUUID();
+        this.runEvent(
+          run,
+          'BATCH',
+          `Batch ${run.batches + 1}: ${ids.length} measurements; ${run.remaining.length} pending.`,
+        );
+        const result = await this.suggestBatch(
+          projectId,
+          user,
+          ids,
+          run.requestId,
+          run,
+        );
+        const queue = new Map(result.queue.map((q) => [q.workOrderItemId, q]));
+        const returned = new Set(result.rows.map((r) => r.source.id));
+        const done = new Set<number>();
+        for (const id of ids) {
+          const q = queue.get(id);
+          if (!returned.has(id)) {
+            run.skipped++;
+            done.add(id);
+          } else if (q) {
+            if (q.status === 'DEFERRED') run.deferred++;
+            else if (q.origin === 'LEARNED' && q.activityId)
+              run.highConfidence++;
+            else run.recommendations++;
+            done.add(id);
+          }
+        }
+        run.events.push(...result.trace);
+        run.requestId = null;
+        run.batchSize = 0;
+        if (!done.size)
+          throw new BadRequestException(
+            'No batch rows were processed. Check the configured input/output limits.',
+          );
+        run.remaining = run.remaining.filter((id) => !done.has(id));
+        run.batches++;
+        this.runEvent(
+          run,
+          'PROGRESS',
+          `${run.total - run.remaining.length}/${run.total} processed; ${run.tokens} reported tokens.`,
+        );
+      }
+      run.state = run.remaining.length ? 'PAUSED' : 'COMPLETED';
+      this.runEvent(
+        run,
+        run.state,
+        run.remaining.length
+          ? `${run.remaining.length} measurements remaining.`
+          : 'All new eligible measurements processed. Review proposals before confirming any links.',
+      );
+    } catch (error) {
+      if (run.requestId)
+        run.events.push(...(this.traces.get(run.requestId)?.events || []));
+      run.requestId = null;
+      run.batchSize = 0;
+      run.state = 'FAILED';
+      run.error =
+        error instanceof HttpException
+          ? error.message
+          : 'Unexpected block run failure. Check server logs.';
+      this.runEvent(run, 'ERROR', run.error);
+    }
+  }
+
+  async discoverConfident(
+    projectId: number,
+    user: any,
+    scope: {
+      blockKey?: string;
+      towerKey?: string;
+      floor?: string;
+      workOrder?: string;
+    } = {},
+  ) {
+    await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    if (
+      !scope ||
+      typeof scope !== 'object' ||
+      Object.values(scope).some((v) => typeof v !== 'string')
+    )
+      throw new BadRequestException('Invalid mapping scope.');
+    if (this.running.has(projectId) || this.autoActive(projectId))
+      throw new BadRequestException(
+        'Wait for the current mapping scan to finish.',
+      );
+    this.running.add(projectId);
+    try {
+      const [{ sources, candidates }, queue] = await Promise.all([
+        this.context(projectId),
+        this.getReviews(projectId),
+      ]);
+      const learn = buildMappingMemory(sources, candidates);
+      const existing = new Map(queue.map((q) => [q.workOrderItemId, q]));
+      const updates = sources.flatMap<Partial<WoAiReview>>((source) => {
+        if (
+          !source.eligible ||
+          (scope.blockKey && source.location.blockKey !== scope.blockKey) ||
+          (scope.towerKey && source.location.towerKey !== scope.towerKey) ||
+          (scope.floor && source.location.floor !== scope.floor) ||
+          (scope.workOrder && source.workOrder !== scope.workOrder)
+        )
+          return [];
+        const previous = existing.get(source.id);
+        const match = learn(source, candidates);
+        if (!match)
+          return previous?.origin === 'LEARNED' &&
+            previous.status === 'PROPOSED'
+            ? [
+                {
+                  projectId,
+                  workOrderItemId: source.id,
+                  status: 'DEFERRED' as const,
+                  activityId: null,
+                  origin: 'MANUAL' as const,
+                  reason: 'Previous high-confidence evidence no longer matches',
+                  updatedBy: user.id,
+                },
+              ]
+            : [];
+        return [
+          {
+            projectId,
+            workOrderItemId: source.id,
+            status: 'PROPOSED' as const,
+            activityId: match.activityId,
+            origin: 'LEARNED' as const,
+            reason: match.reason,
+            updatedBy: user.id,
+          },
+        ];
+      });
+      for (let i = 0; i < updates.length; i += 500)
+        await this.db
+          .getRepository(WoAiReview)
+          .upsert(updates.slice(i, i + 500), ['projectId', 'workOrderItemId']);
+      return {
+        count: updates.filter((r) => r.origin === 'LEARNED').length,
+        queue: await this.getReviews(projectId),
+      };
+    } finally {
+      this.running.delete(projectId);
+    }
+  }
+
+  private async referenceContexts(projectId: number, user: any) {
+    const projects = user.roles?.includes('Admin')
+      ? await this.db.manager.find(EpsNode, {
+          where: { type: 'PROJECT' as any },
+          select: { id: true },
+          order: { id: 'ASC' },
+        })
+      : (
+          await this.db.manager.find(UserProjectAssignment, {
+            where: {
+              user: { id: user.id },
+              status: AssignmentStatus.ACTIVE,
+              scopeType: ProjectScopeType.FULL,
+            },
+            relations: ['project'],
+          })
+        )
+          .map((row) => row.project)
+          .filter(Boolean);
+    const contexts: { sources: Source[]; candidates: Candidate[] }[] = [];
+    for (const id of [...new Set(projects.map((p) => p.id))].filter(
+      (id) => id !== projectId,
+    )) {
+      try {
+        await this.access(id, user, 'PLANNING.MATRIX.READ');
+      } catch (e) {
+        if (e instanceof ForbiddenException || e instanceof BadRequestException)
+          continue;
+        throw e;
+      }
+      const context = await this.context(id);
+      contexts.push({
+        sources: context.sources.filter(
+          (s) => s.remaining === 0 && s.existing.length === 1,
+        ),
+        candidates: context.candidates,
+      });
+    }
+    return contexts;
+  }
+
   async catalog(projectId: number, user: any) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
-    const [{ sources, candidates, wbsNodes }, limits, job, queue] = await Promise.all([
-      this.context(projectId),
-      this.jobs.get('WO_MAPPING'),
-      this.jobs.status('WO_MAPPING'),
-      this.getReviews(projectId),
-    ]);
+    const [{ sources, candidates, wbsNodes }, limits, job, queue] =
+      await Promise.all([
+        this.context(projectId),
+        this.jobs.get('WO_MAPPING'),
+        this.jobs.status('WO_MAPPING'),
+        this.getReviews(projectId),
+      ]);
     return {
       sources,
       candidates,
@@ -379,19 +789,19 @@ export class WoAiMappingService {
     action: 'defer' | 'retry',
   ) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
-    if (this.running.has(projectId))
+    if (this.running.has(projectId) || this.autoActive(projectId))
       throw new BadRequestException(
         'Wait for the active mapping request to finish.',
       );
     if (
       !Array.isArray(ids) ||
       !ids.length ||
-      ids.length > 100 ||
+      ids.length > 5000 ||
       ids.some((id) => !Number.isInteger(id)) ||
       !['defer', 'retry'].includes(action)
     )
       throw new BadRequestException(
-        'Select 1-100 measurement IDs and a valid queue action.',
+        'Select 1-5000 measurement IDs and a valid queue action.',
       );
     const { sources } = await this.context(projectId);
     const byId = new Map(sources.map((s) => [s.id, s]));
@@ -403,7 +813,12 @@ export class WoAiMappingService {
     if (action === 'retry')
       await repo.delete({ projectId, workOrderItemId: In(ids) });
     else {
-      const existing = new Map((await this.getReviews(projectId)).map(row=>[row.workOrderItemId,row]));
+      const existing = new Map(
+        (await this.getReviews(projectId)).map((row) => [
+          row.workOrderItemId,
+          row,
+        ]),
+      );
       await repo.upsert(
         [...new Set(ids)].map((workOrderItemId) => ({
           projectId,
@@ -411,7 +826,12 @@ export class WoAiMappingService {
           status: 'DEFERRED' as const,
           activityId: null,
           origin: 'MANUAL' as const,
-          reason: existing.get(workOrderItemId)?.reason ? `Deferred by reviewer: ${existing.get(workOrderItemId)!.reason}`.slice(0,500) : 'Deferred by reviewer',
+          reason: existing.get(workOrderItemId)?.reason
+            ? `Deferred by reviewer: ${existing.get(workOrderItemId)!.reason}`.slice(
+                0,
+                500,
+              )
+            : 'Deferred by reviewer',
           updatedBy: user.id,
         })),
         ['projectId', 'workOrderItemId'],
@@ -432,8 +852,18 @@ export class WoAiMappingService {
     ids: number[],
     requestId?: string,
   ) {
+    return this.suggestBatch(projectId, user, ids, requestId);
+  }
+
+  private async suggestBatch(
+    projectId: number,
+    user: any,
+    ids: number[],
+    requestId?: string,
+    run?: BlockRun,
+  ) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
-    if (this.running.has(projectId))
+    if (this.running.has(projectId) || (!run && this.autoActive(projectId)))
       throw new BadRequestException(
         'A mapping AI request is already running for this project.',
       );
@@ -469,9 +899,10 @@ export class WoAiMappingService {
       const { provider, config, limits } =
         await this.jobs.provider('WO_MAPPING');
       const outputCap = effectiveOutputLimit(config, limits);
-      const reasoningEffort = mappingReasoningEffort(
+      let reasoningEffort = mappingReasoningEffort(
         config.provider,
         config.model,
+        limits.reasoningMode,
       );
       log(
         'MODEL',
@@ -506,53 +937,108 @@ export class WoAiMappingService {
         'CONTEXT',
         `${sources.length} measurement leaves; ${candidates.length} schedule activities; ${candidates.filter((c) => c.location.tower).length} with resolved tower.`,
       );
-      const rows = ids.map((id) => {
-        const source = lookup.get(id);
-        if (!source)
-          throw new BadRequestException(
-            'A selected item is not in this project.',
+      const rows = ids
+        .filter(
+          (id) =>
+            !run ||
+            (lookup.get(id)?.eligible &&
+              lookup.get(id)?.location.blockKey === run.blockKey &&
+              !queued.has(id)),
+        )
+        .map((id) => {
+          const source = lookup.get(id);
+          if (!source)
+            throw new BadRequestException(
+              'A selected item is not in this project.',
+            );
+          const available = candidates.filter(
+            (c) => !source.existing.some((p) => p.activityId === c.id),
           );
-        const available = candidates.filter(
-          (c) => !source.existing.some((p) => p.activityId === c.id),
+          const choices = source.eligible
+            ? shortlist(source, available, limits.maxCandidates)
+            : [];
+          const prior = queued.get(id);
+          const learned =
+            source.eligible && (!prior || prior.status === 'DEFERRED')
+              ? learn(source, available)
+              : null;
+          const previous =
+            prior?.activityId &&
+            available.find(
+              (c) =>
+                c.id === prior.activityId &&
+                locationCompatibility(source.location, c.location) !==
+                  'CONFLICT',
+            );
+          const activityId = source.eligible
+            ? learned?.activityId ||
+              (prior?.status === 'PROPOSED' && previous ? previous.id : null)
+            : null;
+          return {
+            source,
+            choices,
+            activityId,
+            reason:
+              learned?.reason ||
+              prior?.reason ||
+              source.reason ||
+              'No eligible AI match',
+            origin: learned
+              ? ('LEARNED' as const)
+              : prior?.origin || ('AI' as const),
+            queued: !!prior,
+            learnedNow: !!learned,
+            recommendation:
+              prior?.status === 'PROPOSED' && prior.origin !== 'LEARNED',
+            references: [] as {
+              activity: string;
+              scope: string;
+              score: number;
+            }[],
+          };
+        });
+      const needsReference = rows.filter(
+        (r) => r.source.eligible && !r.queued && !r.activityId,
+      );
+      if (needsReference.length) {
+        // Other project records are only evidence. Their activity IDs never enter the target shortlist.
+        const localHints = new Map(
+          needsReference.map((row) => [
+            row.source.id,
+            mappingReferenceHints(sources, candidates, row.source),
+          ]),
         );
-        const choices = source.eligible
-          ? shortlist(source, available, limits.maxCandidates)
-          : [];
-        const prior = queued.get(id);
-        const learned =
-          source.eligible && (!prior || prior.status === 'DEFERRED') ? learn(source, available) : null;
-        const previous =
-          prior?.activityId &&
-          available.find(
-            (c) =>
-              c.id === prior.activityId &&
-              locationCompatibility(source.location, c.location) === 'MATCH',
-          );
-        const activityId = source.eligible
-          ? learned?.activityId || (prior?.status === 'PROPOSED' && previous ? previous.id : null)
-          : null;
-        return {
-          source,
-          choices,
-          activityId,
-          reason:
-            learned?.reason ||
-            prior?.reason ||
-            source.reason ||
-            'No eligible AI match',
-          origin: learned
-            ? ('LEARNED' as const)
-            : prior?.origin || ('AI' as const),
-          queued: !!prior,
-          learnedNow: !!learned,
-        };
-      });
+        const external =
+          limits.useProjectReferences === true &&
+          needsReference.some((row) => !localHints.get(row.source.id)?.length)
+            ? await this.referenceContexts(projectId, user)
+            : [];
+        for (const row of needsReference) {
+          const local = localHints.get(row.source.id) || [];
+          const foreign = local.length
+            ? []
+            : external.flatMap((c) =>
+                mappingReferenceHints(c.sources, c.candidates, row.source),
+              );
+          row.references = [...local, ...foreign].slice(0, 3);
+          if (row.references.length) {
+            row.choices = shortlist(
+              row.source,
+              candidates.filter(
+                (c) => !row.source.existing.some((p) => p.activityId === c.id),
+              ),
+              limits.maxCandidates,
+              row.references,
+            );
+            log(
+              'REFERENCE',
+              `Measurement ${row.source.id}: ${row.references.length} comparable saved mapping example(s) from ${local.length ? 'this project' : 'authorized projects'}.`,
+            );
+          }
+        }
+      }
       const batch = rows.filter(
-        (r) =>
-          !r.queued &&
-          !r.activityId &&
-          r.choices.length &&
-          r.source.location.tower,
+        (r) => !r.queued && !r.activityId && r.source.eligible,
       );
       const allowed = new Map(
         batch.map((r) => [
@@ -560,9 +1046,7 @@ export class WoAiMappingService {
           new Set(
             r.choices
               .filter(
-                (c) =>
-                  c.compatibility === 'MATCH' &&
-                  !r.source.existing.some((p) => p.activityId === c.id),
+                (c) => !r.source.existing.some((p) => p.activityId === c.id),
               )
               .map((c) => c.id),
           ),
@@ -589,19 +1073,25 @@ export class WoAiMappingService {
               : 'No exact tower/floor candidate; review WBS/EPS context manually.');
         log(
           'SHORTLIST',
-          `Measurement ${r.source.id}: ${count} exact location candidates${count ? '' : `; ${r.reason}`}.`,
+          `Measurement ${r.source.id}: ${count} compatible or uncertain local candidates${count ? '' : `; requesting scope recommendation`}.`,
         );
       }
       const budgetDeferred = new Set<number>();
       const persist = async () => {
         const updates = rows
-          .filter((r) => r.source.eligible && (!r.queued || r.learnedNow) && !budgetDeferred.has(r.source.id))
+          .filter(
+            (r) =>
+              r.source.eligible &&
+              (!r.queued || r.learnedNow) &&
+              !budgetDeferred.has(r.source.id),
+          )
           .map((r) => ({
             projectId,
             workOrderItemId: r.source.id,
-            status: r.activityId
-              ? ('PROPOSED' as const)
-              : ('DEFERRED' as const),
+            status:
+              r.activityId || r.recommendation
+                ? ('PROPOSED' as const)
+                : ('DEFERRED' as const),
             activityId: r.activityId,
             reason: r.reason,
             origin: r.origin,
@@ -613,42 +1103,61 @@ export class WoAiMappingService {
             .upsert(updates, ['projectId', 'workOrderItemId']);
         return this.getReviews(projectId);
       };
-      const promptRows = batch
-          .filter((r) => allowed.get(r.source.id)?.size)
-          .map(({ source: s, choices }) => ({
-            id: s.id,
-            description: compact(s.description),
-            boq: compact(s.boq, 400),
-            measurement: compact(s.measurement),
-            path: compact(s.path, 400),
-            location: [s.location.tower, s.location.floor],
-            remaining: s.remaining,
-            uom: s.uom,
-            candidates: choices
-              .filter((c) => allowed.get(s.id)?.has(c.id))
-              .map((c) => [
-                c.id,
-                compact(c.name),
-                compact(c.path, 300),
-                c.location.tower,
-                c.location.floor,
-              ]),
-          }));
+      const promptRows = batch.map(({ source: s, choices, references }) => ({
+        id: s.id,
+        description: compact(s.description),
+        boq: compact(s.boq, 400),
+        measurement: compact(s.measurement),
+        path: compact(s.path, 400),
+        location: [s.location.block, s.location.tower, s.location.floor],
+        remaining: s.remaining,
+        uom: s.uom,
+        references: references.map((r) => [
+          compact(r.scope, 150),
+          compact(r.activity, 150),
+        ]),
+        candidates: choices
+          .filter((c) => allowed.get(s.id)?.has(c.id))
+          .map((c) => [
+            c.id,
+            compact(c.name),
+            compact(c.path, 300),
+            c.location.tower,
+            c.location.floor,
+            c.compatibility,
+          ]),
+      }));
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
       let inputChars = WO_MAPPING_SKILL.length + 2;
       for (const row of promptRows) {
         const size = JSON.stringify(row).length + (sendRows.length ? 1 : 0);
-        if (inputChars + size > limits.maxInputChars || (sendRows.length > 0 && (sendRows.length + 1) * 60 > outputCap)) {
+        if (
+          inputChars + size > limits.maxInputChars ||
+          (sendRows.length > 0 && (sendRows.length + 1) * 60 > outputCap)
+        ) {
           budgetDeferred.add(row.id);
           allowed.delete(row.id);
-        } else { sendRows.push(row); inputChars += size; }
+        } else {
+          sendRows.push(row);
+          inputChars += size;
+        }
       }
-      for (const row of rows) if (budgetDeferred.has(row.source.id)) row.reason = 'Not processed: request budget reached. Remains in the new queue.';
-      if (budgetDeferred.size) log('BUDGET', `${budgetDeferred.size} measurement(s) left in the new queue for the next batch.`);
-      if (promptRows.length && !sendRows.length) throw new BadRequestException('The input character cap is too small for even one measurement. Increase the WO Mapping input cap.');
+      for (const row of rows)
+        if (budgetDeferred.has(row.source.id))
+          row.reason =
+            'Not processed: request budget reached. Remains in the new queue.';
+      if (budgetDeferred.size)
+        log(
+          'BUDGET',
+          `${budgetDeferred.size} measurement(s) left in the new queue for the next batch.`,
+        );
+      if (promptRows.length && !sendRows.length)
+        throw new BadRequestException(
+          'The input character cap is too small for even one measurement. Increase the WO Mapping input cap.',
+        );
       const prompt = JSON.stringify(sendRows);
-      if (!batch.length || ![...allowed.values()].some((s) => s.size)) {
+      if (!sendRows.length) {
         log(
           'SKIPPED',
           'No new rows need AI inference. No external request or token cost.',
@@ -667,17 +1176,41 @@ export class WoAiMappingService {
         'REQUEST',
         `Sending ${prompt.length + WO_MAPPING_SKILL.length} input characters; no quantities will be saved.`,
       );
+      if (
+        limits.reasoningMode === 'auto' &&
+        outputCap >= 4000 &&
+        sendRows.some(
+          (row) =>
+            !row.candidates.length ||
+            row.candidates.some((c) => c[5] === 'UNKNOWN') ||
+            row.references.length > 0,
+        )
+      ) {
+        reasoningEffort = mappingReasoningEffort(
+          config.provider,
+          config.model,
+          'auto',
+          true,
+        );
+        log(
+          'REASONING',
+          `Complex or missing-location recommendations: ${reasoningEffort ?? 'provider default'}.`,
+        );
+      }
       let response;
+      if (run) run.providerCalls++;
       try {
         response = await provider.complete({
           systemPrompt: WO_MAPPING_SKILL,
           userPrompt: prompt,
           maxTokens: outputCap,
+          outputTokenCeiling: outputCap,
           temperature: 0,
           strictJson: true,
           ...(reasoningEffort ? { reasoningEffort } : {}),
         });
       } catch (e) {
+        if (run) this.recordRunUsage(run);
         if (e instanceof AiProviderError)
           throw new ServiceUnavailableException(
             `${e.message}${e.retryAfter ? ` Retry after ${e.retryAfter}.` : ''}`,
@@ -686,6 +1219,7 @@ export class WoAiMappingService {
           'AI provider failed. Check provider activity logs and connectivity; no mapping was saved.',
         );
       }
+      if (run) this.recordRunUsage(run, response);
       log(
         'RESPONSE',
         `Model ${response.modelUsed}; finish ${response.finishReason || 'unknown'}; input ${response.inputTokens ?? 'unknown'}, output ${response.outputTokens ?? 'unknown'}, reasoning ${response.reasoningTokens ?? 'unknown'}, total ${response.tokensUsed ?? 'unknown'} tokens; cost ${response.costUsd == null ? 'unreported' : `USD ${response.costUsd}`}${response.generationId ? `; generation ${response.generationId}` : ''}.`,
@@ -721,6 +1255,17 @@ export class WoAiMappingService {
         if (match) {
           r.activityId = match.activityId;
           r.reason = match.reason;
+          r.recommendation = !!match.activityId || !!match.recommendedScope;
+          if (match.recommendedScope)
+            r.reason = `Suggested scope: ${match.recommendedScope}. ${match.reason}`;
+          if (r.references.length) {
+            r.origin = 'REFERENCE';
+            r.reason =
+              `Saved mapping precedent: ${r.references.map((h) => h.activity).join('; ')}. ${r.reason}`.slice(
+                0,
+                1000,
+              );
+          }
         }
       }
       log(
@@ -775,13 +1320,19 @@ export class WoAiMappingService {
       quantity: number;
       expectedRemaining: number;
       reason?: string;
+      highConfidence?: boolean;
     }[],
   ) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
+    if (this.autoActive(projectId))
+      throw new BadRequestException(
+        'Pause the automatic run before confirming mappings.',
+      );
     if (
       !Array.isArray(rows) ||
       !rows.length ||
-      rows.length > 100 ||
+      rows.length >
+        (rows.every((r) => r?.highConfidence === true) ? 5000 : 100) ||
       rows.some(
         (r) =>
           !r ||
@@ -791,7 +1342,9 @@ export class WoAiMappingService {
       ) ||
       new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length
     )
-      throw new BadRequestException('Confirm 1-100 unique measurements.');
+      throw new BadRequestException(
+        'Confirm up to 100 unique measurements, or up to 5000 verified high-confidence links.',
+      );
     return this.db.transaction(async (m) => {
       // Lock measurement rows in a stable order and re-read source facts before writing.
       await m
@@ -809,6 +1362,9 @@ export class WoAiMappingService {
       );
       const sourceById = new Map(sources.map((s) => [s.id, s])),
         candidateById = new Map(candidates.map((c) => [c.id, c]));
+      const learn = rows.some((r) => r.highConfidence)
+        ? buildMappingMemory(sources, candidates)
+        : null;
       const affected = new Set<number>();
       const saved: WoActivityPlan[] = [];
       for (const r of rows) {
@@ -833,6 +1389,10 @@ export class WoAiMappingService {
         if (s.existing.some((p) => p.activityId === a.id))
           throw new BadRequestException(
             'Existing activity link must be maintained in the manual mapper.',
+          );
+        if (r.highConfidence && learn?.(s, candidates)?.activityId !== a.id)
+          throw new BadRequestException(
+            `Measurement ${s.id}: high-confidence evidence changed; review manually.`,
           );
         const compatibility = locationCompatibility(s.location, a.location);
         if (compatibility === 'UNKNOWN' && !compact(r.reason))
