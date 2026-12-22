@@ -10,6 +10,7 @@ import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/media/photo_cache_manager.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 import 'package:setu_mobile/core/storage/offline_blob_store.dart';
+import 'package:setu_mobile/core/sync/offline_window.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 
 // ---------------------------------------------------------------------------
@@ -884,22 +885,28 @@ class BackgroundDownloadService {
   /// then fetches detail for up to [_maxInspectionDetails] per project.
   /// Each result is stored under [inspectionDetailKey] in SharedPreferences.
   Future<int> _downloadInspectionDetails(int alreadyUsedBytes) async {
-    // Was 20 — older RFIs couldn't be opened offline. Unchanged ones are
-    // skipped by fingerprint, so after the first run only new/changed
-    // inspections cost network calls.
-    const maxPerProject = 300;
+    // Every OPEN RFI (any age) + every RFI from the last 30 days, newest
+    // first — see OfflineWindow. Unchanged ones are skipped by fingerprint,
+    // so after the first run only new/changed RFIs cost network calls.
+    // The cap is only a safety net for unusually large projects.
+    const maxPerProject = 1500;
     try {
       final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
+      final keep = <String>{};
 
       for (final projectId in projectIds) {
         final cachedJson = await _blobs.read(qualityInspectionsKey(projectId));
         if (cachedJson == null) continue;
 
-        final list = (jsonDecode(cachedJson) as List<dynamic>).cast<Map<String, dynamic>>();
-        // Take the most recent N inspections (list is assumed newest-first from API).
-        final toFetch = list.take(maxPerProject);
+        final list = (jsonDecode(cachedJson) as List<dynamic>)
+            .whereType<Map<String, dynamic>>();
+        final toFetch =
+            OfflineWindow.selectRfis(list).take(maxPerProject).toList();
+        for (final i in toFetch) {
+          if (i['id'] is int) keep.add(inspectionDetailKey(i['id'] as int));
+        }
 
         for (final inspection in toFetch) {
           if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
@@ -932,6 +939,14 @@ class BackgroundDownloadService {
           } catch (_) {
             // Skip this inspection and continue with the next.
           }
+        }
+      }
+      // Drop details of RFIs that left the window (finished and older than
+      // 30 days) so the device doesn't keep growing. Only when the list
+      // step actually produced lists — never wipe on a failed run.
+      if (keep.isNotEmpty) {
+        for (final k in await _blobs.keys('inspection_detail_')) {
+          if (!keep.contains(k)) await _blobs.remove(k);
         }
       }
       return totalBytes;
@@ -1250,11 +1265,12 @@ class BackgroundDownloadService {
   /// details), most useful first: photos of the current round's points
   /// that are still open/rectified (needed to rectify or close), then the
   /// rest of the current round, then older rounds.
-  static List<String> snagPhotoUrls(List<Map<String, dynamic>> lists) {
+  static List<String> snagPhotoUrls(List<Map<String, dynamic>> lists,
+      {DateTime? now}) {
     final tiers = <List<String>>[[], [], []];
     final seen = <String>{};
     for (final list in lists) {
-      collectSnagPhotoUrls(list, tiers, seen);
+      collectSnagPhotoUrls(list, tiers, seen, now: now);
     }
     return [...tiers[0], ...tiers[1], ...tiers[2]];
   }
@@ -1262,7 +1278,8 @@ class BackgroundDownloadService {
   /// Adds one unit detail's photo URLs into [tiers] (see [snagPhotoUrls]),
   /// so callers can stream unit files without holding them all in memory.
   static void collectSnagPhotoUrls(
-      Map<String, dynamic> list, List<List<String>> tiers, Set<String> seen) {
+      Map<String, dynamic> list, List<List<String>> tiers, Set<String> seen,
+      {DateTime? now}) {
     {
       final current = list['currentRound'];
       for (final round in (list['rounds'] as List<dynamic>? ?? const [])
@@ -1270,6 +1287,12 @@ class BackgroundDownloadService {
         final isCurrent = round['roundNumber'] == current;
         for (final item in (round['items'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()) {
+          // Last-30-days window: skip finished points not touched recently
+          // (their text is still in the unit detail; only photos are skipped).
+          if (!OfflineWindow.keepSnagItemPhotos(item,
+              currentRound: isCurrent, now: now)) {
+            continue;
+          }
           final status = item['status'];
           final pending = status != 'closed' && status != 'desnag_confirmed';
           final tier = !isCurrent ? 2 : (pending ? 0 : 1);

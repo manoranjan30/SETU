@@ -79,7 +79,9 @@ This folder is the final navigation point for SETU system documentation. Each pa
 | [Mobile Quality Handoff](06-mobile-handoff/mobile-quality-handoff.md) | Quality workflows for mobile developers. |
 | [Mobile Snag De-snag Handoff](06-mobile-handoff/mobile-snag-desnag-handoff.md) | Snag stage and verifier-level handoff. |
 | [Mobile Pour Card Handoff](06-mobile-handoff/mobile-pour-card-handoff.md) | Pour card and pre-pour clearance handoff. |
-| [Database Backup](07-operations/database-backup.md) | Backup commands and restore checks. |
+| [Server Backup and Disaster Recovery](07-operations/database-backup.md) | Database, uploads, server configuration, deployed images, encrypted backup and isolated recovery. |
+| [Automated Backup Guide](07-operations/automated-backup-guide.md) | Linux backup, integrity verification, isolated restoration scripts and scheduling. |
+| [Redis and PostgreSQL Rollout](07-operations/redis-postgresql-rollout.md) | Phased performance optimization, project isolation, load testing and rollback gates. |
 | [Server Deployment](07-operations/server-deployment.md) | Docker Compose deployment flow. |
 | [Troubleshooting](07-operations/troubleshooting.md) | Common production checks. |
 

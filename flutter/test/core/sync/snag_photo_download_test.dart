@@ -10,7 +10,18 @@ void main() {
           {
             'roundNumber': 1,
             'items': [
-              {'status': 'closed', 'photos': [{'fileUrl': '/uploads/old.jpg'}]},
+              // Closed in a previous round within the last 30 days → kept.
+              {
+                'status': 'closed',
+                'closedAt': DateTime.now().subtract(const Duration(days: 3)).toIso8601String(),
+                'photos': [{'fileUrl': '/uploads/old.jpg'}],
+              },
+              // Closed 90 days ago → outside the offline window, skipped.
+              {
+                'status': 'closed',
+                'closedAt': DateTime.now().subtract(const Duration(days: 90)).toIso8601String(),
+                'photos': [{'fileUrl': '/uploads/ancient.jpg'}],
+              },
             ],
           },
           {

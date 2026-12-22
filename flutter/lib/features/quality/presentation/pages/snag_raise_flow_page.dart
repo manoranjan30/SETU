@@ -554,7 +554,12 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
     );
     if (source == null) return;
 
-    final photo = await ImagePicker().pickImage(source: source, imageQuality: 90);
+    // Down-scale at capture — see PhotoCompressor.captureMaxPx.
+    final photo = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 90,
+        maxWidth: PhotoCompressor.captureMaxPx,
+        maxHeight: PhotoCompressor.captureMaxPx);
     if (photo == null || !mounted) return;
 
     // Markup editor (arrows, circles, text) — same as site observations.
@@ -564,8 +569,9 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
     final sourcePath = annotation?.flattenedImagePath ?? photo.path;
 
     setState(() => _uploadingPhoto = true);
+    String? compressed;
     try {
-      final compressed = await PhotoCompressor.compress(sourcePath);
+      compressed = await PhotoCompressor.compress(sourcePath);
       try {
         // Online path: upload immediately and store the server URL.
         final result = await sl<SetuApiClient>().uploadFile(filePath: compressed);
@@ -591,9 +597,13 @@ class _SnagRaiseFlowPageState extends State<SnagRaiseFlowPage> {
         ));
       }
     } finally {
+      // Temp files only — the upload is done or a copy was saved in
+      // pending_snag_photos. Without this every photo left 2–3 files behind.
       if (annotation != null) {
         PhotoCompressor.deleteTempFile(annotation.flattenedImagePath);
       }
+      if (compressed != null) PhotoCompressor.deleteTempFile(compressed);
+      PhotoCompressor.deleteTempFile(photo.path);
       if (mounted) setState(() => _uploadingPhoto = false);
     }
   }

@@ -88,6 +88,9 @@ class _Thumbnail extends StatelessWidget {
                     File(url.replaceFirst('file://', '')),
                     width: 72,
                     height: 72,
+                    // Decode a thumbnail-sized bitmap, not the full photo —
+                    // much less memory and faster scrolling in long lists.
+                    cacheWidth: 216,
                     fit: BoxFit.cover,
                     errorBuilder: (_, __, ___) => Container(
                       width: 72,
@@ -102,6 +105,7 @@ class _Thumbnail extends StatelessWidget {
                     cacheManager: SetuPhotoCacheManager(),
                     width: 72,
                     height: 72,
+                    memCacheWidth: 216,
                     fit: BoxFit.cover,
                     placeholder: (_, __) => Container(
                       width: 72,
