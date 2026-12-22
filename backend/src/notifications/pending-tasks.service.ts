@@ -19,10 +19,7 @@ import {
   QualityCubeTestRegister,
   QualityCubeTestStatus,
 } from '../quality/entities/quality-cube-test-register.entity';
-import {
-  AssignmentStatus,
-  UserProjectAssignment,
-} from '../projects/entities/user-project-assignment.entity';
+import { ProjectApprovalActorsService, EligibleApproverDto } from '../common/project-approval-actors.service';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
 
 @Injectable()
@@ -40,8 +37,7 @@ export class PendingTasksService {
     private readonly materialObligationRepo: Repository<QualityMaterialTestObligation>,
     @InjectRepository(QualityCubeTestRegister)
     private readonly cubeRegisterRepo: Repository<QualityCubeTestRegister>,
-    @InjectRepository(UserProjectAssignment)
-    private readonly assignmentRepo: Repository<UserProjectAssignment>,
+    private readonly approvalActors: ProjectApprovalActorsService,
     @InjectRepository(TempUser)
     private readonly tempUserRepo: Repository<TempUser>,
   ) {}
@@ -61,6 +57,11 @@ export class PendingTasksService {
   }
 
   async getPendingTasks(userId: number, projectId?: number) {
+    const actorCache = new Map<number, Promise<EligibleApproverDto[]>>();
+    const getActor = async (id: number) => {
+      if (!actorCache.has(id)) actorCache.set(id, this.approvalActors.getActors(id));
+      return (await actorCache.get(id)!).find((actor) => actor.userId === userId);
+    };
     // 1. RFIs pending my approval (Workflow steps assigned to me)
     const candidatePendingRFIs = await this.stepRepo.find({
       where: {
@@ -74,14 +75,16 @@ export class PendingTasksService {
         'workflowNode',
       ],
     });
-    const pendingRFIs = candidatePendingRFIs.filter((step) => {
+    const pendingRFIs = (await Promise.all(candidatePendingRFIs.map(async (step) => {
       const assignedUserIds = step.assignedUserIds?.length
         ? step.assignedUserIds
         : step.assignedUserId
           ? [step.assignedUserId]
           : [];
-      return assignedUserIds.includes(userId);
-    });
+      const actor = await getActor(step.run.inspection.projectId);
+      if (!actor || (actor.sourceType === 'TEMP_VENDOR' && !actor.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE'))) return null;
+      return assignedUserIds.includes(userId) || (step.assignedRoleId && actor.projectRoleIds.includes(step.assignedRoleId)) ? step : null;
+    }))).filter((step): step is InspectionWorkflowStep => step !== null);
 
     // 2. RFIs raised by me that are still pending
     const raisedRFIs = await this.inspectionRepo.find({
@@ -120,7 +123,6 @@ export class PendingTasksService {
       });
     }
 
-    const projectRoleIds = await this.getProjectRoleIds(userId, projectId);
     const candidateMaterialApprovalSteps =
       await this.materialApprovalStepRepo.find({
         where: {
@@ -129,17 +131,17 @@ export class PendingTasksService {
         },
         relations: ['run'],
       });
-    const materialApprovalSteps = candidateMaterialApprovalSteps.filter((step) => {
+    const materialApprovalSteps = (await Promise.all(candidateMaterialApprovalSteps.map(async (step) => {
       const assignedUserIds = step.assignedUserIds?.length
         ? step.assignedUserIds
         : step.assignedUserId
           ? [step.assignedUserId]
           : [];
-      if (assignedUserIds.includes(userId)) return true;
-      return Boolean(
-        step.assignedRoleId && projectRoleIds.includes(step.assignedRoleId),
-      );
-    });
+      const actor = await getActor(step.run.projectId);
+      const permission = step.run.processCode === 'MATERIAL_TEST_RESULT_APPROVAL' ? 'QUALITY.MATERIAL_TEST.APPROVE' : 'QUALITY.MATERIAL_ITP.APPROVE';
+      if (!actor || (actor.sourceType === 'TEMP_VENDOR' && !actor.vendorPermissions?.includes(permission))) return null;
+      return assignedUserIds.includes(userId) || (step.assignedRoleId && actor.projectRoleIds.includes(step.assignedRoleId)) ? step : null;
+    }))).filter((step): step is QualityMaterialApprovalStep => step !== null);
 
     const materialTestAlerts = await this.materialObligationRepo.find({
       where: {
@@ -251,21 +253,4 @@ export class PendingTasksService {
     };
   }
 
-  private async getProjectRoleIds(userId: number, projectId?: number) {
-    const assignments = await this.assignmentRepo.find({
-      where: {
-        user: { id: userId },
-        status: AssignmentStatus.ACTIVE,
-        ...(projectId ? { project: { id: projectId } } : {}),
-      },
-      relations: ['roles', 'project'],
-    });
-    return Array.from(
-      new Set(
-        assignments.flatMap((assignment) =>
-          (assignment.roles || []).map((role) => role.id),
-        ),
-      ),
-    );
-  }
 }

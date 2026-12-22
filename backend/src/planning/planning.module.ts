@@ -16,6 +16,7 @@ import { ScheduleVersion } from './entities/schedule-version.entity';
 import { ActivityRelationship } from '../wbs/entities/activity-relationship.entity';
 import { WbsModule } from '../wbs/wbs.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { ProjectApprovalActorsModule } from '../common/project-approval-actors.module';
 import { ActivityVersion } from './entities/activity-version.entity';
 import { ScheduleVersionService } from './schedule-version.service';
 import { SchedulingEngineService } from './scheduling-engine.service';
@@ -156,6 +157,7 @@ import { WoAiMappingService } from './wo-ai-mapping.service';
     ]),
     WbsModule,
     NotificationsModule,
+    ProjectApprovalActorsModule,
     MilestoneModule,
     AiInsightsModule,
   ],

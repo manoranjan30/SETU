@@ -21,6 +21,7 @@ import {
   type ApproverMode,
   type ConditionOperator,
   type EligibleApproverDto,
+  type ApprovalActorDirectory,
   type ReleaseStrategyConditionDto,
   type ReleaseStrategyDto,
   type ReleaseStrategyStepDto,
@@ -146,11 +147,11 @@ const getSimulationState = (result: any) => {
     };
   }
   const hasUnresolved = (result.resolvedSteps || []).some(
-    (step: any) => !step.approvers || step.approvers.length === 0,
+    (step: any) => (step.approvers || []).filter((actor: any) => actor.userId > 0).length < (step.minApprovalsRequired || 1),
   );
   if (hasUnresolved) {
     return {
-      label: "Matched with gaps",
+      label: "Unresolved approvals",
       className: "border-blue-200 bg-blue-50 text-blue-900",
     };
   }
@@ -160,25 +161,42 @@ const getSimulationState = (result: any) => {
   };
 };
 
+const getStepApprovers = (step: ReleaseStrategyStepDto, actors: EligibleApproverDto[], strategy: ReleaseStrategyDto) => {
+  const requiredByProcess: Record<string, string[]> = {
+    RFI_APPROVAL: ["QUALITY.INSPECTION.STAGE_APPROVE", "QUALITY.INSPECTION.FINAL_APPROVE"],
+    QA_QC_APPROVAL: ["QUALITY.INSPECTION.STAGE_APPROVE", "QUALITY.INSPECTION.FINAL_APPROVE"],
+    INSPECTION_APPROVAL: ["QUALITY.INSPECTION.STAGE_APPROVE", "QUALITY.INSPECTION.FINAL_APPROVE"],
+    SNAG_RELEASE_APPROVAL: ["QUALITY.SNAG.APPROVE"],
+    MATERIAL_ITP_APPROVAL: ["QUALITY.MATERIAL_ITP.APPROVE"],
+    MATERIAL_TEST_RESULT_APPROVAL: ["QUALITY.MATERIAL_TEST.APPROVE"],
+    CARD_APPROVAL: strategy.documentType === "CONCRETE_POUR_CARD" ? ["QUALITY.POUR_CARD.APPROVE"] : strategy.documentType === "PRE_POUR_CLEARANCE" ? ["QUALITY.POUR_CLEARANCE.APPROVE"] : ["QUALITY.POUR_CARD.APPROVE", "QUALITY.POUR_CLEARANCE.APPROVE"],
+  };
+  const required = requiredByProcess[strategy.processCode] || [];
+  const selected = step.userIds?.length ? step.userIds : step.userId ? [step.userId] : [];
+  return actors.filter((actor) => actor.userId > 0 &&
+    (step.approverMode === "USER" ? selected.includes(actor.userId) : actor.projectRoleIds.includes(step.roleId ?? -1)) &&
+    (actor.sourceType !== "TEMP_VENDOR" || required.every((code) => actor.vendorPermissions?.includes(code))));
+};
+
 const getSimulationStepRuntimeView = (
   step: any,
   index: number,
   resolvedSteps: any[],
 ) => {
-  const approvers = step.approvers || [];
-  if (approvers.length === 0) {
+  const approvers = (step.approvers || []).filter((actor: any) => actor.userId > 0);
+  if (approvers.length < (step.minApprovalsRequired || 1)) {
     return {
-      label: "Assigned To Others",
+      label: "Unresolved",
       className: "bg-surface-raised text-text-secondary",
       description:
-        "No live project actor resolves for this level right now. QA/QC would treat this as a blocked level.",
+        step.resolutionIssue || "Not enough eligible project approvers for this level.",
     };
   }
   if (index === 0) {
     return {
       label: "Actionable Now",
       className: "bg-emerald-100 text-emerald-700",
-      description: `Your approval is active at workflow level ${step.levelNo}.`,
+      description: `Approval can start at workflow level ${step.levelNo}.`,
     };
   }
   const previousStep = resolvedSteps[index - 1];
@@ -199,7 +217,9 @@ export default function ReleaseStrategyPage() {
   const canSimulate = hasPermission(PermissionCode.RELEASE_STRATEGY_SIMULATE);
 
   const [strategies, setStrategies] = useState<ReleaseStrategyDto[]>([]);
-  const [actors, setActors] = useState<any[]>([]);
+  const [actors, setActors] = useState<EligibleApproverDto[]>([]);
+  const [directoryRoles, setDirectoryRoles] = useState<ApprovalActorDirectory["roles"]>([]);
+  const [diagnostics, setDiagnostics] = useState<ApprovalActorDirectory["diagnostics"]>([]);
   const [conflicts, setConflicts] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [form, setForm] = useState<ReleaseStrategyDto>(blankStrategy());
@@ -229,11 +249,13 @@ export default function ReleaseStrategyPage() {
     try {
       const [strategyList, actorList, conflictList] = await Promise.all([
         releaseStrategyService.list(pId),
-        releaseStrategyService.getActors(pId),
+        releaseStrategyService.getActorDirectory(pId),
         releaseStrategyService.getConflicts(pId),
       ]);
       setStrategies(strategyList);
-      setActors(actorList);
+      setActors(actorList.actors);
+      setDirectoryRoles(actorList.roles);
+      setDiagnostics(actorList.diagnostics);
       setConflicts(conflictList);
       if (strategyList.length > 0 && !selectedId) {
         void selectStrategy(strategyList[0]);
@@ -295,60 +317,7 @@ export default function ReleaseStrategyPage() {
     [search, statusFilter, strategies],
   );
 
-  const roleOptions = useMemo(() => {
-    const templateRoleMap = new Map<
-      number,
-      { id: number; name: string; vendorRoleLevel?: number | null }
-    >();
-    const roleMap = new Map<
-      number,
-      { name: string; vendorRoleLevel?: number | null }
-    >();
-    actors.forEach((actor) => {
-      if (actor.projectRoles?.length) {
-        actor.projectRoles.forEach((role: EligibleApproverDto["projectRoles"][number]) => {
-          const roleName = role.displayName || role.name;
-          if (role.tempRoleTemplateId) {
-            const existing = templateRoleMap.get(role.tempRoleTemplateId);
-            if (!existing || (role.vendorRoleLevel || 1) < (existing.vendorRoleLevel || 1)) {
-              templateRoleMap.set(role.tempRoleTemplateId, {
-                id: role.id,
-                name: roleName.replace(/^Vendor Approver\s+\d+\s*[·-]\s*/i, ""),
-                vendorRoleLevel: role.vendorRoleLevel,
-              });
-            }
-            return;
-          }
-          roleMap.set(role.id, {
-            name: roleName,
-            vendorRoleLevel: role.vendorRoleLevel,
-          });
-        });
-        return;
-      }
-      actor.projectRoleIds.forEach((id: number, index: number) => {
-        roleMap.set(id, {
-          name:
-            actor.projectRoleNames?.[index] ||
-            actor.primaryRoleLabel ||
-            `Role ${id}`,
-        });
-      });
-    });
-    templateRoleMap.forEach((role) => {
-      roleMap.set(role.id, {
-        name: role.name,
-        vendorRoleLevel: null,
-      });
-    });
-    return Array.from(roleMap.entries())
-      .sort((a, b) => {
-        const levelCompare =
-          (a[1].vendorRoleLevel || 0) - (b[1].vendorRoleLevel || 0);
-        return levelCompare || a[1].name.localeCompare(b[1].name);
-      })
-      .map(([id, value]) => ({ id, ...value }));
-  }, [actors]);
+  const roleOptions = directoryRoles;
 
   const readiness = useMemo(() => {
     return [
@@ -369,18 +338,8 @@ export default function ReleaseStrategyPage() {
         ),
       },
       {
-        label: "Every step resolves at least one active actor",
-        ok: (form.steps || []).every((step) =>
-          step.approverMode === "USER"
-            ? actors.some((actor) =>
-                (step.userIds || (step.userId ? [step.userId] : [])).includes(
-                  actor.userId,
-                ),
-              )
-            : actors.some((actor) =>
-                actor.projectRoleIds.includes(step.roleId ?? -1),
-              ),
-        ),
+        label: "Every step has enough eligible approvers",
+        ok: (form.steps || []).every((step) => getStepApprovers(step, actors, form).length >= (step.minApprovalsRequired || 1)),
       },
       {
         label: "No active conflict blocks this strategy",
@@ -841,12 +800,7 @@ export default function ReleaseStrategyPage() {
           <div className="space-y-3">
             {(form.steps || []).map((step, index) => {
               const selectedUserIds = step.userIds || (step.userId ? [step.userId] : []);
-              const stepApprovers =
-                step.approverMode === "USER"
-                  ? actors.filter((actor) => selectedUserIds.includes(actor.userId))
-                  : actors.filter((actor) =>
-                      actor.projectRoleIds.includes(step.roleId ?? -1),
-                    );
+              const stepApprovers = getStepApprovers(step, actors, form);
 
               return (
                 <div
@@ -932,11 +886,12 @@ export default function ReleaseStrategyPage() {
                         className="rounded-lg border border-border-default bg-surface-card px-3 py-2 text-sm"
                       >
                         <option value="">Select project role</option>
+                        {step.roleId && !roleOptions.some((role) => role.id === step.roleId) && (
+                          <option value={step.roleId}>Unavailable role #{step.roleId}</option>
+                        )}
                         {roleOptions.map((role) => (
                           <option key={role.id} value={role.id}>
-                            {role.vendorRoleLevel
-                              ? `Vendor Approver ${role.vendorRoleLevel} · ${role.name}`
-                              : role.name}
+                            {role.displayName}
                           </option>
                         ))}
                       </select>
@@ -981,7 +936,7 @@ export default function ReleaseStrategyPage() {
                               `${actor.displayName} (${actor.companyLabel}${actor.primaryRoleLabel ? ` - ${actor.primaryRoleLabel}` : ""})`,
                           )
                           .join(", ")
-                      : "No eligible project actor resolved"}
+                      : "No eligible project actor resolved. Check template, vendor approval level and permissions."}
                   </div>
                 </div>
               );
@@ -1015,6 +970,12 @@ export default function ReleaseStrategyPage() {
               </div>
             ))}
           </div>
+          {diagnostics.length > 0 && (
+            <details className="mt-3 text-xs text-text-secondary">
+              <summary className="cursor-pointer font-medium">Vendor assignment diagnostics ({diagnostics.length})</summary>
+              {diagnostics.map((item) => <div className="mt-2" key={item.userId}>{item.displayName} (Vendor Approver {item.vendorRoleLevel}): {item.reason}</div>)}
+            </details>
+          )}
         </div>
 
         <div className="rounded-2xl border border-border-default bg-surface-card p-4 shadow-sm">
@@ -1155,7 +1116,7 @@ export default function ReleaseStrategyPage() {
                 ) : null}
                 <div className="mt-3 space-y-2">
                   {(simulationResult.resolvedSteps || []).map((step: any, index: number, steps: any[]) => {
-                    const approverNames = (step.approvers || []).map(
+                    const approverNames = (step.approvers || []).filter((actor: any) => actor.userId > 0).map(
                       (actor: any) => actor.displayName,
                     );
                     const runtimeView = getSimulationStepRuntimeView(step, index, steps);

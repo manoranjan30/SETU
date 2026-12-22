@@ -10,6 +10,7 @@ import {
 } from '../projects/entities/user-project-assignment.entity';
 import { NotificationLog } from './notification-log.entity';
 import { TempUser } from '../temp-user/entities/temp-user.entity';
+import { ProjectApprovalActorsService } from '../common/project-approval-actors.service';
 
 @Injectable()
 export class PushNotificationService implements OnModuleInit {
@@ -27,6 +28,7 @@ export class PushNotificationService implements OnModuleInit {
     private readonly tempUserRepo: Repository<TempUser>,
     @InjectRepository(NotificationLog)
     private readonly logRepo: Repository<NotificationLog>,
+    private readonly approvalActors: ProjectApprovalActorsService,
   ) {}
 
   async onModuleInit() {
@@ -224,18 +226,7 @@ export class PushNotificationService implements OnModuleInit {
     if (!this.isPushAvailable()) return;
 
     try {
-      const assignments = await this.assignmentRepo.find({
-        where: {
-          project: { id: projectId },
-          status: AssignmentStatus.ACTIVE,
-        },
-        relations: ['user', 'roles'],
-      });
-
-      const matchingUserIds = assignments
-        .filter((a) => a.roles?.some((r) => r.id === roleId))
-        .map((a) => a.user?.id)
-        .filter((id): id is number => !!id);
+      const matchingUserIds = await this.resolveProjectRoleUsers(projectId, roleId);
 
       if (matchingUserIds.length === 0) {
         this.logger.debug(
@@ -327,18 +318,8 @@ export class PushNotificationService implements OnModuleInit {
     projectId: number,
     roleId: number,
   ): Promise<number[]> {
-    const assignments = await this.assignmentRepo.find({
-      where: {
-        project: { id: projectId },
-        status: AssignmentStatus.ACTIVE,
-      },
-      relations: ['user', 'roles'],
-    });
-
-    return assignments
-      .filter((a) => a.roles?.some((r) => r.id === roleId))
-      .map((a) => a.user?.id)
-      .filter((id): id is number => !!id);
+    const actors = await this.approvalActors.getActors(projectId);
+    return actors.filter((actor) => actor.projectRoleIds.includes(roleId)).map((actor) => actor.userId);
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────

@@ -19,9 +19,11 @@ import { Activity } from '../wbs/entities/activity.entity';
 import { NotificationContextService } from './notification-context.service';
 import { NotificationComposerService } from './notification-composer.service';
 import { NotificationLog } from './notification-log.entity';
+import { ProjectApprovalActorsModule } from '../common/project-approval-actors.module';
 
 @Module({
   imports: [
+    ProjectApprovalActorsModule,
     TypeOrmModule.forFeature([
       User,
       UserProjectAssignment,
