@@ -48,19 +48,20 @@ If the file exists, the command leaves it untouched. The initial override uses R
 
 ```bash
 cd /opt/setu/app/SETU
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml config --quiet
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps redis
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml ps
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml config --quiet
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps redis
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml ps
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
+docker inspect "$(docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml ps -q redis)" --format 'Memory={{.HostConfig.Memory}}'
 ```
 
-Expect PONG. This only creates Redis; it does not recreate SETU or the database. Do not start the entire stack blindly. If the legacy Compose version rejects an override field, stop and adapt it instead of changing the base file.
+Expect PONG and Memory=536870912. The override declares version 3.3 to match the existing Linux server's Compose 1.25/base file; compatibility mode applies the deploy memory limit outside Swarm. This only creates Redis; it does not recreate SETU or the database. Do not start the entire stack blindly. If the legacy Compose version rejects an override field or the memory limit is zero, stop and investigate instead of changing the base file.
 
 ## Stage 2: Deploy optional cache code, disabled
 
 ```bash
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml build app
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps app
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml build app
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps app
 curl -4 -fsS --max-time 15 http://127.0.0.1:3000/api/health
 ```
 
@@ -71,7 +72,7 @@ Wait for the existing startup migrations/readiness process. Verify app and datab
 After disabled-mode verification, edit the root-only settings file to enable `REDIS_CACHE_ENABLED=true`, `REDIS_CACHE_DESIGN=true` and `REDIS_CACHE_CONCRETE_GRADES=true`. Source it again using set -a / set +a, then:
 
 ```bash
-docker-compose -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps app
+docker-compose --compatibility -f docker-compose.yml -f docker-compose.redis.yml up -d --no-deps app
 curl -4 -fsS --max-time 15 http://127.0.0.1:3000/api/health
 ```
 
