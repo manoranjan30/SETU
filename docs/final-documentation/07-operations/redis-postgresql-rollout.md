@@ -2,7 +2,7 @@
 
 [Back to Index](../README.md) | [Backup and Disaster Recovery](database-backup.md) | [Server Deployment](server-deployment.md)
 
-Status: proposed plan for review. No production settings or application workflows have been changed.
+Status: initial optional Redis pilot and trial PostgreSQL override implemented locally; see [pilot deployment](redis-pilot-deployment.md). No production settings or application workflows have been changed. Later phases remain proposed.
 
 ## 1. Scope and constraints
 

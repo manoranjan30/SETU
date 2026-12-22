@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
@@ -33,6 +34,7 @@ import { QualityConcreteGrade } from './entities/quality-concrete-grade.entity';
 import { User } from '../users/user.entity';
 import { unlink } from 'fs/promises';
 import { resolve, sep } from 'path';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 
 const ITP_DOCUMENT_TYPE = 'MATERIAL_ITP_TEMPLATE';
 const RESULT_DOCUMENT_TYPE = 'MATERIAL_TEST_RESULT';
@@ -66,6 +68,7 @@ export class MaterialItpService {
     private readonly userRepo: Repository<User>,
     private readonly releaseStrategyService: ReleaseStrategyService,
     private readonly approvalRuntimeService: ApprovalRuntimeService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   async listTemplates(projectId: number) {
@@ -287,10 +290,13 @@ export class MaterialItpService {
   }
 
   listConcreteGrades(projectId: number) {
-    return this.concreteGradeRepo.find({
+    const load = () => this.concreteGradeRepo.find({
       where: { projectId },
       order: { grade: 'ASC' },
     });
+    return this.cache?.isEnabledFor('concrete-grades') && Number.isSafeInteger(projectId) && projectId>0
+      ? this.cache.remember(`concrete-grades:${projectId}`,'list',30,load)
+      : load();
   }
 
   async createConcreteGrade(projectId: number, dto: Partial<QualityConcreteGrade>) {
@@ -311,7 +317,9 @@ export class MaterialItpService {
       propertyDetails: dto.propertyDetails || null,
       isActive: dto.isActive ?? true,
     });
-    return this.concreteGradeRepo.save(row);
+    const saved = await this.concreteGradeRepo.save(row);
+    this.cache?.invalidate(`concrete-grades:${projectId}`);
+    return saved;
   }
 
   async updateConcreteGrade(id: number, dto: Partial<QualityConcreteGrade>) {
@@ -343,11 +351,15 @@ export class MaterialItpService {
         dto.propertyDetails === undefined ? row.propertyDetails : dto.propertyDetails || null,
       isActive: dto.isActive ?? row.isActive,
     });
-    return this.concreteGradeRepo.save(row);
+    const saved = await this.concreteGradeRepo.save(row);
+    this.cache?.invalidate(`concrete-grades:${row.projectId}`);
+    return saved;
   }
 
   async deleteConcreteGrade(id: number) {
+    const row = this.cache?.isEnabledFor('concrete-grades') ? await this.concreteGradeRepo.findOne({where:{id}}) : null;
     await this.concreteGradeRepo.delete(id);
+    if(row) this.cache?.invalidate(`concrete-grades:${row.projectId}`);
     return { success: true };
   }
 

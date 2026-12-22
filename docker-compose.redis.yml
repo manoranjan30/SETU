@@ -1,0 +1,29 @@
+# Optional single-instance read cache. Do not replace the server's base Compose file.
+# Set REDIS_PASSWORD in a protected environment before using this override.
+services:
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for the private cache}
+    command:
+      - sh
+      - -ec
+      - |
+        test -n "$$REDIS_PASSWORD"
+        exec docker-entrypoint.sh redis-server --requirepass "$$REDIS_PASSWORD" --protected-mode yes --maxmemory 256mb --maxmemory-policy allkeys-lru --save "" --appendonly no
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    # No published port. Cache is disposable; persistence is not enabled.
+  app:
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for the private cache}
+      REDIS_CACHE_ENABLED: ${REDIS_CACHE_ENABLED:-false}
+      REDIS_CACHE_DESIGN: ${REDIS_CACHE_DESIGN:-false}
+      REDIS_CACHE_CONCRETE_GRADES: ${REDIS_CACHE_CONCRETE_GRADES:-false}
