@@ -14,7 +14,9 @@ export interface AiCompletionRequest {
   modelOverride?: string;
   maxTokens?: number;
   temperature?: number;
-  reasoningEffort?: 'low' | 'minimal' | 'none';
+  reasoningEffort?: 'low' | 'minimal' | 'none' | 'high';
+  /** Explicit job budget; other AI jobs retain the default provider ceiling. */
+  outputTokenCeiling?: number;
   strictJson?: boolean;
 }
 

@@ -751,12 +751,24 @@ export class PlanningController {
   @Get(':projectId/wo-mapper/ai/limits')
   @Permissions('PLANNING.MATRIX.AI')
   aiLimits(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.limits(projectId,req.user);}
+  @Post(':projectId/wo-mapper/ai/discover-confident')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiDiscoverConfident(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body() scope:{blockKey?:string;towerKey?:string;floor?:string;workOrder?:string}){return this.woAi.discoverConfident(projectId,req.user,scope);}
   @Post(':projectId/wo-mapper/ai/queue')
   @Permissions('PLANNING.MATRIX.AI')
   aiQueue(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('action') action:'defer'|'retry'){return this.woAi.updateQueue(projectId,req.user,ids,action);}
   @Post(':projectId/wo-mapper/ai/suggest')
   @Permissions('PLANNING.MATRIX.AI')
   aiSuggest(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('requestId') requestId?:string){return this.woAi.suggest(projectId,req.user,ids,requestId);}
+  @Get(':projectId/wo-mapper/ai/block-run')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.blockRunStatus(projectId,req.user);}
+  @Post(':projectId/wo-mapper/ai/block-run')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiStartBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('blockKey') blockKey:string){return this.woAi.startBlockRun(projectId,req.user,blockKey);}
+  @Post(':projectId/wo-mapper/ai/block-run/:runId/control')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiControlBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Param('runId') runId:string,@Body('action') action:'pause'|'resume'){return this.woAi.controlBlockRun(projectId,req.user,runId,action);}
   @Get(':projectId/wo-mapper/ai/trace/:requestId')
   @Permissions('PLANNING.MATRIX.AI')
   aiTrace(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Param('requestId') requestId:string){return this.woAi.trace(projectId,req.user,requestId);}

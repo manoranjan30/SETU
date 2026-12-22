@@ -1,38 +1,157 @@
-import {locationCompatibility, shortlist,parseSuggestions, mappingReasoningEffort, buildMappingMemory, type Candidate,type MappingSource} from './wo-ai-mapping.logic';
+import {
+  locationCompatibility,
+  shortlist,
+  parseSuggestions,
+  mappingReasoningEffort,
+  buildMappingMemory,
+  type Candidate,
+  type MappingSource,
+} from './wo-ai-mapping.logic';
 
-const location={tower:'Tower A',floor:'Floor 1',towerKey:'1',floorKey:'11'};
-const source:MappingSource={id:7,description:'Slab reinforcement',path:'Tower A / Floor 1 / reinforcement',boq:'steel reinforcement',measurement:'slab',location,remaining:20,uom:'kg'};
-const candidate=(id:number,name:string,loc=location):Candidate=>({id,code:`A${id}`,name,path:'Tower A / Floor 1',location:loc});
-describe('AI WO candidate safety',()=>{
-  it('excludes different towers and floor 10',()=>{
-    const choices=shortlist(source,[candidate(1,'Slab reinforcement'),candidate(2,'Slab reinforcement',{...location,tower:'Tower B',towerKey:'2'}),candidate(3,'Slab reinforcement',{...location,floor:'Floor 10',floorKey:'110'})],6);
-    expect(choices.map(c=>c.id)).toEqual([1]);
+const location = {
+  tower: 'Tower A',
+  floor: 'Floor 1',
+  towerKey: '1',
+  floorKey: '11',
+};
+const source: MappingSource = {
+  id: 7,
+  description: 'Slab reinforcement',
+  path: 'Tower A / Floor 1 / reinforcement',
+  boq: 'steel reinforcement',
+  measurement: 'slab',
+  location,
+  remaining: 20,
+  uom: 'kg',
+};
+const candidate = (id: number, name: string, loc = location): Candidate => ({
+  id,
+  code: `A${id}`,
+  name,
+  path: 'Tower A / Floor 1',
+  location: loc,
+});
+describe('AI WO candidate safety', () => {
+  it('excludes different towers and floor 10', () => {
+    const choices = shortlist(
+      source,
+      [
+        candidate(1, 'Slab reinforcement'),
+        candidate(2, 'Slab reinforcement', {
+          ...location,
+          tower: 'Tower B',
+          towerKey: '2',
+        }),
+        candidate(3, 'Slab reinforcement', {
+          ...location,
+          floor: 'Floor 10',
+          floorKey: '110',
+        }),
+      ],
+      6,
+    );
+    expect(choices.map((c) => c.id)).toEqual([1]);
   });
-  it('rejects identical labels with different location identifiers',()=>expect(locationCompatibility(location,{...location,towerKey:'2'})).toBe('CONFLICT'));
-  it('treats missing floor as unknown',()=>expect(locationCompatibility(location,{tower:'Tower A',floor:null})).toBe('UNKNOWN'));
-  it('ranks relevant trade above unrelated scope',()=>expect(shortlist(source,[candidate(1,'Wall painting'),candidate(2,'Slab reinforcement')],1)[0].id).toBe(2));
-  it('rejects invented candidate/source IDs and does not accept quantity output',()=>{
-    const parsed=parseSuggestions(JSON.stringify({rows:[{id:7,activityId:999,quantity:800,reason:'made up'},{id:8,activityId:1}]}),new Map([[7,new Set([1])]]));
-    expect(parsed.get(7)).toEqual({activityId:null,reason:'made up'});expect(parsed.has(8)).toBe(false);
+  it('rejects identical labels with different location identifiers', () =>
+    expect(
+      locationCompatibility(location, { ...location, towerKey: '2' }),
+    ).toBe('CONFLICT'));
+  it('treats missing floor as unknown', () =>
+    expect(
+      locationCompatibility(location, { tower: 'Tower A', floor: null }),
+    ).toBe('UNKNOWN'));
+  it('ranks relevant trade above unrelated scope', () =>
+    expect(
+      shortlist(
+        source,
+        [candidate(1, 'Wall painting'), candidate(2, 'Slab reinforcement')],
+        1,
+      )[0].id,
+    ).toBe(2));
+  it('rejects invented candidate/source IDs and does not accept quantity output', () => {
+    const parsed = parseSuggestions(
+      JSON.stringify({
+        rows: [
+          { id: 7, activityId: 999, quantity: 800, reason: 'made up' },
+          { id: 8, activityId: 1 },
+        ],
+      }),
+      new Map([[7, new Set([1])]]),
+    );
+    expect(parsed.get(7)).toEqual({ activityId: null, reason: 'made up' });
+    expect(parsed.has(8)).toBe(false);
   });
-  it('fails malformed response',()=>expect(()=>parseSuggestions('{"x":1}',new Map())).toThrow());
-  it('chooses reasoning settings only for known compatible OpenRouter models',()=>{
-    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-v4.1-flash-1214')).toBe('none');
-    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-v4.1-flash-20261214')).toBe('none');
-    expect(mappingReasoningEffort('openrouter','google/gemini-3.1-flash-lite')).toBe('minimal');
-    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-r1')).toBeUndefined();
-    expect(mappingReasoningEffort('azure','deepseek/deepseek-v4.1-flash-1214')).toBeUndefined();
+  it('fails malformed response', () =>
+    expect(() => parseSuggestions('{"x":1}', new Map())).toThrow());
+  it('chooses reasoning settings only for known compatible OpenRouter models', () => {
+    expect(
+      mappingReasoningEffort('openrouter', 'deepseek/deepseek-v4.1-flash-1214'),
+    ).toBe('none');
+    expect(
+      mappingReasoningEffort(
+        'openrouter',
+        'deepseek/deepseek-v4.1-flash-20261214',
+      ),
+    ).toBe('none');
+    expect(
+      mappingReasoningEffort('openrouter', 'google/gemini-3.1-flash-lite'),
+    ).toBe('minimal');
+    expect(
+      mappingReasoningEffort('openrouter', 'deepseek/deepseek-r1'),
+    ).toBeUndefined();
+    expect(
+      mappingReasoningEffort('azure', 'deepseek/deepseek-v4.1-flash-1214'),
+    ).toBeUndefined();
   });
-  it('learns only a unique equivalent activity in the requested tower and floor',()=>{
-    const locB={tower:'Tower B',floor:'Floor 1',towerKey:'2',floorKey:'21'};
-    const a={...source,existing:[]};
-    const b={...source,id:8,location:locB,path:'Tower B / Floor 1 / reinforcement',remaining:0,existing:[{activityId:2,quantity:20}]};
-    const c1=candidate(1,'Slab reinforcement');
-    const c2={...candidate(2,'Slab reinforcement',locB),path:'Tower B / Floor 1'};
-    const learn=buildMappingMemory([a,b],[c1,c2]);
-    expect(learn(a,[c1,c2])?.activityId).toBe(1);
-    expect(learn(a,[c1,{...c1,id:3}])).toBeNull();
-    expect(learn({...a,uom:'m3'},[c1,c2])).toBeNull();
-    expect(learn({...a,location:{...location,floor:'Floor 10',floorKey:'110'}},[c1,c2])).toBeNull();
+  it('learns only a unique equivalent activity in the requested tower and floor', () => {
+    const locB = {
+      tower: 'Tower B',
+      floor: 'Floor 1',
+      towerKey: '2',
+      floorKey: '21',
+    };
+    const a = { ...source, existing: [] };
+    const b = {
+      ...source,
+      id: 8,
+      location: locB,
+      path: 'Tower B / Floor 1 / reinforcement',
+      remaining: 0,
+      existing: [{ activityId: 2, quantity: 20 }],
+    };
+    const c1 = candidate(1, 'Slab reinforcement');
+    const c2 = {
+      ...candidate(2, 'Slab reinforcement', locB),
+      path: 'Tower B / Floor 1',
+    };
+    const learn = buildMappingMemory([a, b], [c1, c2]);
+    expect(learn(a, [c1, c2])?.activityId).toBe(1);
+    const duplicate = { ...c1, id: 3 };
+    expect(
+      buildMappingMemory([a, b], [c1, c2, duplicate])(a, [c1, c2, duplicate]),
+    ).toBeNull();
+    expect(learn({ ...a, uom: 'm3' }, [c1, c2])).toBeNull();
+    expect(
+      learn(
+        { ...a, location: { ...location, floor: 'Floor 10', floorKey: '110' } },
+        [c1, c2],
+      ),
+    ).toBeNull();
+  });
+  it('excludes targets in a different block and prioritizes reference scope', () => {
+    expect(
+      locationCompatibility(
+        { ...location, blockKey: 'a' },
+        { ...location, blockKey: 'b' },
+      ),
+    ).toBe('CONFLICT');
+    expect(
+      shortlist(
+        source,
+        [candidate(1, 'Slab reinforcement'), candidate(2, 'Rebar fixing')],
+        1,
+        [{ activity: 'rebar fixing' }],
+      )[0].id,
+    ).toBe(2);
   });
 });

@@ -25,20 +25,19 @@ export class OpenRouterProvider implements IAiProvider {
     // API key: prefer DB record, fall back to env var
     this.apiKey = config.apiKey ?? process.env.AI_API_KEY ?? '';
     this.baseUrl =
-      config.endpoint?.replace(/\/$/, '') ??
-      'https://openrouter.ai/api/v1';
+      config.endpoint?.replace(/\/$/, '') ?? 'https://openrouter.ai/api/v1';
     this.defaultModel = config.model;
 
     if (!this.apiKey) {
       this.logger.warn(
         'No API key configured for OpenRouter provider. ' +
-        'Get a free key at https://openrouter.ai/keys and save it in Admin → AI Settings.',
+          'Get a free key at https://openrouter.ai/keys and save it in Admin → AI Settings.',
       );
     }
   }
 
   async complete(req: AiCompletionRequest): Promise<AiCompletionResponse> {
-    if(!this.apiKey.trim())throw new AiProviderError(401,'MISSING_KEY');
+    if (!this.apiKey.trim()) throw new AiProviderError(401, 'MISSING_KEY');
     const model = req.modelOverride ?? this.defaultModel;
     const messages: { role: string; content: string }[] = [];
 
@@ -50,45 +49,83 @@ export class OpenRouterProvider implements IAiProvider {
     const body = {
       model,
       messages,
-      max_tokens: Math.min(req.maxTokens ?? 4096, 8192),
+      max_tokens: Math.min(
+        req.maxTokens ?? 4096,
+        req.outputTokenCeiling ?? 8192,
+        128000,
+      ),
       temperature: req.temperature ?? 0.2,
       // Tell the model to respond with JSON where possible
       response_format: { type: 'json_object' },
-      ...(req.reasoningEffort&&this.baseUrl==='https://openrouter.ai/api/v1'?{reasoning:{effort:req.reasoningEffort}}:{}),
-      ...(req.strictJson&&this.baseUrl==='https://openrouter.ai/api/v1'?{provider:{require_parameters:true}}:{}),
+      ...(req.reasoningEffort && this.baseUrl === 'https://openrouter.ai/api/v1'
+        ? { reasoning: { effort: req.reasoningEffort } }
+        : {}),
+      ...(req.strictJson && this.baseUrl === 'https://openrouter.ai/api/v1'
+        ? { provider: { require_parameters: true } }
+        : {}),
     };
 
-    this.logger.debug(`OpenRouter call → model=${model} tokens=${body.max_tokens}`);
+    this.logger.debug(
+      `OpenRouter call → model=${model} tokens=${body.max_tokens}`,
+    );
 
-    let response:Response;
-    try { response = await fetch(`${this.baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(60000),
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
-        // OpenRouter-specific headers for app attribution
-        'HTTP-Referer': process.env.APP_URL ?? 'https://setu.app',
-        'X-Title': 'SETU Construction PM',
-      },
-      body: JSON.stringify(body),
-    }); }catch(error){throw new AiProviderError(0,error instanceof Error&&['TimeoutError','AbortError'].includes(error.name)?'TIMEOUT':'NETWORK');}
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(req.outputTokenCeiling && (req.outputTokenCeiling > 8192 || req.reasoningEffort === 'high') ? 180000 : 60000),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+          // OpenRouter-specific headers for app attribution
+          'HTTP-Referer': process.env.APP_URL ?? 'https://setu.app',
+          'X-Title': 'SETU Construction PM',
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw new AiProviderError(
+        0,
+        error instanceof Error &&
+          ['TimeoutError', 'AbortError'].includes(error.name)
+          ? 'TIMEOUT'
+          : 'NETWORK',
+      );
+    }
 
     if (!response.ok) {
       await response.body?.cancel();
-      throw new AiProviderError(response.status,'HTTP_ERROR',response.headers.get('retry-after')||undefined);
+      throw new AiProviderError(
+        response.status,
+        'HTTP_ERROR',
+        response.headers.get('retry-after') || undefined,
+      );
     }
 
     const data = (await response.json()) as {
-      choices: { message?: { content?: unknown }; text?: string; finish_reason?: string }[];
+      choices: {
+        message?: { content?: unknown };
+        text?: string;
+        finish_reason?: string;
+      }[];
       model: string;
-      usage?: { total_tokens: number; prompt_tokens?:number;completion_tokens?:number;cost?:number;completion_tokens_details?:{reasoning_tokens?:number} };
-      id?:string;
-      error?:{code?:number};
+      usage?: {
+        total_tokens: number;
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        cost?: number;
+        completion_tokens_details?: { reasoning_tokens?: number };
+      };
+      id?: string;
+      error?: { code?: number };
       output_text?: string;
     };
 
-    if(data.error)throw new AiProviderError(Number(data.error.code)||502,'RESPONSE_ERROR');
+    if (data.error)
+      throw new AiProviderError(
+        Number(data.error.code) || 502,
+        'RESPONSE_ERROR',
+      );
     const text = this.extractText(data).trim();
 
     return {
@@ -96,11 +133,12 @@ export class OpenRouterProvider implements IAiProvider {
       modelUsed: data.model ?? model,
       tokensUsed: data.usage?.total_tokens ?? null,
       finishReason: data.choices?.[0]?.finish_reason ?? null,
-      inputTokens:data.usage?.prompt_tokens??null,
-      outputTokens:data.usage?.completion_tokens??null,
-      reasoningTokens:data.usage?.completion_tokens_details?.reasoning_tokens??null,
-      costUsd:data.usage?.cost??null,
-      generationId:data.id??null,
+      inputTokens: data.usage?.prompt_tokens ?? null,
+      outputTokens: data.usage?.completion_tokens ?? null,
+      reasoningTokens:
+        data.usage?.completion_tokens_details?.reasoning_tokens ?? null,
+      costUsd: data.usage?.cost ?? null,
+      generationId: data.id ?? null,
       raw: data,
     };
   }

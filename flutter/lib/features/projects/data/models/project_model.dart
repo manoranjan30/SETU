@@ -349,6 +349,12 @@ class Activity extends Equatable {
 
   double get progress => actualProgress ?? 0;
 
+  /// True when at least one BOQ line (work-order activity plan) is linked to
+  /// this activity — the execution-ready endpoint returns `plans: []` for
+  /// activities with no BOQ link, so progress can't be booked against
+  /// quantities there.
+  bool get isBoqLinked => plans.isNotEmpty;
+
   @override
   List<Object?> get props => [
         id,

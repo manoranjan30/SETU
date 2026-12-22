@@ -39,6 +39,8 @@ describe('WO mapping job limits', () => {
       maxCandidates: 6,
       maxInputChars: 80000,
       maxOutputTokens: 7000,
+      reasoningMode: 'auto' as const,
+      useProjectReferences: true,
     };
     expect(await service.save('WO_MAPPING', settings)).toEqual(settings);
     expect((await service.provider('WO_MAPPING')).limits).toEqual(settings);
@@ -48,9 +50,9 @@ describe('WO mapping job limits', () => {
     });
     expect(
       effectiveOutputLimit(
-        { maxTokens: 10000, provider: 'openrouter' },
-        { ...settings, maxOutputTokens: 8192 },
+        { maxTokens: 100000, provider: 'openrouter' },
+        { ...settings, maxOutputTokens: 100000 },
       ),
-    ).toBe(8192);
+    ).toBe(100000);
   });
 });
