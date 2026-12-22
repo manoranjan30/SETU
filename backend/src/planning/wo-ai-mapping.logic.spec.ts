@@ -1,4 +1,4 @@
-import {locationCompatibility, shortlist,parseSuggestions, mappingReasoningEffort, type Candidate,type MappingSource} from './wo-ai-mapping.logic';
+import {locationCompatibility, shortlist,parseSuggestions, mappingReasoningEffort, buildMappingMemory, type Candidate,type MappingSource} from './wo-ai-mapping.logic';
 
 const location={tower:'Tower A',floor:'Floor 1',towerKey:'1',floorKey:'11'};
 const source:MappingSource={id:7,description:'Slab reinforcement',path:'Tower A / Floor 1 / reinforcement',boq:'steel reinforcement',measurement:'slab',location,remaining:20,uom:'kg'};
@@ -22,5 +22,17 @@ describe('AI WO candidate safety',()=>{
     expect(mappingReasoningEffort('openrouter','google/gemini-3.1-flash-lite')).toBe('minimal');
     expect(mappingReasoningEffort('openrouter','deepseek/deepseek-r1')).toBeUndefined();
     expect(mappingReasoningEffort('azure','deepseek/deepseek-v4.1-flash-1214')).toBeUndefined();
+  });
+  it('learns only a unique equivalent activity in the requested tower and floor',()=>{
+    const locB={tower:'Tower B',floor:'Floor 1',towerKey:'2',floorKey:'21'};
+    const a={...source,existing:[]};
+    const b={...source,id:8,location:locB,path:'Tower B / Floor 1 / reinforcement',remaining:0,existing:[{activityId:2,quantity:20}]};
+    const c1=candidate(1,'Slab reinforcement');
+    const c2={...candidate(2,'Slab reinforcement',locB),path:'Tower B / Floor 1'};
+    const learn=buildMappingMemory([a,b],[c1,c2]);
+    expect(learn(a,[c1,c2])?.activityId).toBe(1);
+    expect(learn(a,[c1,{...c1,id:3}])).toBeNull();
+    expect(learn({...a,uom:'m3'},[c1,c2])).toBeNull();
+    expect(learn({...a,location:{...location,floor:'Floor 10',floorKey:'110'}},[c1,c2])).toBeNull();
   });
 });

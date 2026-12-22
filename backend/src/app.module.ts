@@ -49,6 +49,7 @@ import { AuthRefreshToken } from './auth/entities/auth-refresh-token.entity';
 import { SnagCreateOperation } from './snag/entities/snag-create-operation.entity';
 import { PlanningModule } from './planning/planning.module';
 import { WoActivityPlan } from './planning/entities/wo-activity-plan.entity';
+import { WoAiReview } from './planning/entities/wo-ai-review.entity';
 import { RecoveryPlan } from './planning/entities/recovery-plan.entity';
 import { QuantityProgressRecord } from './planning/entities/quantity-progress-record.entity';
 import { ScheduleVersion } from './planning/entities/schedule-version.entity';
@@ -288,6 +289,7 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
         ExportPreset,
         ExportHistory,
         WoActivityPlan,
+        WoAiReview,
         RecoveryPlan,
         ScheduleVersion,
         ActivityVersion,
