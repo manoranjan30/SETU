@@ -186,6 +186,12 @@ export class PlanningController {
     return this.releaseStrategyService.getEligibleActors(projectId);
   }
 
+  @Get(':projectId/release-strategy-actor-directory')
+  @Permissions('RELEASE_STRATEGY.READ')
+  getReleaseStrategyActorDirectory(@Param('projectId', ParseIntPipe) projectId: number) {
+    return this.releaseStrategyService.getApprovalDirectory(projectId);
+  }
+
   @Get(':projectId/release-strategy-conflicts')
   @Permissions('RELEASE_STRATEGY.READ')
   getReleaseStrategyConflicts(

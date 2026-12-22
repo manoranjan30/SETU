@@ -6,14 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import {
-  AssignmentStatus,
-  UserProjectAssignment,
-} from '../projects/entities/user-project-assignment.entity';
-import { TempUser } from '../temp-user/entities/temp-user.entity';
-import { activeVendorGrants } from '../temp-user/vendor-project-access';
-import { User } from '../users/user.entity';
-import { Role } from '../roles/role.entity';
+import { EligibleApproverDto, ProjectApprovalActorsService, hasApprovalPermissions, requiredVendorApprovalPermissions } from '../common/project-approval-actors.service';
 import {
   ApprovalContextDto,
   ReleaseStrategyConditionDto,
@@ -37,27 +30,6 @@ import { ReleaseStrategyVersionAudit } from './entities/release-strategy-version
 import { PushNotificationService } from '../notifications/push-notification.service';
 import { NotificationComposerService } from '../notifications/notification-composer.service';
 
-type EligibleApproverDto = {
-  userId: number;
-  displayName: string;
-  sourceType: 'PERMANENT' | 'TEMP_VENDOR';
-  projectRoleIds: number[];
-  projectRoleNames: string[];
-  projectRoles: Array<{
-    id: number;
-    name: string;
-    displayName: string;
-    tempRoleTemplateId: number | null;
-    vendorRoleLevel: number | null;
-  }>;
-  companyLabel: string;
-  primaryRoleLabel: string | null;
-  vendorId?: number | null;
-  workOrderId?: number | null;
-  activeStatus: string;
-  expiryDate?: string | null;
-};
-
 @Injectable()
 export class ReleaseStrategyService {
   private readonly logger = new Logger(ReleaseStrategyService.name);
@@ -71,14 +43,7 @@ export class ReleaseStrategyService {
     private readonly stepRepo: Repository<ReleaseStrategyStep>,
     @InjectRepository(ReleaseStrategyVersionAudit)
     private readonly auditRepo: Repository<ReleaseStrategyVersionAudit>,
-    @InjectRepository(UserProjectAssignment)
-    private readonly assignmentRepo: Repository<UserProjectAssignment>,
-    @InjectRepository(TempUser)
-    private readonly tempUserRepo: Repository<TempUser>,
-    @InjectRepository(User)
-    private readonly userRepo: Repository<User>,
-    @InjectRepository(Role)
-    private readonly roleRepo: Repository<Role>,
+    private readonly approvalActors: ProjectApprovalActorsService,
     private readonly pushService: PushNotificationService,
     private readonly notificationComposer: NotificationComposerService,
   ) {}
@@ -165,12 +130,11 @@ export class ReleaseStrategyService {
       steps: this.buildSteps(dto.steps || []),
     });
 
+    if (strategy.status === ReleaseStrategyStatus.ACTIVE) {
+      await this.assertActivationAllowed(projectId, strategy.id, strategy);
+    }
     const saved = await this.strategyRepo.save(strategy);
     await this.createAuditSnapshot(saved.id, saved.version, userId, saved, null);
-
-    if (saved.status === ReleaseStrategyStatus.ACTIVE) {
-      await this.assertActivationAllowed(projectId, saved.id, saved);
-    }
 
     return this.getStrategy(projectId, saved.id);
   }
@@ -183,9 +147,6 @@ export class ReleaseStrategyService {
   ) {
     this.validateDto(dto);
     const strategy = await this.getStrategy(projectId, id);
-
-    await this.conditionRepo.delete({ strategyId: strategy.id });
-    await this.stepRepo.delete({ strategyId: strategy.id });
 
     strategy.name = dto.name.trim();
     strategy.moduleCode = dto.moduleCode.trim().toUpperCase();
@@ -201,12 +162,15 @@ export class ReleaseStrategyService {
     strategy.conditions = this.buildConditions(dto.conditions || []);
     strategy.steps = this.buildSteps(dto.steps || []);
 
-    const saved = await this.strategyRepo.save(strategy);
-    await this.createAuditSnapshot(saved.id, saved.version, userId, saved, null);
-
-    if (saved.status === ReleaseStrategyStatus.ACTIVE) {
-      await this.assertActivationAllowed(projectId, saved.id, saved);
+    if (strategy.status === ReleaseStrategyStatus.ACTIVE) {
+      await this.assertActivationAllowed(projectId, strategy.id, strategy);
     }
+    const saved = await this.strategyRepo.manager.transaction(async (manager) => {
+      await manager.delete(ReleaseStrategyCondition, { strategyId: strategy.id });
+      await manager.delete(ReleaseStrategyStep, { strategyId: strategy.id });
+      return manager.save(ReleaseStrategy, strategy);
+    });
+    await this.createAuditSnapshot(saved.id, saved.version, userId, saved, null);
 
     return this.getStrategy(projectId, saved.id);
   }
@@ -293,162 +257,11 @@ export class ReleaseStrategyService {
   }
 
   async getEligibleActors(projectId: number): Promise<EligibleApproverDto[]> {
-    const vendorTemplateRoles = await this.roleRepo.find({
-      where: { isActive: true } as any,
-      order: { tempRoleTemplateId: 'ASC', vendorRoleLevel: 'ASC', name: 'ASC' },
-    });
-    const templateRoleAliases = new Map<number, Role[]>();
-    for (const role of vendorTemplateRoles) {
-          if (!role.tempRoleTemplateId) continue;
-      const current = templateRoleAliases.get(role.tempRoleTemplateId) || [];
-      current.push(role);
-      templateRoleAliases.set(role.tempRoleTemplateId, current);
-    }
+    return this.approvalActors.getActors(projectId);
+  }
 
-    const expandVendorTemplateRoles = (roles: Role[] = []) => {
-      const expanded = new Map<number, Role>();
-      for (const role of roles) {
-        expanded.set(role.id, role);
-        if (!role.tempRoleTemplateId) continue;
-        for (const alias of templateRoleAliases.get(role.tempRoleTemplateId) || []) {
-          expanded.set(alias.id, alias);
-        }
-      }
-      return Array.from(expanded.values());
-    };
-
-    const assignments = await this.assignmentRepo.find({
-      where: {
-        project: { id: projectId },
-        status: AssignmentStatus.ACTIVE,
-      },
-      relations: ['user', 'roles'],
-    });
-
-    const permanentMap = new Map<number, EligibleApproverDto>();
-    const vendorAssignments = new Map<number, Role[]>();
-    for (const assignment of assignments) {
-      if (!assignment.user?.isActive) continue;
-      if (assignment.user.isTempUser) {
-        vendorAssignments.set(assignment.user.id, assignment.roles || []);
-        continue;
-      }
-      const expandedRoles = expandVendorTemplateRoles(assignment.roles || []);
-      const existing = permanentMap.get(assignment.user.id);
-      const roleIds = expandedRoles.map((role) => role.id);
-      const roleNames =
-        expandedRoles.map((role) => role.name).filter(Boolean) || [];
-      const projectRoles = expandedRoles.map((role) => ({
-        id: role.id,
-        name: role.name,
-        displayName: role.name,
-        tempRoleTemplateId: role.tempRoleTemplateId,
-        vendorRoleLevel: role.vendorRoleLevel,
-      }));
-      if (existing) {
-        existing.projectRoleIds = Array.from(
-          new Set([...existing.projectRoleIds, ...roleIds]),
-        );
-        existing.projectRoleNames = Array.from(
-          new Set([...existing.projectRoleNames, ...roleNames]),
-        );
-        existing.projectRoles = Array.from(
-          new Map(
-            [...existing.projectRoles, ...projectRoles].map((role) => [
-              role.id,
-              role,
-            ]),
-          ).values(),
-        );
-        existing.primaryRoleLabel =
-          existing.primaryRoleLabel || roleNames[0] || null;
-        continue;
-      }
-      permanentMap.set(assignment.user.id, {
-        userId: assignment.user.id,
-        displayName:
-          assignment.user.displayName || assignment.user.username || 'User',
-        sourceType: assignment.user.isTempUser ? 'TEMP_VENDOR' : 'PERMANENT',
-        projectRoleIds: roleIds,
-        projectRoleNames: roleNames,
-        projectRoles,
-        companyLabel: 'Internal Team',
-        primaryRoleLabel: roleNames[0] || null,
-        activeStatus: 'ACTIVE',
-      });
-    }
-
-    const tempUsers = await this.tempUserRepo.find({
-      where: {
-        project: { id: projectId } as any,
-      },
-      relations: ['user', 'vendor', 'workOrder', 'tempRoleTemplate'],
-    });
-
-    const latest = new Map(tempUsers.sort((a, b) => a.id - b.id).map((temp) => [temp.userId, temp]));
-    for (const assignment of latest.values()) {
-      const [temp] = activeVendorGrants([assignment]);
-      if (!temp) continue;
-      if (!temp.user?.isActive) continue;
-      const tempRoleName = temp.tempRoleTemplate?.name || null;
-      const level = temp.vendorApprovalRoleLevel || 1;
-      const projectRoles = (vendorAssignments.get(temp.userId) || [])
-        .filter((role) => role.isActive !== false && role.tempRoleTemplateId === temp.tempRoleTemplateId &&
-          (role.vendorRoleLevel || 1) === level)
-        .map((role) => ({
-          id: role.id, name: role.name, tempRoleTemplateId: role.tempRoleTemplateId,
-          vendorRoleLevel: level, displayName: `${tempRoleName || 'Vendor'} - Vendor Approver ${level}`,
-        }));
-      const roleIds = projectRoles.map((role) => role.id);
-      const roleNames = projectRoles.map((role) => role.displayName);
-      permanentMap.set(temp.userId, {
-        userId: temp.userId,
-        displayName: temp.user.displayName || temp.user.username || 'Temp User',
-        sourceType: 'TEMP_VENDOR',
-        projectRoleIds: roleIds,
-        projectRoleNames: roleNames,
-        projectRoles,
-        companyLabel: temp.vendor?.name || 'Vendor',
-        primaryRoleLabel:
-          roleNames[0] ||
-          (tempRoleName
-            ? `${tempRoleName} - Vendor Approver ${temp.vendorApprovalRoleLevel || 1}`
-            : null),
-        vendorId: temp.vendorId ?? null,
-        workOrderId: temp.workOrderId ?? null,
-        activeStatus: temp.status,
-        expiryDate: temp.expiryDate?.toString?.() || null,
-      });
-    }
-
-    const syntheticRoles = vendorTemplateRoles
-      .filter((role) => role.tempRoleTemplateId && role.vendorRoleLevel === 1)
-      .map((role) => ({
-        id: role.id,
-        name: role.name,
-        displayName:
-          role.description?.match(/TempRoleTemplate: (.+)$/)?.[1] ||
-          role.name.replace(/^TEMP_ROLE_/, 'Vendor Template '),
-        tempRoleTemplateId: role.tempRoleTemplateId,
-        vendorRoleLevel: null,
-      }));
-    if (syntheticRoles.length) {
-      permanentMap.set(-1, {
-        userId: -1,
-        displayName: 'Vendor access templates',
-        sourceType: 'TEMP_VENDOR',
-        projectRoleIds: syntheticRoles.map((role) => role.id),
-        projectRoleNames: syntheticRoles.map((role) => role.displayName),
-        projectRoles: syntheticRoles,
-        companyLabel: 'Vendor Templates',
-        primaryRoleLabel: 'Selectable vendor access templates',
-        activeStatus: 'TEMPLATE_ROLE_ONLY',
-      });
-    }
-
-    return Array.from(permanentMap.values()).sort((a, b) =>
-      a.displayName.localeCompare(b.displayName),
-    );
+  async getApprovalDirectory(projectId: number) {
+    return this.approvalActors.getDirectory(projectId);
   }
 
   async getConflicts(projectId: number) {
@@ -516,7 +329,7 @@ export class ReleaseStrategyService {
       resolvedSteps: (strategy.steps || [])
         .sort((a, b) => a.sequence - b.sequence)
         .map((step) => {
-          const approvers = this.resolveStepApprovers(step, eligibleActors);
+          const approvers = this.resolveStepApprovers(step, eligibleActors, strategy.processCode, context.documentType || strategy.documentType);
           const scopedUserIds =
             step.approverMode === ReleaseStrategyApproverMode.USER
               ? approvers.map((approver) => approver.userId)
@@ -529,6 +342,9 @@ export class ReleaseStrategyService {
             userId: scopedUserIds[0] ?? null,
             userIds: scopedUserIds,
             roleId: step.roleId ?? null,
+            minApprovalsRequired: step.minApprovalsRequired,
+            canDelegate: step.canDelegate,
+            resolutionIssue: this.getResolutionIssue(step, eligibleActors, approvers, strategy.processCode, context.documentType || strategy.documentType),
             approvers,
           };
         }),
@@ -586,6 +402,8 @@ export class ReleaseStrategyService {
                 const approvers = this.resolveStepApprovers(
                   step,
                   eligibleActors,
+                  winner.processCode,
+                  context.documentType || winner.documentType,
                 );
                 const scopedUserIds =
                   step.approverMode === ReleaseStrategyApproverMode.USER
@@ -600,6 +418,7 @@ export class ReleaseStrategyService {
                   roleId: step.roleId ?? null,
                   canDelegate: step.canDelegate,
                   minApprovalsRequired: step.minApprovalsRequired,
+                  resolutionIssue: this.getResolutionIssue(step, eligibleActors, approvers, winner.processCode, context.documentType || winner.documentType),
                   approvers,
                 };
               }),
@@ -764,20 +583,19 @@ export class ReleaseStrategyService {
     strategy?: ReleaseStrategy,
   ) {
     const current = strategy || (await this.getStrategy(projectId, strategyId));
-    const conflicts = await this.getConflicts(projectId);
-    const ownConflict = conflicts.find((conflict) =>
-      conflict.strategyIds.includes(strategyId),
-    );
-    if (ownConflict) {
-      throw new BadRequestException(ownConflict.reason);
-    }
+    const active = await this.strategyRepo.find({ where: { projectId, status: ReleaseStrategyStatus.ACTIVE }, relations: ['conditions'] });
+    const conflict = active.find((other) => other.id !== strategyId &&
+      other.moduleCode === current.moduleCode && other.processCode === current.processCode &&
+      other.priority === current.priority && (other.documentType || null) === (current.documentType || null) &&
+      (this.normalizeConditions(other.conditions || []) === this.normalizeConditions(current.conditions || []) || (other.isDefault && current.isDefault)));
+    if (conflict) throw new BadRequestException(`Conflicting active strategy: ${conflict.name}`);
 
     const eligibleActors = await this.getEligibleActors(projectId);
     for (const step of current.steps || []) {
-      const approvers = this.resolveStepApprovers(step, eligibleActors);
+      const approvers = this.resolveStepApprovers(step, eligibleActors, current.processCode, current.documentType);
       if (approvers.length === 0) {
         throw new BadRequestException(
-          `Cannot activate strategy. Step "${step.stepName}" has no eligible approvers.`,
+          `Cannot activate strategy. Step "${step.stepName}" has no eligible approvers. ${this.getResolutionIssue(step, eligibleActors, approvers, current.processCode, current.documentType) || ''}`,
         );
       }
       if ((step.minApprovalsRequired ?? 1) > approvers.length) {
@@ -927,7 +745,25 @@ export class ReleaseStrategyService {
   private resolveStepApprovers(
     step: ReleaseStrategyStep,
     actors: EligibleApproverDto[],
+    processCode: string,
+    documentType?: string | null,
   ) {
+    const required = requiredVendorApprovalPermissions(processCode, documentType);
+    return this.matchStepActors(step, actors).filter((actor) => hasApprovalPermissions(actor, required));
+  }
+
+  private getResolutionIssue(step: ReleaseStrategyStep, actors: EligibleApproverDto[], approvers: EligibleApproverDto[], processCode: string, documentType?: string | null) {
+    const minimum = step.minApprovalsRequired || 1;
+    if (approvers.length >= minimum) return null;
+    const required = requiredVendorApprovalPermissions(processCode, documentType);
+    const denied = this.matchStepActors(step, actors).filter((actor) => !hasApprovalPermissions(actor, required));
+    return `Requires ${minimum} approver(s); ${approvers.length} eligible. ` + (denied.length
+      ? `Missing project approval permissions (${required.join(', ')}): ${denied.map((actor) => actor.displayName).join(', ')}.`
+      : 'Check project membership, vendor template, vendor approval level and access validity.');
+  }
+
+  private matchStepActors(step: ReleaseStrategyStep, actors: EligibleApproverDto[]) {
+    actors = actors.filter((actor) => actor.userId > 0);
     if (step.approverMode === ReleaseStrategyApproverMode.USER) {
       const selectedUserIds = new Set(
         step.userIds?.length

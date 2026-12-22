@@ -80,6 +80,13 @@ export interface EligibleApproverDto {
   workOrderId?: number | null;
   activeStatus: string;
   expiryDate?: string | null;
+  vendorPermissions?: string[];
+}
+
+export interface ApprovalActorDirectory {
+  actors: EligibleApproverDto[];
+  roles: EligibleApproverDto["projectRoles"];
+  diagnostics: Array<{ userId: number; displayName: string; templateId: number; vendorRoleLevel: number; reason: string }>;
 }
 
 export interface ApprovalContextDto {
@@ -151,6 +158,10 @@ export const releaseStrategyService = {
     const res = await api.get<EligibleApproverDto[]>(
       `/planning/${projectId}/release-strategy-actors`,
     );
+    return res.data;
+  },
+  async getActorDirectory(projectId: number) {
+    const res = await api.get<ApprovalActorDirectory>(`/planning/${projectId}/release-strategy-actor-directory`);
     return res.data;
   },
   async getConflicts(projectId: number) {

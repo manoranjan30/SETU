@@ -34,21 +34,8 @@ export class ApprovalRuntimeService {
   }
 
   async getProjectRoleNameMap(projectId: number) {
-    const actors = await this.getProjectActors(projectId);
-    const roleMap = new Map<number, string>();
-    for (const actor of actors) {
-      (actor.projectRoleIds || []).forEach((roleId, index) => {
-        if (!roleMap.has(roleId)) {
-          roleMap.set(
-            roleId,
-            actor.projectRoleNames?.[index] ||
-              actor.primaryRoleLabel ||
-              `Role ${roleId}`,
-          );
-        }
-      });
-    }
-    return roleMap;
+    const { roles } = await this.releaseStrategyService.getApprovalDirectory(projectId);
+    return new Map(roles.map((role) => [role.id, role.displayName]));
   }
 
   async getProjectActor(projectId: number, userId: number) {

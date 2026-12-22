@@ -400,15 +400,14 @@ export class TempUserService {
     tempUser.suspensionReason = null as any;
     tempUser.expiryDate = workOrder.orderValidityEnd;
 
-    const saved = await this.repo.save(tempUser);
-    await this.ensureProjectTeamAssignment(
-      tempUser.projectId,
-      tempUser.userId,
-      tempUser.tempRoleTemplateId,
-      tempUser.vendorApprovalRoleLevel,
-      reactivatedByUserId,
-    );
-    return saved;
+    return this.repo.manager.transaction(async (manager) => {
+      const saved = await manager.save(TempUser, tempUser);
+      await this.ensureProjectTeamAssignment(
+        saved.projectId, saved.userId, saved.tempRoleTemplateId,
+        saved.vendorApprovalRoleLevel, reactivatedByUserId, manager,
+      );
+      return saved;
+    });
   }
 
   async updateStatus(id: number, isActive: boolean, updatedByUserId: number) {
@@ -454,14 +453,15 @@ export class TempUserService {
 
     const previousLevel = tempUser.vendorApprovalRoleLevel || 1;
     tempUser.vendorApprovalRoleLevel = Number(vendorApprovalRoleLevel);
-    await this.repo.save(tempUser);
-    await this.ensureProjectTeamAssignment(
-      tempUser.projectId || tempUser.project?.id,
-      tempUser.userId || tempUser.user?.id,
-      tempUser.tempRoleTemplateId || tempUser.tempRoleTemplate?.id,
-      tempUser.vendorApprovalRoleLevel,
-      updatedByUserId,
-    );
+    await this.repo.manager.transaction(async (manager) => {
+      await manager.save(TempUser, tempUser);
+      await this.ensureProjectTeamAssignment(
+        tempUser.projectId || tempUser.project?.id,
+        tempUser.userId || tempUser.user?.id,
+        tempUser.tempRoleTemplateId || tempUser.tempRoleTemplate?.id,
+        tempUser.vendorApprovalRoleLevel, updatedByUserId, manager,
+      );
+    });
     await this.auditService.log(
       updatedByUserId,
       'TEMP_USER',
@@ -511,18 +511,16 @@ export class TempUserService {
         relations: ['user', 'vendor', 'workOrder', 'tempRoleTemplate'],
       });
     }
-
     tempUser.tempRoleTemplate = template;
     tempUser.tempRoleTemplateId = template.id;
-    const saved = await this.repo.save(tempUser);
-
-    await this.ensureProjectTeamAssignment(
-      saved.projectId || tempUser.project?.id,
-      saved.userId || tempUser.user?.id,
-      template.id,
-      saved.vendorApprovalRoleLevel,
-      updatedByUserId,
-    );
+    const saved = await this.repo.manager.transaction(async (manager) => {
+      const row = await manager.save(TempUser, tempUser);
+      await this.ensureProjectTeamAssignment(
+        row.projectId || tempUser.project?.id, row.userId || tempUser.user?.id,
+        template.id, row.vendorApprovalRoleLevel, updatedByUserId, manager,
+      );
+      return row;
+    });
 
     await this.auditService.log(
       updatedByUserId,
