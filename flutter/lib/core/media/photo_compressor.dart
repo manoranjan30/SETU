@@ -11,6 +11,14 @@ import 'package:path_provider/path_provider.dart';
 class PhotoCompressor {
   PhotoCompressor._();
 
+  /// Longest side requested from the camera/gallery picker. Big enough for
+  /// readable markup, far smaller than a 50–200 MP original.
+  static const double captureMaxPx = 2560;
+
+  /// Output above this gets one more, stronger pass (busy scenes at high
+  /// quality can still come out at 500 KB+).
+  static const _targetMaxBytes = 350 * 1024;
+
   /// Compress [sourcePath] and return the path of the compressed temp file.
   ///
   /// Quality ladder (mirrors WhatsApp):
@@ -46,7 +54,31 @@ class PhotoCompressor {
     );
 
     // Fallback to original if compression failed (shouldn't happen in practice)
-    return result?.path ?? sourcePath;
+    if (result == null) return sourcePath;
+
+    // Second pass for stubborn photos: quality 60 at the same 1280 px is
+    // still clear for snag evidence and roughly halves the size.
+    try {
+      if (await result.length() > _targetMaxBytes) {
+        final smallerPath = targetPath.replaceFirst('.jpg', '_s.jpg');
+        final smaller = await FlutterImageCompress.compressAndGetFile(
+          result.path,
+          smallerPath,
+          minWidth: 1280,
+          minHeight: 1280,
+          quality: 60,
+          keepExif: false,
+          format: CompressFormat.jpeg,
+        );
+        if (smaller != null &&
+            await smaller.length() < await result.length()) {
+          await deleteTempFile(result.path);
+          return smaller.path;
+        }
+        if (smaller != null) await deleteTempFile(smaller.path);
+      }
+    } catch (_) {}
+    return result.path;
   }
 
   /// Silently delete a temp file after upload. Never throws.

@@ -163,7 +163,14 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
     );
     if (source == null) return;
 
-    final photo = await ImagePicker().pickImage(source: source, imageQuality: 90);
+    // Down-scale at capture (a 50–200 MP camera photo is 10–30 MB): the
+    // markup editor opens faster and less temp storage is used. The final
+    // upload size is set by PhotoCompressor below (≤1280 px, ~150–300 KB).
+    final photo = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 90,
+        maxWidth: PhotoCompressor.captureMaxPx,
+        maxHeight: PhotoCompressor.captureMaxPx);
     if (photo == null || !mounted) return;
 
     // Markup editor (arrows, circles, text) — same as site observations.
@@ -173,8 +180,9 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
     final sourcePath = annotation?.flattenedImagePath ?? photo.path;
 
     setState(() => _uploading = true);
+    String? compressed;
     try {
-      final compressed = await PhotoCompressor.compress(sourcePath);
+      compressed = await PhotoCompressor.compress(sourcePath);
       try {
         // Online path: upload immediately and store the server URL.
         final result = await sl<SetuApiClient>().uploadFile(filePath: compressed);
@@ -199,9 +207,13 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
         ));
       }
     } finally {
+      // Temp files only — the upload is done or a copy was saved in
+      // pending_snag_photos.
       if (annotation != null) {
         PhotoCompressor.deleteTempFile(annotation.flattenedImagePath);
       }
+      if (compressed != null) PhotoCompressor.deleteTempFile(compressed);
+      PhotoCompressor.deleteTempFile(photo.path);
       if (mounted) setState(() => _uploading = false);
     }
   }

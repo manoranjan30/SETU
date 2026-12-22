@@ -45,6 +45,8 @@ class PhotoGalleryStrip extends StatelessWidget {
                       File(_filePath(urls[i])),
                       width: thumbSize,
                       height: thumbSize,
+                      // Thumbnail-sized decode (not the full photo).
+                      cacheWidth: (thumbSize * 3).round(),
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) => Container(
                         width: thumbSize,
@@ -60,6 +62,7 @@ class PhotoGalleryStrip extends StatelessWidget {
                       cacheManager: SetuPhotoCacheManager(),
                       width: thumbSize,
                       height: thumbSize,
+                      memCacheWidth: (thumbSize * 3).round(),
                       fit: BoxFit.cover,
                       placeholder: (_, __) => Container(
                         width: thumbSize,

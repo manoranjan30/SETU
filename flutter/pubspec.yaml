@@ -1,7 +1,7 @@
 name: setu_mobile
 description: SETU Construction Project Management Mobile App
 publish_to: 'none'
-version: 1.0.7+46
+version: 1.0.8+47
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
