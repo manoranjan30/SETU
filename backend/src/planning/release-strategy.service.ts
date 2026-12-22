@@ -620,7 +620,7 @@ export class ReleaseStrategyService {
     );
   }
 
-  private matchesStrategy(strategy: ReleaseStrategy, context: ApprovalContextDto) {
+  matchesStrategy(strategy: ReleaseStrategy, context: ApprovalContextDto) {
     if (strategy.projectId !== context.projectId) return false;
     if (strategy.status !== ReleaseStrategyStatus.ACTIVE) return false;
     if (strategy.moduleCode !== String(context.moduleCode).toUpperCase()) return false;

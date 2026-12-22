@@ -1,4 +1,4 @@
-import {locationCompatibility, shortlist,parseSuggestions, type Candidate,type MappingSource} from './wo-ai-mapping.logic';
+import {locationCompatibility, shortlist,parseSuggestions, mappingReasoningEffort, type Candidate,type MappingSource} from './wo-ai-mapping.logic';
 
 const location={tower:'Tower A',floor:'Floor 1',towerKey:'1',floorKey:'11'};
 const source:MappingSource={id:7,description:'Slab reinforcement',path:'Tower A / Floor 1 / reinforcement',boq:'steel reinforcement',measurement:'slab',location,remaining:20,uom:'kg'};
@@ -16,4 +16,11 @@ describe('AI WO candidate safety',()=>{
     expect(parsed.get(7)).toEqual({activityId:null,reason:'made up'});expect(parsed.has(8)).toBe(false);
   });
   it('fails malformed response',()=>expect(()=>parseSuggestions('{"x":1}',new Map())).toThrow());
+  it('chooses reasoning settings only for known compatible OpenRouter models',()=>{
+    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-v4.1-flash-1214')).toBe('none');
+    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-v4.1-flash-20261214')).toBe('none');
+    expect(mappingReasoningEffort('openrouter','google/gemini-3.1-flash-lite')).toBe('minimal');
+    expect(mappingReasoningEffort('openrouter','deepseek/deepseek-r1')).toBeUndefined();
+    expect(mappingReasoningEffort('azure','deepseek/deepseek-v4.1-flash-1214')).toBeUndefined();
+  });
 });

@@ -89,6 +89,10 @@ class DashboardCubit extends Cubit<DashboardState> {
       ),
     ]);
 
+    // The user may have left the dashboard while the counts were loading —
+    // emitting on a closed cubit throws "Cannot emit new states after
+    // calling close" (seen in 1.0.6 crash reports).
+    if (isClosed) return;
     emit(DashboardLoaded(
       pendingInspections: results[0],
       pendingProgressApprovals: results[1],

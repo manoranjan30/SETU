@@ -2053,10 +2053,11 @@ export class QualityInspectionService {
         inspectionId,
         userId,
         isAdmin,
+        run,
       );
     if (eligibleSteps.length === 0) {
       throw new BadRequestException(
-        'You are not assigned to any approval level for this inspection.',
+        'You are not assigned to any approval level for this inspection. Ask your project administrator to check the saved RFI workflow role and your current project approval permissions.',
       );
     }
 
@@ -3470,6 +3471,14 @@ export class QualityInspectionService {
         : ['steps'],
     });
 
+    // Resolve legacy vendor role corrections before deriving the approval buttons and pending queue.
+    const inspectionsById = new Map(inspections.map(inspection => [inspection.id, inspection as unknown as QualityInspection]));
+    const repairCache = new Map();
+    for (const run of runs) {
+      const inspection = inspectionsById.get(run.inspectionId);
+      if (inspection) await this.inspectionWorkflowService.repairLegacyVendorAssignments(inspection, run, viewerUserId, repairCache);
+    }
+
     if (!includeSignatureData) {
       const steps = runs.flatMap((run) => run.steps || []);
       const stepIds = steps
@@ -3617,12 +3626,10 @@ export class QualityInspectionService {
           await this.approvalRuntimeService.getProjectRoleNameMap(projectId),
         );
         if (viewerUserId) {
+          const viewer = actors.find(actor => actor.userId === viewerUserId);
           viewerRoleIdsByProject.set(
             projectId,
-            await this.approvalRuntimeService.getProjectRoleIds(
-              projectId,
-              viewerUserId,
-            ),
+            viewer && (viewer.sourceType !== 'TEMP_VENDOR' || viewer.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE')) ? viewer.projectRoleIds : [],
           );
         }
       }),
@@ -3716,7 +3723,8 @@ export class QualityInspectionService {
             roleMap.get(pendingStep.assignedRoleId) ||
             pendingStep.stepName ||
             `Role ${pendingStep.assignedRoleId}`;
-          pendingApproverNames = [roleName];
+          pendingApproverNames = [...actorMap.values()].filter(actor => actor.projectRoleIds.includes(pendingStep.assignedRoleId) && (actor.sourceType !== 'TEMP_VENDOR' || actor.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE'))).map(actor => actor.displayName);
+          if (!pendingApproverNames.length) pendingApproverNames = [roleName];
         }
 
         if (pendingStep.stepOrder) {
@@ -3751,7 +3759,8 @@ export class QualityInspectionService {
             roleMap.get(stagePendingContext.level.assignedRoleId) ||
             stagePendingContext.level.stepName ||
             `Role ${stagePendingContext.level.assignedRoleId}`;
-          pendingApproverNames = [roleName];
+          pendingApproverNames = [...actorMap.values()].filter(actor => actor.projectRoleIds.includes(stagePendingContext.level.assignedRoleId) && (actor.sourceType !== 'TEMP_VENDOR' || actor.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE'))).map(actor => actor.displayName);
+          if (!pendingApproverNames.length) pendingApproverNames = [roleName];
         }
         pendingApprovalDisplay = `Stage ${
           stagePendingContext.stage.stageTemplate?.name ||
