@@ -16,6 +16,7 @@ interface Props {
   selectedActivityId: number | null;
   projectId: number;
   suggestedActivityIds?: number[];
+  suppliedWbsNodes?: {id:number;parentId:number|null;wbsCode:string;wbsName:string}[];
 }
 
 interface TreeNode {
@@ -35,6 +36,7 @@ const ScheduleTreePanel: React.FC<Props> = ({
   selectedActivityId,
   projectId,
   suggestedActivityIds = [],
+  suppliedWbsNodes,
 }) => {
   const [wbsNodes, setWbsNodes] = useState<any[]>([]);
   const [search, setSearch] = useState("");
@@ -47,13 +49,14 @@ const ScheduleTreePanel: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    if (suppliedWbsNodes) return;
     if (projectId) {
       api
         .get(`/projects/${projectId}/wbs`)
         .then((res) => setWbsNodes(res.data))
         .catch((e) => console.error("Failed to fetch WBS Nodes", e));
     }
-  }, [projectId]);
+  }, [projectId, suppliedWbsNodes]);
 
   useEffect(() => {
     const saved = sessionStorage.getItem(storageKey(projectId));
@@ -87,10 +90,11 @@ const ScheduleTreePanel: React.FC<Props> = ({
   }, [expanded, hidden, projectId, search, showOnlyLeaves]);
 
   const treeData = useMemo<TreeNode[]>(() => {
+    const nodes = suppliedWbsNodes || wbsNodes;
     const wbsMap = new Map<string, TreeNode>();
     const roots: TreeNode[] = [];
 
-    for (const node of wbsNodes) {
+    for (const node of nodes) {
       wbsMap.set(`WBS-${node.id}`, {
         id: `WBS-${node.id}`,
         rawId: node.id,
@@ -100,7 +104,7 @@ const ScheduleTreePanel: React.FC<Props> = ({
       });
     }
 
-    for (const node of wbsNodes) {
+    for (const node of nodes) {
       const treeNode = wbsMap.get(`WBS-${node.id}`);
       if (!treeNode) continue;
       if (node.parentId) {
@@ -129,8 +133,13 @@ const ScheduleTreePanel: React.FC<Props> = ({
       }
     }
 
-    return roots;
-  }, [activities, wbsNodes]);
+    if (!suppliedWbsNodes) return roots;
+    const prune = (node:TreeNode):TreeNode|null => {
+      const children=node.children.map(prune).filter((child):child is TreeNode=>child!==null);
+      return node.type==='ACTIVITY'||children.length?{...node,children}:null;
+    };
+    return roots.map(prune).filter((node):node is TreeNode=>node!==null);
+  }, [activities, wbsNodes, suppliedWbsNodes]);
 
   const normalizedSearch = search.trim().toLowerCase();
 

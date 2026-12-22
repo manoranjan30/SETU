@@ -748,6 +748,12 @@ export class PlanningController {
   @Get(':projectId/wo-mapper/ai/catalog')
   @Permissions('PLANNING.MATRIX.AI')
   aiCatalog(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.catalog(projectId,req.user);}
+  @Get(':projectId/wo-mapper/ai/limits')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiLimits(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.limits(projectId,req.user);}
+  @Post(':projectId/wo-mapper/ai/queue')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiQueue(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('action') action:'defer'|'retry'){return this.woAi.updateQueue(projectId,req.user,ids,action);}
   @Post(':projectId/wo-mapper/ai/suggest')
   @Permissions('PLANNING.MATRIX.AI')
   aiSuggest(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('requestId') requestId?:string){return this.woAi.suggest(projectId,req.user,ids,requestId);}

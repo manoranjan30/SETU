@@ -91,11 +91,13 @@ import { CustomTrackerController } from './custom-tracker.controller';
 import { CustomTrackerService } from './custom-tracker.service';
 import { AiInsightsModule } from '../ai-insights/ai-insights.module';
 import { WoAiMappingService } from './wo-ai-mapping.service';
+import { WoAiReview } from './entities/wo-ai-review.entity';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([
       WoActivityPlan,
+      WoAiReview,
       RecoveryPlan,
       QuantityProgressRecord,
       BoqItem,
