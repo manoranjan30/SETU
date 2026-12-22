@@ -18,4 +18,10 @@ describe('OpenRouter diagnostics',()=>{
     jest.spyOn(global,'fetch').mockResolvedValue(new Response(JSON.stringify({error:{code:429}}),{status:200}));
     await expect(provider.complete({userPrompt:'Test'})).rejects.toBeInstanceOf(AiProviderError);
   });
+  it('sends explicit reasoning none to OpenRouter for compatible models',async()=>{
+    const fetchMock=jest.spyOn(global,'fetch').mockResolvedValue(new Response(JSON.stringify({choices:[{message:{content:'{}'},finish_reason:'stop'}]}),{status:200}));
+    const deepseek=new OpenRouterProvider({apiKey:'test-secret',model:'deepseek/deepseek-v4.1-flash-1214'} as AiModelConfig);
+    await deepseek.complete({userPrompt:'Test',maxTokens:1200,strictJson:true,reasoningEffort:'none'});
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({model:'deepseek/deepseek-v4.1-flash-1214',max_tokens:1200,reasoning:{effort:'none'},provider:{require_parameters:true}});
+  });
 });

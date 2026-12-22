@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
@@ -85,11 +84,15 @@ class CrashReporter {
         FirebaseCrashlytics.instance.recordFlutterError(details).catchError((_) {});
       }
     };
+    // Uncaught async errors are logged but the app keeps running (we return
+    // true below), so they are not crashes — no prompt, non-fatal in
+    // Crashlytics. Real process deaths (crash, ANR, out of memory) come
+    // from Android's exit records on the next launch and do prompt.
     PlatformDispatcher.instance.onError = (error, stack) {
-      _record(error, stack, kind: 'Uncaught error', fatal: true);
+      _record(error, stack, kind: 'Uncaught error', fatal: false);
       if (_crashlytics) {
         FirebaseCrashlytics.instance
-            .recordError(error, stack, fatal: true)
+            .recordError(error, stack, fatal: false)
             .catchError((_) {});
       }
       return true; // handled — keeps the app alive where possible
@@ -175,18 +178,27 @@ class CrashReporter {
         final ts = e['timestamp'] as int? ?? 0;
         final reason = '${e['reason']}';
         final desc = '${e['description'] ?? ''}';
+        // Android routinely closes apps sitting in the background to free
+        // memory (importance ≥ 400 = cached/background). The user never sees
+        // it — the app just starts fresh next time — so it is not a crash:
+        // keep it in the report for context, but don't prompt or alert.
+        final importance = e['importance'] as int? ?? 0;
+        final backgroundReclaim =
+            reason.startsWith('LOW_MEMORY') && importance >= 400;
         await _addEntry({
           'time': DateTime.fromMillisecondsSinceEpoch(ts).toIso8601String(),
-          'kind': 'App closed by Android: $reason',
+          'kind': backgroundReclaim
+              ? 'App closed by Android while in background: $reason (normal, not a crash)'
+              : 'App closed by Android: $reason',
           'summary': desc.isEmpty ? reason : desc,
           'stack': _trim('${e['trace'] ?? ''}', 48000),
           'memory': 'PSS ${e['pssKb']} KB, RSS ${e['rssKb']} KB, '
-              'importance ${e['importance']}, process ${e['process']}',
+              'importance $importance, process ${e['process']}',
           'version': '(previous launch)',
-          'prompt': true,
+          'prompt': !backgroundReclaim,
           'reported': false,
         });
-        if (_crashlytics) {
+        if (_crashlytics && !backgroundReclaim) {
           try {
             await FirebaseCrashlytics.instance.recordError(
               'Previous process exit: $reason — $desc',
@@ -380,7 +392,20 @@ class CrashReporter {
     } catch (_) {}
   }
 
-  Future<void> _appendFile(String name, String content, {required int maxBytes}) async {
+  /// Breadcrumb appends are fire-and-forget and several can start in the
+  /// same millisecond; run them one at a time. Concurrent appends each
+  /// seek to the same end offset and overwrite one another, which garbled
+  /// the activity trail ("loading settings\ntore").
+  Future<void> _appendQueue = Future<void>.value();
+
+  Future<void> _appendFile(String name, String content, {required int maxBytes}) {
+    final next = _appendQueue.then(
+        (_) => _appendFileNow(name, content, maxBytes: maxBytes));
+    _appendQueue = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _appendFileNow(String name, String content, {required int maxBytes}) async {
     try {
       final f = _f(name);
       if (f == null) return;

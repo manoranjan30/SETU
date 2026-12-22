@@ -32,8 +32,10 @@ import {
   QualityInspectionStage,
   StageStatus,
 } from './entities/quality-inspection-stage.entity';
-import { RestartPolicy } from '../planning/entities/release-strategy.entity';
+import { ReleaseStrategy, ReleaseStrategyStatus, RestartPolicy } from '../planning/entities/release-strategy.entity';
 import { ApprovalRuntimeService, ProjectApprovalActor } from '../common/approval-runtime.service';
+import { canRepairRoleStep, isOpenRfiRun, planRfiVendorRoleRepair } from './rfi-vendor-role-repair';
+import { AuditLog } from '../audit/audit-log.entity';
 import { QualityPourCardService } from './quality-pour-card.service';
 import { QualityInspectionAttachmentService } from './quality-inspection-attachment.service';
 
@@ -102,6 +104,63 @@ export class InspectionWorkflowService {
         totalParts: inspection.totalParts,
       },
     };
+  }
+
+  private async loadRoleRepairContext(projectId: number) {
+    const [strategies, directory] = await Promise.all([
+      this.releaseStrategyService.listStrategies(projectId, { status: ReleaseStrategyStatus.ACTIVE, moduleCode: 'QUALITY' }),
+      this.releaseStrategyService.getApprovalDirectory(projectId),
+    ]);
+    return { strategies, directory };
+  }
+
+  async repairLegacyVendorAssignments(
+    inspection: QualityInspection,
+    run: InspectionWorkflowRun,
+    triggeredBy?: number,
+    cache = new Map<number, ReturnType<InspectionWorkflowService['loadRoleRepairContext']>>(),
+  ): Promise<InspectionWorkflowRun> {
+    if (!isOpenRfiRun(run, inspection) || !run.steps?.some(canRepairRoleStep)) return run;
+    if (!cache.has(inspection.projectId)) cache.set(inspection.projectId, this.loadRoleRepairContext(inspection.projectId));
+    const { strategies, directory } = await cache.get(inspection.projectId)!;
+    const strategy = strategies.find(s => s.id === run.releaseStrategyId);
+    const context = { ...this.buildApprovalContext(inspection), processCode: run.processCode || inspection.processCode || 'QA_QC_APPROVAL' };
+    if (!strategy || !this.releaseStrategyService.matchesStrategy(strategy, context)) return run;
+    const proposed = planRfiVendorRoleRepair(run, inspection, strategy, directory.roles, directory.actors);
+    if (!proposed.length) return run;
+    const auditUserId = triggeredBy || strategy.createdBy || inspection.requestedById;
+    if (!auditUserId) return run;
+
+    await this.runRepo.manager.transaction(async manager => {
+      const currentInspection = await manager.findOne(QualityInspection, { where: { id: inspection.id }, lock: { mode: 'pessimistic_write' } });
+      const currentRun = await manager.findOne(InspectionWorkflowRun, { where: { id: run.id }, lock: { mode: 'pessimistic_write' } });
+      if (!currentInspection || !currentRun || currentInspection.projectId !== inspection.projectId || !isOpenRfiRun(currentRun, currentInspection)) return [];
+      const currentStrategy = await manager.findOne(ReleaseStrategy, { where: { id: strategy.id, projectId: inspection.projectId }, relations: ['steps', 'conditions'] });
+      if (!currentStrategy || currentStrategy.version !== strategy.version || !this.releaseStrategyService.matchesStrategy(currentStrategy, { ...this.buildApprovalContext(currentInspection), processCode: currentRun.processCode || currentInspection.processCode || 'QA_QC_APPROVAL' })) return [];
+      currentRun.steps = await manager.find(InspectionWorkflowStep, { where: { runId: run.id } });
+      const repairs = planRfiVendorRoleRepair(currentRun, currentInspection, currentStrategy, directory.roles, directory.actors);
+      if (!repairs.length) return [];
+      const signatures = await manager.find(QualitySignature, { where: { inspectionId: inspection.id }, select: { workflowStepId: true, approvalLevelOrder: true, actionType: true, isReversed: true } });
+      const applied: typeof repairs = [];
+      for (const repair of repairs) {
+        // Never rewrite a level that already has recorded approval evidence.
+        if (signatures.some(s => ['STAGE_APPROVE', 'FINAL_APPROVE'].includes(s.actionType) && (s.workflowStepId === repair.stepId || s.approvalLevelOrder === repair.stepOrder || (s.actionType === 'STAGE_APPROVE' && s.approvalLevelOrder == null)))) continue;
+        const result = await manager.update(InspectionWorkflowStep, { id: repair.stepId, assignedRoleId: repair.oldRoleId }, { assignedRoleId: repair.newRoleId });
+        if (result.affected === 1) applied.push(repair);
+      }
+      if (applied.length) await manager.save(AuditLog, {
+        userId: auditUserId, projectId: inspection.projectId, module: 'QUALITY', action: 'REPAIR_LEGACY_VENDOR_APPROVAL_ROLE', recordId: String(inspection.id),
+        details: { automated: true, runId: run.id, originalStrategyVersion: currentRun.releaseStrategyVersion, correctedFromStrategyVersion: currentStrategy.version, changes: applied },
+      });
+      return applied;
+    });
+    // A concurrent request may already have repaired the same row. Return the fresh snapshot.
+    const freshSteps = await this.stepRepo.find({ where: { runId: run.id }, order: { stepOrder: 'ASC' } });
+    for (const step of run.steps) {
+      const fresh = freshSteps.find(s => s.id === step.id);
+      if (fresh) step.assignedRoleId = fresh.assignedRoleId;
+    }
+    return run;
   }
 
   private async notifyStep(
@@ -190,6 +249,11 @@ export class InspectionWorkflowService {
   ) {
     if (isAdmin) return;
 
+    const actor = await this.approvalRuntimeService.getProjectActor(inspection.projectId, userId);
+    if (!actor || (actor.sourceType === 'TEMP_VENDOR' && !actor.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE'))) {
+      throw new ForbiddenException('You do not have RFI approval permission in this project');
+    }
+
     const assignedUserIds = step.assignedUserIds?.length
       ? step.assignedUserIds
       : step.assignedUserId
@@ -201,10 +265,7 @@ export class InspectionWorkflowService {
     }
 
     if (step.assignedRoleId) {
-      const projectRoleIds = await this.approvalRuntimeService.getProjectRoleIds(
-        inspection.projectId,
-        userId,
-      );
+      const projectRoleIds = actor?.projectRoleIds || [];
       if (projectRoleIds.includes(step.assignedRoleId)) {
         return;
       }
@@ -230,8 +291,8 @@ export class InspectionWorkflowService {
       try {
         await this.assertUserCanApproveStep(inspection, step, userId, isAdmin);
         eligible.push(step);
-      } catch {
-        // not eligible for this level
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
       }
     }
 
@@ -244,25 +305,7 @@ export class InspectionWorkflowService {
     isAdmin: boolean,
     stepOrder?: number,
   ) {
-    let run = await this.runRepo.findOne({
-      where: { inspectionId },
-      relations: ['inspection', 'steps'],
-    });
-
-    if (!run) {
-      const inspection = await this.getInspectionOrThrow(inspectionId);
-      await this.startWorkflowForInspection(
-        inspectionId,
-        inspection.listId,
-        inspection.projectId,
-        inspection.requestedById || userId,
-      );
-
-      run = await this.runRepo.findOne({
-        where: { inspectionId },
-        relations: ['inspection', 'steps'],
-      });
-    }
+    const run = await this.getOrStartWorkflowState(inspectionId, userId);
 
     if (!run) {
       throw new NotFoundException('Workflow is not configured for this inspection');
@@ -316,6 +359,7 @@ export class InspectionWorkflowService {
       });
     }
 
+    if (run) return this.repairLegacyVendorAssignments(run.inspection || await this.getInspectionOrThrow(inspectionId), run, userId);
     return run;
   }
 
@@ -323,8 +367,9 @@ export class InspectionWorkflowService {
     inspectionId: number,
     userId: number,
     isAdmin: boolean,
+    existingRun?: InspectionWorkflowRun,
   ): Promise<InspectionWorkflowStep[]> {
-    const run = await this.getOrStartWorkflowState(inspectionId, userId);
+    const run = existingRun || await this.getOrStartWorkflowState(inspectionId, userId);
     if (!run) {
       throw new NotFoundException('Workflow is not configured for this inspection');
     }
@@ -334,16 +379,12 @@ export class InspectionWorkflowService {
       return [...(run.steps || [])].sort((a, b) => a.stepOrder - b.stepOrder);
     }
 
-    const eligibleSteps: InspectionWorkflowStep[] = [];
-    for (const step of run.steps || []) {
-      try {
-        await this.assertUserCanApproveStep(inspection, step, userId, false);
-        eligibleSteps.push(step);
-      } catch {
-        // not eligible for this step
-      }
-    }
-    return eligibleSteps.sort((a, b) => a.stepOrder - b.stepOrder);
+    const actor = await this.approvalRuntimeService.getProjectActor(inspection.projectId, userId);
+    if (!actor || (actor.sourceType === 'TEMP_VENDOR' && !actor.vendorPermissions?.includes('QUALITY.INSPECTION.STAGE_APPROVE'))) return [];
+    return (run.steps || []).filter(step => {
+      const users = step.assignedUserIds?.length ? step.assignedUserIds : step.assignedUserId ? [step.assignedUserId] : [];
+      return users.includes(userId) || (!!step.assignedRoleId && actor.projectRoleIds.includes(step.assignedRoleId));
+    }).sort((a, b) => a.stepOrder - b.stepOrder);
   }
 
   async startWorkflowForInspection(
@@ -477,15 +518,16 @@ export class InspectionWorkflowService {
   async getWorkflowState(
     inspectionId: number,
   ): Promise<InspectionWorkflowRun | null> {
-    return this.runRepo.findOne({
+    const run = await this.runRepo.findOne({
       where: { inspectionId },
-      relations: ['steps', 'steps.signature', 'workflowTemplate'],
+      relations: ['inspection', 'steps', 'steps.signature', 'workflowTemplate'],
       order: {
         steps: {
           stepOrder: 'ASC',
         },
       },
     });
+    return run ? this.repairLegacyVendorAssignments(run.inspection, run) : null;
   }
 
   async getEligibleApprovers(projectId: number) {

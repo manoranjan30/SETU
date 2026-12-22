@@ -12,6 +12,7 @@ export type ProjectApprovalActor = {
   projectRoleNames: string[];
   companyLabel: string;
   primaryRoleLabel: string | null;
+  vendorPermissions?: string[];
 };
 
 @Injectable()

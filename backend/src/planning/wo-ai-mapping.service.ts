@@ -12,7 +12,7 @@ import { User } from '../users/user.entity';
 import { expandPermissions } from '../auth/permission-registry';
 import { WoActivityPlan, MappingType, PlanningBasis } from './entities/wo-activity-plan.entity';
 import { PlanningService } from './planning.service';
-import { Candidate, LocationIdentity, MappingSource, locationCompatibility, shortlist, parseSuggestions, WO_MAPPING_SKILL } from './wo-ai-mapping.logic';
+import { Candidate, LocationIdentity, MappingSource, locationCompatibility, shortlist, parseSuggestions, WO_MAPPING_SKILL, mappingReasoningEffort } from './wo-ai-mapping.logic';
 
 type Source = MappingSource & {allocated:number; mapped:number; locationId:number|null; workOrder:string; vendor:string; existing:{activityId:number;quantity:number}[]; unitConflict:boolean; eligible:boolean; reason:string;};
 const compact=(s:unknown,max=300)=>String(s??'').replace(/\s+/g,' ').trim().slice(0,max);
@@ -78,7 +78,9 @@ export class WoAiMappingService {
     try{
       log('START',`Selected ${Array.isArray(ids)?ids.length:0} measurements.`);
       const {provider,config,limits}=await this.jobs.provider('WO_MAPPING');
-      log('MODEL',`${config.provider||'provider'} / ${config.model}; output cap ${Math.min(config.maxTokens,limits.maxOutputTokens)} tokens.`);
+      const outputCap=Math.min(config.maxTokens,limits.maxOutputTokens);
+      const reasoningEffort=mappingReasoningEffort(config.provider,config.model);
+      log('MODEL',`${config.provider||'provider'} / ${config.model}; output cap ${outputCap} tokens; reasoning ${reasoningEffort??'provider default'}.`);
       if(config.provider==='openrouter'&&config.endpoint&&!/^https:\/\/openrouter\.ai\/api\/v1\/?$/.test(config.endpoint))throw new BadRequestException('WO mapping OpenRouter configuration must use the OpenRouter endpoint.');
       if(!Array.isArray(ids)||!ids.length||ids.length>limits.maxRows||new Set(ids).size!==ids.length||ids.some(id=>!Number.isInteger(id)))throw new BadRequestException(`Select 1-${limits.maxRows} distinct measurements.`);
       const {sources,candidates}=await this.context(projectId);const lookup=new Map(sources.map(s=>[s.id,s]));
@@ -91,9 +93,16 @@ export class WoAiMappingService {
       if(prompt.length+WO_MAPPING_SKILL.length>limits.maxInputChars)throw new BadRequestException(`Input budget exceeded (${prompt.length+WO_MAPPING_SKILL.length}/${limits.maxInputChars} characters). Select fewer measurements.`);
       if(!batch.length||![...allowed.values()].some(s=>s.size)){log('SKIPPED','No exact location candidates. No external request or token cost.');return {rows,model:config.model,tokens:0,inputChars:0,requestId:id,trace:trace.events};}
       log('REQUEST',`Sending ${prompt.length+WO_MAPPING_SKILL.length} input characters; no quantities will be saved.`);
-      let response;try{response=await provider.complete({systemPrompt:WO_MAPPING_SKILL,userPrompt:prompt,maxTokens:Math.min(config.maxTokens,limits.maxOutputTokens),temperature:0,strictJson:true,...(/^google\/gemini-3\.1-flash-lite$/.test(config.model)?{reasoningEffort:'minimal' as const}:{})});}catch(e){if(e instanceof AiProviderError)throw new ServiceUnavailableException(`${e.message}${e.retryAfter?` Retry after ${e.retryAfter}.`:''}`);throw new ServiceUnavailableException('AI provider failed. Check provider activity logs and connectivity; no mapping was saved.');}
+      let response;try{response=await provider.complete({systemPrompt:WO_MAPPING_SKILL,userPrompt:prompt,maxTokens:outputCap,temperature:0,strictJson:true,...(reasoningEffort?{reasoningEffort}:{})});}catch(e){if(e instanceof AiProviderError)throw new ServiceUnavailableException(`${e.message}${e.retryAfter?` Retry after ${e.retryAfter}.`:''}`);throw new ServiceUnavailableException('AI provider failed. Check provider activity logs and connectivity; no mapping was saved.');}
       log('RESPONSE',`Model ${response.modelUsed}; finish ${response.finishReason||'unknown'}; input ${response.inputTokens??'unknown'}, output ${response.outputTokens??'unknown'}, reasoning ${response.reasoningTokens??'unknown'}, total ${response.tokensUsed??'unknown'} tokens; cost ${response.costUsd==null?'unreported':`USD ${response.costUsd}`}${response.generationId?`; generation ${response.generationId}`:''}.`);
-      if(response.finishReason==='length')throw new ServiceUnavailableException('AI response truncated. Reduce selected measurements.');
+      const visibleTokens=response.outputTokens!=null&&response.reasoningTokens!=null?Math.max(0,response.outputTokens-response.reasoningTokens):null;
+      if(visibleTokens!==null)log('OUTPUT',`${visibleTokens} visible answer tokens; ${response.reasoningTokens} reasoning tokens.`);
+      if(response.finishReason==='length'){
+        const exhausted=visibleTokens===0&&Number(response.reasoningTokens)>0;
+        throw new ServiceUnavailableException(exhausted
+          ? `Model spent the entire ${outputCap}-token output budget on reasoning and returned no usable answer. ${reasoningEffort==='none'?'The provider did not honor reasoning off; select a model/provider that supports low or disabled reasoning.':'Use a model with low or disabled reasoning, or raise both model Max Tokens and WO Mapping Output Token Cap.'} No mapping was saved or automatically retried.`
+          : `AI response truncated at ${outputCap} output tokens. Increase both model Max Tokens and WO Mapping Output Token Cap, or select fewer measurements. No mapping was saved or automatically retried.`);
+      }
       let parsed;try{parsed=parseSuggestions(response.text,allowed);}catch{throw new ServiceUnavailableException('AI returned invalid mapping JSON. No mapping was saved.');}
       for(const r of rows){const match=parsed.get(r.source.id);if(match){r.activityId=match.activityId;r.reason=match.reason;}}
       log('REVIEW',`${rows.filter(r=>r.activityId!==null).length}/${rows.length} suggestions. Human approval required.`);
