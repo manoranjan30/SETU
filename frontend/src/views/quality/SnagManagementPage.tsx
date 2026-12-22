@@ -867,25 +867,13 @@ function SnagAnalysisDashboard({
 
 export default function SnagManagementPage() {
   const { projectId } = useParams();
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
   const { cleanDashboard: cleanExplorer } = useTheme();
   const pId = Number(projectId);
-  const canReadSnag = Boolean(
-    user &&
-      (user.roles.includes("Admin") ||
-        user.permissions.includes(PermissionCode.QUALITY_SNAG_READ)),
-  );
-  const canApproveSnagRelease = Boolean(
-    user &&
-      (user.roles.includes("Admin") ||
-        user.permissions.includes(PermissionCode.QUALITY_SNAG_APPROVE)),
-  );
+  const canReadSnag = hasPermission(PermissionCode.QUALITY_SNAG_READ);
+  const canApproveSnagRelease = hasPermission(PermissionCode.QUALITY_SNAG_APPROVE);
   const isAdminUser = Boolean(user?.roles.includes("Admin"));
-  const canDeleteSnag = Boolean(
-    user &&
-      (user.roles.includes("Admin") ||
-        user.permissions.includes(PermissionCode.QUALITY_SNAG_DELETE)),
-  );
+  const canDeleteSnag = hasPermission(PermissionCode.QUALITY_SNAG_DELETE);
 
   const [units, setUnits] = useState<SnagUnitSummary[]>([]);
   const [analytics, setAnalytics] = useState<SnagAnalytics | null>(null);

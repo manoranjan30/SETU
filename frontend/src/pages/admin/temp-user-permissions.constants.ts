@@ -24,7 +24,9 @@ export const TEMP_USER_ASSIGNABLE_PERMISSIONS = {
   ],
   SNAG: [
     { key: "QUALITY.SNAG.READ", label: "View Snag and De-snag Queue" },
-    { key: "QUALITY.SNAG.UPDATE", label: "Rectify, Update De-snag, and Close Snags" },
+    { key: "QUALITY.SNAG.CREATE", label: "Mark Unit Ready for Snagging" },
+    { key: "QUALITY.SNAG.UPDATE", label: "Mark Snag Points Rectified" },
+    { key: "QUALITY.SNAG.APPROVE", label: "Raise and Verify Snags as Assigned Checker" },
   ],
   FINISHING: [
     { key: "EXECUTION.FINISHING.READ", label: "View Assigned Finishing Activities" },

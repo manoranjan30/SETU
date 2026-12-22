@@ -754,6 +754,9 @@ export class PlanningController {
   @Post(':projectId/wo-mapper/ai/discover-confident')
   @Permissions('PLANNING.MATRIX.AI')
   aiDiscoverConfident(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body() scope:{blockKey?:string;towerKey?:string;floor?:string;workOrder?:string}){return this.woAi.discoverConfident(projectId,req.user,scope);}
+  @Post(':projectId/wo-mapper/ai/resolve-recommendations')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiResolveRecommendations(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body() scope:{blockKey?:string;towerKey?:string;floor?:string;workOrder?:string}){return this.woAi.resolveQueuedRecommendations(projectId,req.user,scope);}
   @Post(':projectId/wo-mapper/ai/queue')
   @Permissions('PLANNING.MATRIX.AI')
   aiQueue(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('action') action:'defer'|'retry'){return this.woAi.updateQueue(projectId,req.user,ids,action);}
