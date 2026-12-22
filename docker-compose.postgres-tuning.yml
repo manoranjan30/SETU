@@ -1,5 +1,6 @@
 # Optional, independently testable tuning. Review actual server parameters first.
 # Applying this override recreates/restarts db; use only in an approved window.
+version: "3.3"
 services:
   db:
     command:

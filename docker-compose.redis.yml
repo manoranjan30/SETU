@@ -1,10 +1,14 @@
 # Optional single-instance read cache. Do not replace the server's base Compose file.
 # Set REDIS_PASSWORD in a protected environment before using this override.
+version: "3.3"
 services:
   redis:
     image: redis:7.4.12-alpine
     restart: unless-stopped
-    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for the private cache}
     command:
