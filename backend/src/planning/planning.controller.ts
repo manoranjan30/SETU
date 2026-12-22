@@ -744,7 +744,10 @@ export class PlanningController {
   aiCatalog(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.catalog(projectId,req.user);}
   @Post(':projectId/wo-mapper/ai/suggest')
   @Permissions('PLANNING.MATRIX.AI')
-  aiSuggest(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[]){return this.woAi.suggest(projectId,req.user,ids);}
+  aiSuggest(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('ids') ids:number[],@Body('requestId') requestId?:string){return this.woAi.suggest(projectId,req.user,ids,requestId);}
+  @Get(':projectId/wo-mapper/ai/trace/:requestId')
+  @Permissions('PLANNING.MATRIX.AI')
+  aiTrace(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Param('requestId') requestId:string){return this.woAi.trace(projectId,req.user,requestId);}
   @Post(':projectId/wo-mapper/ai/confirm')
   @Permissions('PLANNING.MATRIX.AI')
   @Auditable('PLANNING','CONFIRM_AI_WO_MAPPING','projectId')

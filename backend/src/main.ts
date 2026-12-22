@@ -78,6 +78,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
             : 'Internal server error'),
         path: request.url,
         timestamp: new Date().toISOString(),
+        ...(request.url.includes('/wo-mapper/ai/suggest')&&typeof exceptionResponse==='object'&&typeof (exceptionResponse as any)?.requestId==='string'?{requestId:(exceptionResponse as any).requestId,trace:(exceptionResponse as any).trace}:{}),
       });
     } else {
       response.status(statusCode).json({

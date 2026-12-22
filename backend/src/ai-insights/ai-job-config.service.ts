@@ -18,6 +18,13 @@ export class AiJobConfigService {
     return {...defaults, ...(job==='INSIGHTS'?{enabled:true}:{}), ...(row?JSON.parse(row.value):{})};
   }
   async list(){return Promise.all(AI_JOBS.map(async job=>({job,...await this.get(job)})));}
+  async status(job:AiJob){
+    const limits=await this.get(job);
+    const config=limits.modelConfigId?await this.db.manager.findOneBy(AiModelConfig,{id:limits.modelConfigId}):null;
+    const keyConfigured=!!(config?.apiKey??process.env.AI_API_KEY)?.trim();
+    const issue=!limits.enabled?'Job disabled. Enable WO Mapping in AI Settings > Job Routing.':!config?'No valid model selected. Save a dedicated model in Job Routing.':config.provider==='openrouter'&&!keyConfigured?'API key missing. Configure the provider key.':config.provider==='openrouter'&&config.endpoint&&!/^https:\/\/openrouter\.ai\/api\/v1\/?$/.test(config.endpoint)?'Invalid OpenRouter endpoint. Use https://openrouter.ai/api/v1.':null;
+    return {enabled:limits.enabled,ready:!issue,issue,model:config?.model||null,provider:config?.provider||null,keyConfigured,modelConfigId:limits.modelConfigId,outputLimit:Math.min(config?.maxTokens||limits.maxOutputTokens,limits.maxOutputTokens)};
+  }
   async save(job:AiJob,value:AiJobConfig){
     this.validateJob(job);
     if(!value||typeof value!=='object')throw new BadRequestException('Job configuration required.');

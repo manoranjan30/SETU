@@ -14,6 +14,8 @@ export interface AiCompletionRequest {
   modelOverride?: string;
   maxTokens?: number;
   temperature?: number;
+  reasoningEffort?: 'low' | 'minimal' | 'none';
+  strictJson?: boolean;
 }
 
 export interface AiCompletionResponse {
@@ -25,6 +27,11 @@ export interface AiCompletionResponse {
   tokensUsed: number | null;
   /** Provider finish reason such as stop / length when available. */
   finishReason?: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  reasoningTokens?: number | null;
+  costUsd?: number | null;
+  generationId?: string | null;
   /** Raw provider response object for debugging. */
   raw: unknown;
 }
