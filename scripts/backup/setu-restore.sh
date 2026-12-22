@@ -41,6 +41,11 @@ docker run -d --name "$NAME" --network none --memory 2g --cpus 2 \
   -e "POSTGRES_USER=$BOOT" -e POSTGRES_HOST_AUTH_METHOD=trust \
   --mount "type=volume,source=$VOLUME,target=/var/lib/postgresql/data" \
   "$DB_IMAGE" > "$DEST/container-id"
+# Record identifiers immediately so a failed drill can be inspected/stopped.
+echo "$NAME" > "$DEST/recovery-container"
+echo "$VOLUME" > "$DEST/recovery-volume"
+echo "$BOOT" > "$DEST/recovery-bootstrap-role"
+trap 'rc=$?; if (( rc != 0 )); then echo "Restore incomplete: $DEST. Stop only recovery container $NAME when finished investigating." >&2; docker stop "$NAME" >/dev/null 2>&1 || true; fi; exit "$rc"' EXIT
 for i in {1..60}; do
   if docker exec "$NAME" pg_isready -U "$BOOT" -d postgres >/dev/null 2>&1 &&
      docker logs "$NAME" 2>&1 | grep 'PostgreSQL init process complete' >/dev/null; then break; fi
@@ -62,9 +67,7 @@ while IFS=$'\t' read -r name file; do
   fi
   docker exec "$NAME" psql -X -v ON_ERROR_STOP=1 -U "$BOOT" -d "$name" -c "SELECT current_database(), count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema');" > "$DEST/$file.verify.txt"
 done < "$B/database/manifest.tsv"
-echo "$NAME" > "$DEST/recovery-container"
-echo "$VOLUME" > "$DEST/recovery-volume"
-echo "$BOOT" > "$DEST/recovery-bootstrap-role"
+diff -qr "$B/uploads" "$DEST/uploads" > "$DEST/uploads-verify.txt"
 date -u +%FT%TZ > "$DEST/restore-complete"
 echo "RESTORE DRILL COMPLETE: $DEST"
 echo 'Database restored only in the new isolated container. Source, uploads and host settings extracted only under recovery directory.'

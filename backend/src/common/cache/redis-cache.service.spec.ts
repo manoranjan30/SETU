@@ -1,0 +1,94 @@
+import { RedisCacheService } from './redis-cache.service';
+
+describe('Redis read cache', () => {
+  const original = process.env.REDIS_CACHE_ENABLED;
+  afterEach(() => {
+    if (original === undefined) delete process.env.REDIS_CACHE_ENABLED;
+    else process.env.REDIS_CACHE_ENABLED = original;
+  });
+  const setup = (enabled = true) => {
+    process.env.REDIS_CACHE_ENABLED = String(enabled);
+    const service = new RedisCacheService();
+    const store = new Map<string, string>();
+    const client = {
+      status: 'ready',
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      set: jest.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    };
+    (service as any).client = client;
+    return { service, client, store };
+  };
+  it('does not use Redis when disabled or disconnected', async () => {
+    const { service, client } = setup(false);
+    expect(await service.remember('s', 'k', 30, async () => [1])).toEqual([1]);
+    expect(client.get).not.toHaveBeenCalled();
+    const next = setup();
+    next.client.status = 'reconnecting';
+    expect(await next.service.remember('s', 'k', 30, async () => [2])).toEqual([
+      2,
+    ]);
+    expect(next.client.get).not.toHaveBeenCalled();
+  });
+  it('isolates project keys and caches repeated reads', async () => {
+    const { service } = setup();
+    const load = jest.fn(async () => ['a']);
+    expect(await service.remember('project:1', 'steps', 30, load)).toEqual([
+      'a',
+    ]);
+    expect(await service.remember('project:1', 'steps', 30, load)).toEqual([
+      'a',
+    ]);
+    expect(
+      await service.remember('project:2', 'steps', 30, async () => ['b']),
+    ).toEqual(['b']);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(service.getStatus()).toMatchObject({
+      hits: 1,
+      misses: 2,
+      writes: 2,
+    });
+  });
+  it('invalidates even when Redis is unavailable at write time', async () => {
+    const { service, client } = setup();
+    await service.remember('p', 'steps', 30, async () => ['old']);
+    client.status = 'reconnecting';
+    service.invalidate('p');
+    client.status = 'ready';
+    expect(
+      await service.remember('p', 'steps', 30, async () => ['new']),
+    ).toEqual(['new']);
+  });
+  it('deduplicates concurrent fills without resurrecting an invalidated value', async () => {
+    const { service, client } = setup();
+    let done: (v: string) => void = () => {};
+    const load = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          done = resolve;
+        }),
+    );
+    const one = service.remember('p', 'k', 30, load);
+    const two = service.remember('p', 'k', 30, load);
+    await Promise.resolve();
+    expect(load).toHaveBeenCalledTimes(1);
+    service.invalidate('p');
+    done('old');
+    expect(await Promise.all([one, two])).toEqual(['old', 'old']);
+    expect(client.set).not.toHaveBeenCalled();
+    expect(await service.remember('p', 'k', 30, async () => 'new')).toBe('new');
+  });
+  it('falls back on cache read/write failures and does not swallow DB errors', async () => {
+    const { service, client } = setup();
+    client.get.mockRejectedValueOnce(new Error('offline'));
+    client.set.mockRejectedValueOnce(new Error('offline'));
+    expect(await service.remember('p', 'k', 30, async () => [1])).toEqual([1]);
+    expect(service.getStatus().errors).toBe(2);
+    await expect(
+      service.remember('p', 'k', 30, async () => {
+        throw new Error('db failed');
+      }),
+    ).rejects.toThrow('db failed');
+  });
+});

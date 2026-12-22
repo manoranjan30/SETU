@@ -1,0 +1,19 @@
+# Optional, independently testable tuning. Review actual server parameters first.
+# Applying this override recreates/restarts db; use only in an approved window.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=4GB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=100
+  app:
+    environment:
+      DATABASE_POOL_SIZE: "15"

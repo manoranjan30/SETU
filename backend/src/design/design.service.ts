@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository, IsNull, In } from 'typeorm';
@@ -16,6 +17,7 @@ import {
 } from './entities/drawing-revision.entity';
 import { DrawingOpenReceipt } from './entities/drawing-open-receipt.entity';
 import { SystemSettingsService } from '../common/system-settings.service';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as child_process from 'child_process';
@@ -35,6 +37,7 @@ export class DesignService {
     @InjectRepository(DrawingOpenReceipt)
     private readonly openReceiptRepo: Repository<DrawingOpenReceipt>,
     private settingsService: SystemSettingsService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   private normalizeStatus(
@@ -66,10 +69,13 @@ export class DesignService {
 
   // --- Categories ---
   async findAllCategories() {
-    return this.categoryRepo.find({
+    const load = () => this.categoryRepo.find({
       relations: ['children'],
       where: { parent: IsNull() }, // Get root categories
     });
+    return this.cache?.isEnabledFor('design')
+      ? this.cache.remember('design:categories', 'roots', 60, load)
+      : load();
   }
 
   async createCategory(name: string, code: string, parentId?: number) {
@@ -81,7 +87,9 @@ export class DesignService {
       if (!parent) throw new NotFoundException('Parent category not found');
       category.parent = parent;
     }
-    return this.categoryRepo.save(category);
+    const saved = await this.categoryRepo.save(category);
+    this.cache?.invalidate('design:categories');
+    return saved;
   }
 
   // --- Register ---

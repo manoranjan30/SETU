@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import { AppController } from './app.controller';
+import { RedisCacheModule } from './common/cache/redis-cache.module';
 import { UsersModule } from './users/users.module';
 import { RolesModule } from './roles/roles.module';
 import { AuthModule } from './auth/auth.module';
@@ -256,6 +257,7 @@ import { AdminDataModule } from './admin-data/admin-data.module';
 import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
 @Module({
   imports: [
+    RedisCacheModule,
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: process.env.DATABASE_HOST || 'localhost',
@@ -263,6 +265,9 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
       username: process.env.DATABASE_USER || 'admin',
       password: process.env.DATABASE_PASSWORD || 'password',
       database: process.env.DATABASE_NAME || 'setu_db',
+      ...(process.env.DATABASE_POOL_SIZE && /^\d+$/.test(process.env.DATABASE_POOL_SIZE)
+        ? { poolSize: Math.max(1, Math.min(30, Number(process.env.DATABASE_POOL_SIZE))) }
+        : {}),
       entities: [
         User,
         Role,

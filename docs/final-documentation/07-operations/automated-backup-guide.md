@@ -101,6 +101,38 @@ The verifier checks all listed SHA-256 checksums, database manifest, dump listin
 
 ## Step 5: Remote encrypted copy
 
+### One-time encrypted export and PuTTY transfer
+
+For the completed full backup on Purvankara-VM3, run on the server:
+
+```bash
+cd /opt/setu/app/SETU
+B=/opt/setu/backups/full-20261222T174125Z-5WN25K
+bash scripts/backup/setu-backup.sh verify "$B"
+command -v gpg
+bash scripts/backup/setu-export-encrypted.sh "$B"
+```
+
+The export asks for a passphrase through GnuPG. Use a unique strong passphrase and save it in the company-approved vault. This adds a separate encrypted archive and checksum; it does not change live data. If GnuPG is unavailable, arrange installation with the administrator. Run off-peak and ensure enough free space. Do not transfer the unencrypted backup.
+
+On the Windows workstation, from PowerShell, select an approved off-server location (example below is a company-controlled local disk; replace with the actual approved path):
+
+```powershell
+$dest = "C:\SETU-Recovery"
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+& "C:\Program Files\PuTTY\pscp.exe" root@202.21.35.57:/opt/setu/backups/full-20261222T174125Z-5WN25K.tar.gpg $dest
+& "C:\Program Files\PuTTY\pscp.exe" root@202.21.35.57:/opt/setu/backups/full-20261222T174125Z-5WN25K.tar.gpg.sha256 $dest
+$archive = Join-Path $dest "full-20261222T174125Z-5WN25K.tar.gpg"
+$expected = ((Get-Content "$archive.sha256" -Raw) -split '\s+')[0]
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+if ($actual -ne $expected) { throw "Backup checksum mismatch" }
+"Encrypted copy checksum verified"
+```
+
+Compare the SSH host fingerprint to the trusted saved server fingerprint. Keep the encrypted archive and checksum on separate approved storage with access controls and retention, not just a workstation if the organization requires a dedicated backup repository. On a separate recovery host, verify the checksum and test decryption into a fresh private directory using `gpg --decrypt` followed by `tar`. A successful copy alone does not prove recoverability.
+
+### Long-term encrypted repository
+
 The local copy is not disaster protection. Use the approved corporate backup destination. Recommended for growth: an encrypted deduplicating repository such as Restic, with a securely stored password file and separately managed storage credentials. The destination and authentication must be configured and tested by the administrator before scheduling uploads. Example after Restic and an authorized repository are already provisioned:
 
 ```bash
@@ -123,6 +155,15 @@ ALLOW_IMAGE_LOAD=yes bash scripts/backup/setu-restore.sh --isolated /path/to/ful
 ```
 
 The script verifies the set, creates a unique recovery directory and a uniquely named PostgreSQL container/volume using the exact recorded database image. PostgreSQL has no network or published port, a temporary bootstrap role and limited CPU/memory. It restores the captured global roles and databases there. The backup must originate from a trusted server; SQL dumps execute SQL. It extracts source, uploaded files and host settings into the separate recovery directory, not their original production locations. The container filesystem archive is available for inspecting extra files. It never accepts a production target, modifies existing containers, replaces host settings, automatically starts the restored application, or removes an existing database.
+
+For the first drill on the existing VM (off-peak only), omit ALLOW_IMAGE_LOAD so the original image is used without touching image tags:
+
+```bash
+cd /opt/setu/app/SETU
+bash scripts/backup/setu-restore.sh --isolated /opt/setu/backups/full-20261222T174125Z-5WN25K
+```
+
+Use the printed recovery directory and exact recovery container name. Read the generated `*.verify.txt` files and `uploads-verify.txt` (empty means no differing file contents). Stop only the named recovery container using the command printed at the end. Check `docker ps` and `curl -4 --max-time 15 http://127.0.0.1:3000/api/health` to confirm staging remains healthy. Recovery uses additional disk, CPU and RAM, so do not run concurrently with production load testing or large AI jobs. A full user-facing application recovery test still needs the isolated application environment.
 
 Review database verification outputs, role/ownership configuration and critical record/file counts. Validate application behavior on the isolated recovery environment with outgoing mail, notifications, external integrations and migrations disabled. Review original Postgres parameter files, Nginx and other host configuration before applying any settings to a replacement VM. Only after sign-off should an authorized administrator plan a production cutover; a restore to a previous timestamp necessarily discards changes after that timestamp unless they are recovered separately. An hourly database-only dump is not a coordinated full restore point.
 
