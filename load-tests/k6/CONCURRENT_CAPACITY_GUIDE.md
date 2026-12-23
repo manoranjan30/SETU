@@ -4,6 +4,16 @@ This is a separate read-workload benchmark for the Redis/PostgreSQL expansion. I
 
 ## 1. Start server metrics in PuTTY
 
+For full diagnostics (recommended after the API optimization), run:
+
+```bash
+cd /opt/setu/app/SETU
+git pull origin master
+bash load-tests/k6/scripts/collect-server-performance.sh 10 240
+```
+
+Start the Windows test once the collector starts. Press Ctrl+C in PuTTY when the test finishes. It creates one private `tar.gz` archive under `/root/setu-load-test-reports` when run as root. It includes the CSV compatible with the existing report merger, health snapshots, host counters, database wait/transaction statistics, Redis memory/command/latency statistics and structured backend performance logs. Raw application logs, SQL text, Redis keys and credentials are deliberately excluded. Error/warning counts are included. PostgreSQL statement timing snapshots are optional if pg_stat_statements is already enabled. No configuration changes or service restarts are needed. The second argument is a safety time limit in minutes. The simpler sampler below remains available.
+
 After committing/pushing the new files, pull them on the server. Do not rebuild SETU for this test. Use a dedicated test window, since load testing can slow real users.
 
 ```bash
