@@ -1,5 +1,7 @@
 # SETU k6 Load Test Suite
 
+For the current Redis/PostgreSQL capacity benchmark, use [Concurrent Capacity Guide](CONCURRENT_CAPACITY_GUIDE.md) and `run-concurrent-capacity.bat`. The older suites below are retained for historical comparison.
+
 This folder contains a safe, additive load-test scaffold for SETU.
 
 It does not alter the app. It gives you runnable `k6` scripts for:
