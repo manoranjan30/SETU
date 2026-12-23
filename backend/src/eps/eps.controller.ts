@@ -12,6 +12,7 @@ import {
   UploadedFile,
   ParseIntPipe,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { EpsService } from './eps.service';
@@ -20,12 +21,13 @@ import { UpdateEpsNodeDto } from './dto/update-eps-node.dto';
 import { UpdateProjectProfileDto } from './dto/update-project-profile.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { Roles } from '../auth/roles.decorator';
 
 @Controller('eps')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class EpsController {
-  constructor(private readonly epsService: EpsService) {}
+  constructor(private readonly epsService: EpsService, @Optional() private readonly cache?: RedisCacheService) {}
 
   @Get(':id/profile')
   getProfile(@Param('id', ParseIntPipe) id: number, @Request() req) {
@@ -60,7 +62,8 @@ export class EpsController {
   @Get(':id/tree')
   getProjectTree(@Param('id', ParseIntPipe) id: number, @Request() req) {
     if (req.user.isTempUser && !req.user.project_ids.includes(id)) throw new ForbiddenException();
-    return this.epsService.getProjectTree(id);
+    const load = () => this.epsService.getProjectTree(id);
+    return this.cache?.read('eps', 'tree', id, 30, load) ?? load();
   }
 
   @Get()

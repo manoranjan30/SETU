@@ -4,7 +4,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import Redis from 'ioredis';
 
 type CacheStats = {
@@ -13,6 +13,20 @@ type CacheStats = {
   bypasses: number;
   errors: number;
   writes: number;
+};
+export type CacheFeature = 'design' | 'concrete-grades' | 'dashboard' | 'eps' | 'planning' | 'progress' | 'quality' | 'ehs' | 'snag' | 'templates' | 'finishing';
+const featureFlags: Record<CacheFeature, string> = {
+  design: 'REDIS_CACHE_DESIGN',
+  'concrete-grades': 'REDIS_CACHE_CONCRETE_GRADES',
+  dashboard: 'REDIS_CACHE_DASHBOARD',
+  eps: 'REDIS_CACHE_EPS',
+  planning: 'REDIS_CACHE_PLANNING',
+  progress: 'REDIS_CACHE_PROGRESS',
+  quality: 'REDIS_CACHE_QUALITY',
+  ehs: 'REDIS_CACHE_EHS',
+  snag: 'REDIS_CACHE_SNAG',
+  templates: 'REDIS_CACHE_TEMPLATES',
+  finishing: 'REDIS_CACHE_FINISHING',
 };
 
 /**
@@ -25,6 +39,8 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly enabled = process.env.REDIS_CACHE_ENABLED === 'true';
   private readonly namespace = `setu:read:v1:${randomUUID()}`;
   private readonly generations = new Map<string, string>();
+  private revision = randomUUID();
+  private invalidations = 0;
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private readonly stats: CacheStats = {
     hits: 0,
@@ -77,17 +93,29 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
       connected: this.client?.status === 'ready',
       designEnabled: this.isEnabledFor('design'),
       concreteGradesEnabled: this.isEnabledFor('concrete-grades'),
+      features: Object.fromEntries(Object.keys(featureFlags).map(feature=>[feature,this.isEnabledFor(feature as CacheFeature)])),
+      invalidations: this.invalidations,
       ...this.stats,
     };
   }
 
-  isEnabledFor(feature: 'design' | 'concrete-grades') {
-    return (
-      this.enabled &&
-      (feature === 'design'
-        ? process.env.REDIS_CACHE_DESIGN === 'true'
-        : process.env.REDIS_CACHE_CONCRETE_GRADES === 'true')
-    );
+  isEnabledFor(feature: CacheFeature) {
+    return this.enabled && process.env[featureFlags[feature]] === 'true';
+  }
+
+  invalidateAll() {
+    if (!this.enabled) return;
+    this.revision = randomUUID();
+    this.generations.clear();
+    this.invalidations++;
+  }
+
+  // Call only after the existing access checks. Inputs are hashed to keep
+  // keys bounded and prevent accidental exposure of user/scope information.
+  read<T>(feature: CacheFeature, scope: string, inputs: unknown, ttl: number, load: () => Promise<T>): Promise<T> {
+    if (!this.isEnabledFor(feature)) return load();
+    const key = createHash('sha256').update(JSON.stringify(inputs) ?? 'null').digest('hex');
+    return this.remember(`${feature}:${scope}`,key,ttl,load);
   }
 
   /**
@@ -112,10 +140,12 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     const client = this.client;
     if (!this.generations.has(scope)) this.generations.set(scope, randomUUID());
     const generation = this.generations.get(scope)!;
-    const cacheKey = `${this.namespace}:${scope}:${generation}:${key}`;
+    const revision = this.revision;
+    const current = () => revision === this.revision && generation === this.generations.get(scope);
+    const cacheKey = `${this.namespace}:${revision}:${scope}:${generation}:${key}`;
     try {
       const value = await client.get(cacheKey);
-      if (value !== null && generation === this.generations.get(scope)) {
+      if (value !== null && current()) {
         const parsed = JSON.parse(value) as T;
         this.stats.hits++;
         return parsed;
@@ -124,14 +154,14 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
       this.stats.errors++;
       this.warn();
     }
-    if (generation !== this.generations.get(scope)) return load();
+    if (!current()) return load();
     this.stats.misses++;
     const existing = this.inFlight.get(cacheKey);
     if (existing) return existing as Promise<T>;
     const pending = (async () => {
       const result = await load();
       if (
-        generation === this.generations.get(scope) &&
+        current() &&
         client.status === 'ready'
       ) {
         try {

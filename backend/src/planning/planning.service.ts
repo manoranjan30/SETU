@@ -2055,8 +2055,7 @@ export class PlanningService {
 
   async getPlanningStats(projectId: number): Promise<any> {
     // 1. BOQ Stats
-    const boqItems = await this.boqRepo.find({ where: { projectId } });
-    const totalBoqItems = boqItems.length;
+    const totalBoqItems = await this.boqRepo.count({ where: { projectId } });
 
     // Find items that have at least one link
     // Efficient way: Query PlanRepo for distinct boqItemId
@@ -2074,8 +2073,7 @@ export class PlanningService {
     // 2. Activity Stats (Leaf nodes only usually?)
     // Let's count all Activities (that are not purely structural folders if possible, but schema doesn't distinguish easily yet unless type=task)
     // Assuming all Activities in this repo are execution tasks
-    const activities = await this.activityRepo.find({ where: { projectId } });
-    const totalActivities = activities.length;
+    const totalActivities = await this.activityRepo.count({ where: { projectId } });
 
     const plannedActivityIds = await this.planRepo
       .createQueryBuilder('plan')
@@ -3072,8 +3070,8 @@ export class PlanningService {
     { id: number; name: string; code: string | null; depth: number; isLeaf: boolean }[]
   > {
     const [wbsNodes, activities] = await Promise.all([
-      this.wbsRepo.find({ where: { projectId }, order: { sequenceNo: 'ASC', id: 'ASC' } }),
-      this.activityRepo.find({ where: { projectId }, relations: ['wbsNode'], order: { id: 'ASC' } }),
+      this.wbsRepo.find({ where: { projectId }, select: { id: true, parentId: true, wbsName: true, wbsCode: true }, order: { sequenceNo: 'ASC', id: 'ASC' } }),
+      this.activityRepo.find({ where: { projectId }, select: { id: true, activityName: true, activityCode: true, wbsNode: { id: true } }, relations: ['wbsNode'], order: { id: 'ASC' } }),
     ]);
 
     // Build child-map for WBS nodes
@@ -3094,8 +3092,9 @@ export class PlanningService {
 
     const result: { id: number; name: string; code: string | null; depth: number; isLeaf: boolean }[] = [];
 
+    const wbsById = new Map(wbsNodes.map((node) => [node.id, node]));
     const visitWbs = (nodeId: number, depth: number) => {
-      const node = wbsNodes.find((n) => n.id === nodeId);
+      const node = wbsById.get(nodeId);
       if (!node) return;
       // Emit WBS summary node (negative id so it never clashes with activity ids)
       result.push({ id: -(node.id), name: node.wbsName ?? '', code: node.wbsCode ?? null, depth, isLeaf: false });

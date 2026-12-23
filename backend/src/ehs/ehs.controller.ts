@@ -12,6 +12,7 @@ import {
   UseGuards,
   UseInterceptors,
   Request,
+  Optional,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -21,6 +22,7 @@ import { extname, resolve } from 'path';
 import { EhsService } from './ehs.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { Permissions } from '../auth/permissions.decorator';
 
 const ehsUploadRoot = resolve(
@@ -84,12 +86,13 @@ const ehsDocumentUploadOptions = {
 @Controller('ehs')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class EhsController {
-  constructor(private readonly ehsService: EhsService) {}
+  constructor(private readonly ehsService: EhsService, @Optional() private readonly cache?: RedisCacheService) {}
 
   @Get(':projectId/summary')
   @Permissions('EHS.DASHBOARD.READ')
   async getSummary(@Param('projectId') projectId: number) {
-    return this.ehsService.getSummary(projectId);
+    const load = () => this.ehsService.getSummary(projectId);
+    return this.cache?.read('ehs', 'summary', [projectId, Math.floor(Date.now() / 10000)], 10, load) ?? load();
   }
 
   @Get(':projectId/incidents')

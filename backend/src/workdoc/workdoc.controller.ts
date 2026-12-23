@@ -8,7 +8,9 @@ import {
   Query,
   ParseIntPipe,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { WorkDocService } from './workdoc.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
@@ -18,7 +20,7 @@ import { Vendor } from './entities/vendor.entity';
 @Controller('workdoc')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class WorkDocController {
-  constructor(private readonly workService: WorkDocService) {}
+  constructor(private readonly workService: WorkDocService, @Optional() private readonly cache?: RedisCacheService) {}
 
   // ===========================
   // Vendors
@@ -70,7 +72,8 @@ export class WorkDocController {
   @Get('templates')
   @Permissions('WORKORDER.TEMPLATE.MANAGE')
   async getTemplates() {
-    return this.workService.getAllTemplates();
+    const load = () => this.workService.getAllTemplates();
+    return this.cache?.read('templates', 'workdoc-list', [], 30, load) ?? load();
   }
 
   @Post('templates')

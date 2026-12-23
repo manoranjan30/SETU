@@ -6,7 +6,9 @@ import {
   UseGuards,
   Param,
   Delete,
+  Optional,
 } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { WbsService } from './wbs.service';
 import { CreateWbsTemplateDto } from './dto/wbs-template.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -16,7 +18,7 @@ import { Permissions } from '../auth/permissions.decorator';
 @Controller('wbs/templates')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class WbsTemplateController {
-  constructor(private readonly wbsService: WbsService) {}
+  constructor(private readonly wbsService: WbsService, @Optional() private readonly cache?: RedisCacheService) {}
 
   @Post() // POST /api/wbs/templates
   @Permissions('WBS.TEMPLATE.MANAGE')
@@ -27,13 +29,15 @@ export class WbsTemplateController {
   @Get() // GET /api/wbs/templates
   @Permissions('WBS.TEMPLATE.READ')
   getTemplates() {
-    return this.wbsService.getTemplates();
+    const load = () => this.wbsService.getTemplates();
+    return this.cache?.read('templates', 'wbs-list', [], 30, load) ?? load();
   }
 
   @Get(':templateId/nodes')
   @Permissions('WBS.TEMPLATE.READ')
   getTemplateNodes(@Param('templateId') templateId: string) {
-    return this.wbsService.getTemplateNodes(+templateId);
+    const load = () => this.wbsService.getTemplateNodes(+templateId);
+    return this.cache?.read('templates', 'wbs-nodes', templateId, 30, load) ?? load();
   }
 
   @Post('nodes')

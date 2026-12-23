@@ -2,7 +2,7 @@
 
 [Back to Index](../README.md) | [Backup and Disaster Recovery](database-backup.md) | [Server Deployment](server-deployment.md)
 
-Status: initial optional Redis pilot and trial PostgreSQL override implemented locally; see [pilot deployment](redis-pilot-deployment.md). No production settings or application workflows have been changed. Later phases remain proposed.
+Status: optional Redis pilot, expanded display-only caching and PostgreSQL tuning script implemented locally; see [pilot deployment](redis-pilot-deployment.md) and [expansion deployment](redis-postgresql-expansion.md). Production activation and capacity verification remain separate operator steps.
 
 ## 1. Scope and constraints
 
