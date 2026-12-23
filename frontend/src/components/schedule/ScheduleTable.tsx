@@ -294,6 +294,8 @@ const useScheduleData = (
     const succsByPredecessor = new Map<number, any[]>();
 
     relationships.forEach((r) => {
+      // Legacy or incomplete relationships cannot be displayed as activity links.
+      if (r?.successor?.id == null || r?.predecessor?.id == null) return;
       // Predecessor Logic
       const sid = r.successor.id;
       if (!predsBySuccessor.has(sid)) predsBySuccessor.set(sid, []);

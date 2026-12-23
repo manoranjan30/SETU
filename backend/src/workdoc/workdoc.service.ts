@@ -321,11 +321,11 @@ export class WorkDocService {
       if (!orders.length) return orders;
       const { entities, raw } = await manager.getRepository(WorkOrderItem).createQueryBuilder('item')
         .innerJoin('item.workOrder', 'wo')
-        .addSelect('wo.id', 'parent_wo_id')
-        .addSelect('item.id', 'child_item_id')
+        // Keep TypeORM's generated primary-key alias (item_id) for hydration.
+        .addSelect('("wo"."id")', 'parent_wo_id')
         .where('wo.projectId = :projectId', { projectId })
         .getRawAndEntities();
-      const parentByItem = new Map(raw.map(row => [Number(row.child_item_id), Number(row.parent_wo_id)]));
+      const parentByItem = new Map(raw.map(row => [Number(row.item_id), Number(row.parent_wo_id)]));
       const itemsByOrder = new Map<number, WorkOrderItem[]>();
       for (const item of entities) {
         const parent = parentByItem.get(item.id);

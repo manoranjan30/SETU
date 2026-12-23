@@ -8,7 +8,7 @@ describe('Schedule read payload', () => {
     const external = { id: 9, projectId: 8, activityName: 'External' };
     const edge = { id: 50, projectId: 7, lagDays: '0.00' };
     const query = { leftJoin: jest.fn().mockReturnThis(), addSelect: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
-      getRawAndEntities: jest.fn().mockResolvedValue({ entities: [edge], raw: [{ edge_id: 50, predecessor_id: 1, successor_id: 9 }] }) };
+      getRawAndEntities: jest.fn().mockResolvedValue({ entities: [edge], raw: [{ rel_id: 50, predecessor_id: 1, successor_id: 9 }] }) };
     const manager = { find: jest.fn().mockResolvedValueOnce([root]).mockResolvedValueOnce([external]),
       getRepository: jest.fn().mockReturnValue({ createQueryBuilder: () => query }) };
     const service = Object.create(CpmService.prototype) as CpmService;
