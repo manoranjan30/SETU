@@ -68,3 +68,6 @@ flutter/nul
 .claude/worktrees/
 
 flutter/android/key.properties
+
+# New capacity test reports (internal metrics; never commit).
+load-tests/k6/reports/concurrent-*/
