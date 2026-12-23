@@ -94,11 +94,28 @@ export function setup() {
 
 function read(route, token) {
   const tags = { endpoint: route[1], module: route[0] };
+  const validateShape = preflight && ['project-schedule', 'work-orders'].includes(route[1]);
   const r = http.get(buildApiUrl(route[2]), {
     headers: { Authorization: 'Bearer ' + token, 'X-Project-Id': project, Accept: 'application/json' },
     timeout: '15s', redirects: 0, tags: { endpoint: route[1], module: route[0], name: route[1] },
+    responseType: validateShape ? 'text' : 'none',
   });
-  const ok = r.status >= 200 && r.status < 300 && /json/i.test(r.headers['Content-Type'] || '');
+  let ok = r.status >= 200 && r.status < 300 && /json/i.test(r.headers['Content-Type'] || '');
+  if (ok && validateShape) {
+    try {
+      const body = r.json();
+      const hasId = row => row && Number.isSafeInteger(row.id) && row.id > 0;
+      if (route[1] === 'project-schedule') {
+        ok = Array.isArray(body.activities) && body.activities.every(hasId) &&
+          Array.isArray(body.relationships) && body.relationships.every(edge =>
+            hasId(edge) && hasId(edge.predecessor) && hasId(edge.successor));
+      } else {
+        ok = Array.isArray(body) && body.every(order =>
+          hasId(order) && Array.isArray(order.items) && order.items.every(hasId));
+      }
+    } catch (_) { ok = false; }
+    if (!ok) console.warn(route[1] + ': invalid response structure; verify relationship/item IDs before load testing');
+  }
   latency.add(r.timings.duration, tags);
   failed.add(!ok, tags);
   requests.add(1, tags);

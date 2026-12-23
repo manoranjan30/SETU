@@ -851,9 +851,9 @@ export class CpmService {
         .createQueryBuilder('rel')
         .leftJoin('rel.predecessor', 'predecessor')
         .leftJoin('rel.successor', 'successor')
-        .addSelect('rel.id', 'edge_id')
-        .addSelect('predecessor.id', 'predecessor_id')
-        .addSelect('successor.id', 'successor_id')
+        // Keep TypeORM's generated primary-key alias (rel_id) for hydration.
+        .addSelect('predecessor.id')
+        .addSelect('successor.id')
         .where('rel.projectId = :projectId', { projectId })
         .getRawAndEntities();
       // Keep the existing nested activity contract without hydrating the same
@@ -870,7 +870,7 @@ export class CpmService {
           row.predecessor_id == null ? null : Number(row.predecessor_id),
           row.successor_id == null ? null : Number(row.successor_id),
         ];
-        edgeIds.set(Number(row.edge_id), pair);
+        edgeIds.set(Number(row.rel_id), pair);
         for (const id of pair) if (id !== null && !known.has(id)) ids.add(id);
       }
       if (ids.size) {
