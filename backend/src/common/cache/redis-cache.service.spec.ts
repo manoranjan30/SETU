@@ -73,6 +73,7 @@ describe('Redis read cache', () => {
     const two = service.remember('p', 'k', 30, load);
     await Promise.resolve();
     expect(load).toHaveBeenCalledTimes(1);
+    expect(client.get).toHaveBeenCalledTimes(1);
     service.invalidateAll();
     done('old');
     expect(await Promise.all([one, two])).toEqual(['old', 'old']);
@@ -108,5 +109,35 @@ describe('Redis read cache', () => {
       if (previous === undefined) delete process.env.REDIS_CACHE_PLANNING;
       else process.env.REDIS_CACHE_PLANNING = previous;
     }
+  });
+  it('coalesces live reads only while pending, and never joins an older revision', async () => {
+    const previous = process.env.SETU_COALESCE_READS;
+    process.env.SETU_COALESCE_READS = 'true';
+    try {
+      const { service, client } = setup();
+      let finish!: (value: string) => void;
+      const load = jest.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+      const first = service.liveRead('schedule', 7, load);
+      const second = service.liveRead('schedule', 7, load);
+      await Promise.resolve();
+      expect(load).toHaveBeenCalledTimes(1);
+      service.invalidateAll();
+      expect(await service.liveRead('schedule', 7, async () => 'new')).toBe('new');
+      finish('old');
+      expect(await Promise.all([first, second])).toEqual(['old', 'old']);
+      expect(await service.liveRead('schedule', 7, async () => 'fresh')).toBe('fresh');
+      expect(client.get).not.toHaveBeenCalled();
+      expect(client.set).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.SETU_COALESCE_READS;
+      else process.env.SETU_COALESCE_READS = previous;
+    }
+  });
+  it('classifies Redis command timeouts without exposing errors or blocking SQL fallback', async () => {
+    const { service, client } = setup();
+    client.get.mockRejectedValueOnce(new Error('Command timed out'));
+    client.set.mockRejectedValueOnce(new Error('offline'));
+    expect(await service.remember('p', 'k', 30, async () => [1])).toEqual([1]);
+    expect(service.getStatus()).toMatchObject({ errors: 2, readErrors: 1, writeErrors: 1, timeouts: 1 });
   });
 });

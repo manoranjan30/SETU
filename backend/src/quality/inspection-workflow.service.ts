@@ -106,10 +106,10 @@ export class InspectionWorkflowService {
     };
   }
 
-  private async loadRoleRepairContext(projectId: number) {
+  private async loadRoleRepairContext(projectId: number, directorySnapshot?: () => ReturnType<ReleaseStrategyService['getApprovalDirectory']>) {
     const [strategies, directory] = await Promise.all([
       this.releaseStrategyService.listStrategies(projectId, { status: ReleaseStrategyStatus.ACTIVE, moduleCode: 'QUALITY' }),
-      this.releaseStrategyService.getApprovalDirectory(projectId),
+      directorySnapshot ? directorySnapshot() : this.releaseStrategyService.getApprovalDirectory(projectId),
     ]);
     return { strategies, directory };
   }
@@ -119,9 +119,10 @@ export class InspectionWorkflowService {
     run: InspectionWorkflowRun,
     triggeredBy?: number,
     cache = new Map<number, ReturnType<InspectionWorkflowService['loadRoleRepairContext']>>(),
+    directorySnapshot?: () => ReturnType<ReleaseStrategyService['getApprovalDirectory']>,
   ): Promise<InspectionWorkflowRun> {
     if (!isOpenRfiRun(run, inspection) || !run.steps?.some(canRepairRoleStep)) return run;
-    if (!cache.has(inspection.projectId)) cache.set(inspection.projectId, this.loadRoleRepairContext(inspection.projectId));
+    if (!cache.has(inspection.projectId)) cache.set(inspection.projectId, this.loadRoleRepairContext(inspection.projectId, directorySnapshot));
     const { strategies, directory } = await cache.get(inspection.projectId)!;
     const strategy = strategies.find(s => s.id === run.releaseStrategyId);
     const context = { ...this.buildApprovalContext(inspection), processCode: run.processCode || inspection.processCode || 'QA_QC_APPROVAL' };

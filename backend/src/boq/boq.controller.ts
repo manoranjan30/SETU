@@ -13,7 +13,9 @@ import {
   Patch,
   Delete,
   Req,
+  Optional,
 } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import {
   ApiTags,
   ApiOperation,
@@ -40,6 +42,7 @@ export class BoqController {
   constructor(
     private readonly boqService: BoqService,
     private readonly boqImportService: BoqImportService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   @Get('template')
@@ -296,7 +299,8 @@ export class BoqController {
   @ApiOperation({ summary: 'Get all BOQ items for a Project (Layer 1)' })
   async getForProject(@Param('projectId', ParseIntPipe) projectId: number) {
     // Return the new Layer 1 Items
-    return await this.boqService.getProjectBoq(projectId);
+    const load = () => this.boqService.getProjectBoq(projectId);
+    return this.cache?.liveRead('boq', projectId, load) ?? load();
   }
 
   @Post('project/:projectId/recalculate')

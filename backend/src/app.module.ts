@@ -4,6 +4,7 @@ import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import { AppController } from './app.controller';
 import { RedisCacheModule } from './common/cache/redis-cache.module';
+import { RuntimePerformanceService } from './common/runtime-performance.service';
 import { UsersModule } from './users/users.module';
 import { RolesModule } from './roles/roles.module';
 import { AuthModule } from './auth/auth.module';
@@ -538,6 +539,6 @@ import { AdminDataCorrection } from './admin-data/admin-data-correction.entity';
     ]),
   ],
   controllers: [AppController],
-  providers: [SeedService],
+  providers: [SeedService, RuntimePerformanceService],
 })
 export class AppModule {}

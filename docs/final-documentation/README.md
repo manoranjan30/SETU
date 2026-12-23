@@ -84,6 +84,7 @@ This folder is the final navigation point for SETU system documentation. Each pa
 | [Redis and PostgreSQL Rollout](07-operations/redis-postgresql-rollout.md) | Phased performance optimization, project isolation, load testing and rollback gates. |
 | [Redis Pilot Deployment](07-operations/redis-pilot-deployment.md) | Optional private Redis cache, feature flags, verification and rollback. |
 | [Redis and PostgreSQL Expansion](07-operations/redis-postgresql-expansion.md) | Expanded module caches, existing-volume database tuning and maintenance commands. |
+| [API Performance Rollout](07-operations/api-performance-rollout.md) | Read-query improvements, runtime monitoring, comparative load testing and rollback. |
 | [Server Deployment](07-operations/server-deployment.md) | Docker Compose deployment flow. |
 | [Troubleshooting](07-operations/troubleshooting.md) | Common production checks. |
 

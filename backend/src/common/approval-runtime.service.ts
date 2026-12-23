@@ -39,6 +39,10 @@ export class ApprovalRuntimeService {
     return new Map(roles.map((role) => [role.id, role.displayName]));
   }
 
+  getProjectDirectory(projectId: number) {
+    return this.releaseStrategyService.getApprovalDirectory(projectId);
+  }
+
   async getProjectActor(projectId: number, userId: number) {
     const actors = await this.getProjectActors(projectId);
     return actors.find((actor) => actor.userId === userId) || null;
@@ -49,8 +53,8 @@ export class ApprovalRuntimeService {
     return actor?.projectRoleIds || [];
   }
 
-  async getSignerSnapshot(projectId: number, userId: number) {
-    const actor = await this.getProjectActor(projectId, userId);
+  async getSignerSnapshot(projectId: number, userId: number, actors?: ProjectApprovalActor[]) {
+    const actor = actors ? actors.find((row) => row.userId === userId) : await this.getProjectActor(projectId, userId);
     if (actor) {
       return {
         displayName: actor.displayName,

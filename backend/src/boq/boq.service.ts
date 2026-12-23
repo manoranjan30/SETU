@@ -78,10 +78,35 @@ export class BoqService {
 
   async getProjectBoq(projectId: number): Promise<BoqItem[]> {
     try {
-      return await this.boqItemRepo.find({
-        where: { projectId },
-        relations: ['epsNode', 'subItems', 'subItems.measurements'],
-        order: { boqCode: 'ASC' },
+      return await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+        const items = await manager.find(BoqItem, {
+          where: { projectId },
+          relations: ['epsNode'],
+          order: { boqCode: 'ASC' },
+        });
+        if (!items.length) return items;
+        // Fetch the two child levels without repeating the commercial row for every measurement.
+        const subItems = await manager.find(BoqSubItem, {
+          where: { boqItem: { projectId } },
+        });
+        const measurements = subItems.length ? await manager.find(MeasurementElement, {
+          where: { boqSubItem: { boqItem: { projectId } } },
+        }) : [];
+        const subByItem = new Map<number, BoqSubItem[]>();
+        const measurementsBySub = new Map<number, MeasurementElement[]>();
+        for (const measurement of measurements) {
+          const bucket = measurementsBySub.get(measurement.boqSubItemId) || [];
+          bucket.push(measurement);
+          measurementsBySub.set(measurement.boqSubItemId, bucket);
+        }
+        for (const subItem of subItems) {
+          subItem.measurements = measurementsBySub.get(subItem.id) || [];
+          const bucket = subByItem.get(subItem.boqItemId) || [];
+          bucket.push(subItem);
+          subByItem.set(subItem.boqItemId, bucket);
+        }
+        for (const item of items) item.subItems = subByItem.get(item.id) || [];
+        return items;
       });
     } catch (e) {
       console.error(e);

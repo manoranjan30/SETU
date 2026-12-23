@@ -41,6 +41,12 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly generations = new Map<string, string>();
   private revision = randomUUID();
   private invalidations = 0;
+  private readonly commandTimeoutMs = Math.floor(Math.max(150, Math.min(1000, Number(process.env.REDIS_COMMAND_TIMEOUT_MS) || 350)));
+  private readErrors = 0;
+  private writeErrors = 0;
+  private timeouts = 0;
+  private coalesced = 0;
+  private oversized = 0;
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private readonly stats: CacheStats = {
     hits: 0,
@@ -72,7 +78,7 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
         enableOfflineQueue: false,
         maxRetriesPerRequest: 0,
         connectTimeout: 1000,
-        commandTimeout: 150,
+        commandTimeout: this.commandTimeoutMs,
         autoResendUnfulfilledCommands: false,
         retryStrategy: (attempt) => Math.min(300 * attempt, 5000),
       });
@@ -95,6 +101,13 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
       concreteGradesEnabled: this.isEnabledFor('concrete-grades'),
       features: Object.fromEntries(Object.keys(featureFlags).map(feature=>[feature,this.isEnabledFor(feature as CacheFeature)])),
       invalidations: this.invalidations,
+      commandTimeoutMs: this.commandTimeoutMs,
+      readErrors: this.readErrors,
+      writeErrors: this.writeErrors,
+      timeouts: this.timeouts,
+      coalesced: this.coalesced,
+      oversized: this.oversized,
+      inFlight: this.inFlight.size,
       ...this.stats,
     };
   }
@@ -127,6 +140,26 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     if (this.enabled) this.generations.set(scope, randomUUID());
   }
 
+  // Only concurrent HTTP reads share a load. No retained operational data.
+  // A committed write changes the revision and prevents new requests joining an old load.
+  async liveRead<T>(scope: string, inputs: unknown, load: () => Promise<T>): Promise<T> {
+    if (!this.enabled || process.env.SETU_COALESCE_READS !== 'true') return load();
+    const key = 'live:' + this.revision + ':' + scope + ':' +
+      createHash('sha256').update(JSON.stringify(inputs) ?? 'null').digest('hex');
+    const existing = this.inFlight.get(key);
+    if (existing) {
+      this.coalesced++;
+      return existing as Promise<T>;
+    }
+    const pending = Promise.resolve().then(load);
+    this.inFlight.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
   async remember<T>(
     scope: string,
     key: string,
@@ -135,7 +168,7 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   ): Promise<T> {
     if (!this.enabled || this.client?.status !== 'ready') {
       this.stats.bypasses++;
-      return load();
+      return this.liveRead('cache-fallback:' + scope, [key, this.generations.get(scope)], load);
     }
     const client = this.client;
     if (!this.generations.has(scope)) this.generations.set(scope, randomUUID());
@@ -143,22 +176,24 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     const revision = this.revision;
     const current = () => revision === this.revision && generation === this.generations.get(scope);
     const cacheKey = `${this.namespace}:${revision}:${scope}:${generation}:${key}`;
-    try {
-      const value = await client.get(cacheKey);
-      if (value !== null && current()) {
-        const parsed = JSON.parse(value) as T;
-        this.stats.hits++;
-        return parsed;
-      }
-    } catch {
-      this.stats.errors++;
-      this.warn();
-    }
-    if (!current()) return load();
-    this.stats.misses++;
     const existing = this.inFlight.get(cacheKey);
-    if (existing) return existing as Promise<T>;
+    if (existing) {
+      this.coalesced++;
+      return existing as Promise<T>;
+    }
     const pending = (async () => {
+      try {
+        const value = await client.get(cacheKey);
+        if (value !== null && current()) {
+          const parsed = JSON.parse(value) as T;
+          this.stats.hits++;
+          return parsed;
+        }
+      } catch (error) {
+        this.recordError('read', error);
+      }
+      if (!current()) return load();
+      this.stats.misses++;
       const result = await load();
       if (
         current() &&
@@ -174,10 +209,11 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
             const ttl = Math.max(1, Math.min(300, Math.floor(ttlSeconds)));
             await client.set(cacheKey, serialized, 'EX', ttl);
             this.stats.writes++;
+          } else {
+            this.oversized++;
           }
-        } catch {
-          this.stats.errors++;
-          this.warn();
+        } catch (error) {
+          this.recordError('write', error);
         }
       }
       return result;
@@ -188,6 +224,15 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.inFlight.delete(cacheKey);
     }
+  }
+
+  private recordError(operation: 'read' | 'write', error: unknown) {
+    this.stats.errors++;
+    if (operation === 'read') this.readErrors++;
+    else this.writeErrors++;
+    const timeout = error instanceof Error && /timed?\s*out|timeout/i.test(error.message);
+    if (timeout) this.timeouts++;
+    this.warn();
   }
 
   private warn() {

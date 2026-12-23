@@ -59,6 +59,8 @@ import { CustomerMilestoneService } from '../milestone/customer-milestone.servic
 import { QualityInspectionAttachmentService } from './quality-inspection-attachment.service';
 import { SystemSettingsService } from '../common/system-settings.service';
 
+type ApprovalDirectoryReads = Map<number, ReturnType<ApprovalRuntimeService['getProjectDirectory']>>;
+
 export interface CreateInspectionDto {
   projectId: number;
   epsNodeId: number;
@@ -432,6 +434,7 @@ export class QualityInspectionService {
       q?: string;
       status?: string;
     },
+    directoryReads: ApprovalDirectoryReads = new Map(),
   ) {
     const query = this.inspectionRepo
       .createQueryBuilder('i')
@@ -518,10 +521,10 @@ export class QualityInspectionService {
             .filter((id): id is number => typeof id === 'number'),
         ),
         unitIds.length
-          ? this.qualityUnitRepo.find({ where: { id: In(unitIds) } })
+          ? this.qualityUnitRepo.find({ where: { id: In(unitIds) }, select: { id: true, name: true } })
           : Promise.resolve([]),
         roomIds.length
-          ? this.qualityRoomRepo.find({ where: { id: In(roomIds) } })
+          ? this.qualityRoomRepo.find({ where: { id: In(roomIds) }, select: { id: true, name: true } })
           : Promise.resolve([]),
         relatedInspectionIds.length
           ? this.inspectionRepo.find({
@@ -530,7 +533,7 @@ export class QualityInspectionService {
             })
           : Promise.resolve([]),
         requestedByIds.length
-          ? this.userRepo.find({ where: { id: In(requestedByIds) } })
+          ? this.userRepo.find({ where: { id: In(requestedByIds) }, select: { id: true, username: true, displayName: true, designation: true } })
           : Promise.resolve([]),
       ]);
 
@@ -545,6 +548,8 @@ export class QualityInspectionService {
       inspections,
       viewerUserId,
       viewerIsAdmin,
+      false,
+      directoryReads,
     );
 
     const data = inspectionsWithWorkflow.map((inspection) => {
@@ -638,14 +643,18 @@ export class QualityInspectionService {
   }
 
   async getMyPendingInspections(projectId: number, userId: number) {
+    const directoryReads: ApprovalDirectoryReads = new Map();
     const inspections = (await this.getInspections(
       projectId,
       undefined,
       undefined,
       userId,
       false,
+      undefined,
+      directoryReads,
     )) as any[];
-    const userRoleIds = await this.getUserProjectRoleIds(projectId, userId);
+    const directory = await this.readApprovalDirectory(projectId, directoryReads);
+    const userRoleIds = directory.actors.find(actor => actor.userId === userId)?.projectRoleIds || [];
 
     return inspections.filter((inspection) => {
       if (
@@ -760,14 +769,19 @@ export class QualityInspectionService {
   }
 
   async getApprovalDashboard(projectId: number, userId: number) {
+    const directoryReads: ApprovalDirectoryReads = new Map();
     const inspections = (await this.getInspections(
       projectId,
       undefined,
       undefined,
       userId,
+      false,
+      undefined,
+      directoryReads,
     )) as any[];
-    const actorSnapshot = await this.getApproverSnapshot(projectId, userId);
-    const userRoleIds = await this.getUserProjectRoleIds(projectId, userId);
+    const directory = await this.readApprovalDirectory(projectId, directoryReads);
+    const actorSnapshot = await this.approvalRuntimeService.getSignerSnapshot(projectId, userId, directory.actors);
+    const userRoleIds = directory.actors.find(actor => actor.userId === userId)?.projectRoleIds || [];
 
     const canApproveInspection = (inspection: any) => {
       if (!inspection.workflowSummary?.pendingStep) return false;
@@ -1720,8 +1734,8 @@ export class QualityInspectionService {
   private buildCardGateSummary(
     activity: any,
     stages: any[],
-    pourCard: QualityPourCard | null,
-    prePourClearance: QualityPrePourClearanceCard | null,
+    pourCard: Pick<QualityPourCard, 'status'> | null,
+    prePourClearance: Pick<QualityPrePourClearanceCard, 'status'> | null,
     currentStage?: any | null,
   ) {
     const requiresPourCard = Boolean(activity?.requiresPourCard);
@@ -2605,8 +2619,11 @@ export class QualityInspectionService {
     return this.approvalRuntimeService.getSignerSnapshot(projectId, userId);
   }
 
-  private async getUserProjectRoleIds(projectId: number, userId: number) {
-    return this.approvalRuntimeService.getProjectRoleIds(projectId, userId);
+  private readApprovalDirectory(projectId: number, reads: ApprovalDirectoryReads) {
+    if (!reads.has(projectId)) {
+      reads.set(projectId, this.approvalRuntimeService.getProjectDirectory(projectId));
+    }
+    return reads.get(projectId)!;
   }
 
   private async loadInspectionWithDetails(id: number) {
@@ -3388,6 +3405,7 @@ export class QualityInspectionService {
     viewerUserId?: number,
     viewerIsAdmin: boolean = false,
     includeSignatureData: boolean = false,
+    directoryReads: ApprovalDirectoryReads = new Map(),
   ): Promise<(T & Record<string, any>)[]> {
     if (inspections.length === 0) return [];
 
@@ -3476,7 +3494,8 @@ export class QualityInspectionService {
     const repairCache = new Map();
     for (const run of runs) {
       const inspection = inspectionsById.get(run.inspectionId);
-      if (inspection) await this.inspectionWorkflowService.repairLegacyVendorAssignments(inspection, run, viewerUserId, repairCache);
+      if (inspection) await this.inspectionWorkflowService.repairLegacyVendorAssignments(inspection, run, viewerUserId, repairCache,
+        () => this.readApprovalDirectory(inspection.projectId, directoryReads));
     }
 
     if (!includeSignatureData) {
@@ -3590,9 +3609,11 @@ export class QualityInspectionService {
     const [pourCards, prePourClearanceCards] = await Promise.all([
       this.pourCardRepo.find({
         where: { inspectionId: In(inspectionIds) },
+        select: { inspectionId: true, status: true },
       }),
       this.prePourClearanceRepo.find({
         where: { inspectionId: In(inspectionIds) },
+        select: { inspectionId: true, status: true },
       }),
     ]);
     const pourCardByInspectionId = new Map(
@@ -3615,15 +3636,15 @@ export class QualityInspectionService {
 
     await Promise.all(
       projectIds.map(async (projectId) => {
-        const actors =
-          await this.approvalRuntimeService.getProjectActors(projectId);
+        const directory = await this.readApprovalDirectory(projectId, directoryReads);
+        const actors = directory.actors;
         actorMapByProject.set(
           projectId,
           new Map(actors.map((actor) => [actor.userId, actor])),
         );
         roleMapByProject.set(
           projectId,
-          await this.approvalRuntimeService.getProjectRoleNameMap(projectId),
+          new Map(directory.roles.map(role => [role.id, role.displayName])),
         );
         if (viewerUserId) {
           const viewer = actors.find(actor => actor.userId === viewerUserId);
@@ -3960,6 +3981,7 @@ export class QualityInspectionService {
 
       const nodes = await this.epsNodeRepo.find({
         where: { id: In(missingIds) },
+        select: { id: true, parentId: true, name: true, type: true },
       });
       if (nodes.length === 0) break;
 
