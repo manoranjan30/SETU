@@ -841,17 +841,48 @@ export class CpmService {
   }
 
   async getProjectSchedule(projectId: number) {
-    const activities = await this.activityRepo.find({
-      where: { projectId },
-      relations: ['schedule', 'wbsNode'],
-      order: { activityCode: 'ASC' },
+    return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const activities = await manager.find(Activity, {
+        where: { projectId },
+        relations: ['schedule', 'wbsNode'],
+        order: { activityCode: 'ASC' },
+      });
+      const { entities: relationships, raw } = await manager.getRepository(ActivityRelationship)
+        .createQueryBuilder('rel')
+        .leftJoin('rel.predecessor', 'predecessor')
+        .leftJoin('rel.successor', 'successor')
+        .addSelect('rel.id', 'edge_id')
+        .addSelect('predecessor.id', 'predecessor_id')
+        .addSelect('successor.id', 'successor_id')
+        .where('rel.projectId = :projectId', { projectId })
+        .getRawAndEntities();
+      // Keep the existing nested activity contract without hydrating the same
+      // activity columns again for each incoming/outgoing relationship.
+      const known = new Map<number, Activity>();
+      for (const activity of activities) {
+        const { schedule, wbsNode, ...base } = activity;
+        known.set(activity.id, base as Activity);
+      }
+      const ids = new Set<number>();
+      const edgeIds = new Map<number, [number | null, number | null]>();
+      for (const row of raw) {
+        const pair: [number | null, number | null] = [
+          row.predecessor_id == null ? null : Number(row.predecessor_id),
+          row.successor_id == null ? null : Number(row.successor_id),
+        ];
+        edgeIds.set(Number(row.edge_id), pair);
+        for (const id of pair) if (id !== null && !known.has(id)) ids.add(id);
+      }
+      if (ids.size) {
+        const additional = await manager.find(Activity, { where: { id: In([...ids]) } });
+        for (const activity of additional) known.set(activity.id, activity);
+      }
+      for (const edge of relationships) {
+        const [predecessor, successor] = edgeIds.get(edge.id) || [null, null];
+        edge.predecessor = (predecessor === null ? null : known.get(predecessor) ?? null) as Activity;
+        edge.successor = (successor === null ? null : known.get(successor) ?? null) as Activity;
+      }
+      return { activities, relationships };
     });
-
-    const relationships = await this.relationshipRepo.find({
-      where: { projectId },
-      relations: ['predecessor', 'successor'],
-    });
-
-    return { activities, relationships };
   }
 }

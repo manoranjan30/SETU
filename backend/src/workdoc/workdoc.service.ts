@@ -312,10 +312,30 @@ export class WorkDocService {
   // ===========================
 
   async getProjectWorkOrders(projectId: number) {
-    return this.woRepo.find({
-      where: { projectId },
-      relations: ['vendor', 'items'],
-      order: { woDate: 'DESC' },
+    return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const orders = await manager.find(WorkOrder, {
+        where: { projectId },
+        relations: ['vendor'],
+        order: { woDate: 'DESC' },
+      });
+      if (!orders.length) return orders;
+      const { entities, raw } = await manager.getRepository(WorkOrderItem).createQueryBuilder('item')
+        .innerJoin('item.workOrder', 'wo')
+        .addSelect('wo.id', 'parent_wo_id')
+        .addSelect('item.id', 'child_item_id')
+        .where('wo.projectId = :projectId', { projectId })
+        .getRawAndEntities();
+      const parentByItem = new Map(raw.map(row => [Number(row.child_item_id), Number(row.parent_wo_id)]));
+      const itemsByOrder = new Map<number, WorkOrderItem[]>();
+      for (const item of entities) {
+        const parent = parentByItem.get(item.id);
+        if (parent === undefined) continue;
+        const bucket = itemsByOrder.get(parent) || [];
+        bucket.push(item);
+        itemsByOrder.set(parent, bucket);
+      }
+      for (const order of orders) order.items = itemsByOrder.get(order.id) || [];
+      return orders;
     });
   }
 

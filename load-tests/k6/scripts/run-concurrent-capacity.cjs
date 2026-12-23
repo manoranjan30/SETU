@@ -48,7 +48,11 @@ function summarizeSamples(samples, start, end) {
     dbRamMaxMiB: max('db_ram_mib'), redisCpuMax: max('redis_cpu_pct'), redisRamMaxMiB: max('redis_ram_mib'),
     dbConnectionsMax: max('db_connections'), dbWaitingMax: max('db_waiting'),
     dbTempBytesDelta: change('db_temp_bytes'), dbDeadlocksDelta: change('db_deadlocks'),
-    observedRestarts: change('app_restarts'), restartMax: max('app_restarts') };
+    observedRestarts: change('app_restarts'), restartMax: max('app_restarts'),
+    eventLoopP95PeakMs: max('event_loop_p95_ms'), eventLoopP99PeakMs: max('event_loop_p99_ms'),
+    eventLoopMaxMs: max('event_loop_max_ms'), eventLoopUtilAvg: avg('event_loop_util_pct'),
+    poolPeakWaiting: max('pool_peak_waiting'), poolPeakBusy: max('pool_peak_busy'),
+    requestsInFlightPeak: max('peak_requests_in_flight') };
 }
 function endpoints(summary, vus) {
   return Object.keys(summary?.metrics || {}).filter(k => k.startsWith('api_duration{endpoint:')).map(k => {
@@ -93,7 +97,7 @@ async function health(base) {
     const r = await fetch(base + '/api/health', { signal: AbortSignal.timeout(5000), redirect: 'error' });
     const data = await r.json();
     return { ok: r.ok && data.status === 'ok' && data.checks?.database === 'ok', timestamp: data.timestamp,
-      uptimeSeconds: data.uptimeSeconds, latencyMs: data.latencyMs, cache: data.cache };
+      uptimeSeconds: data.uptimeSeconds, latencyMs: data.latencyMs, cache: data.cache, performance: data.performance };
   } catch { return { ok: false }; }
 }
 function runK6(k6, dir, variables) {
@@ -205,6 +209,8 @@ async function main() {
         p99Ms: metric(summary, 'api_duration', 'p(99)'), failurePct: failure == null ? null : round(failure * 100),
         cacheHits: hits, cacheMisses: misses, cacheHitPct: hits != null && misses != null && hits + misses > 0 ? round(100 * hits / (hits + misses)) : null,
         cacheErrors: delta(before, after, 'errors'), cacheInvalidations: delta(before, after, 'invalidations'),
+        cacheTimeouts: delta(before, after, 'timeouts'), coalescedReads: delta(before, after, 'coalesced'),
+        oversizedCacheValues: delta(before, after, 'oversized'),
         serverErrorPct: metric(summary, 'api_server_error', 'rate') == null ? null : round(100 * metric(summary, 'api_server_error', 'rate')),
         healthOk: after.ok, appRestartObserved: restart, ...summarizeSamples(readSamples(sampleFile), startedAt, endedAt),
         status: 'PASS' };

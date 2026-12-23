@@ -11,7 +11,9 @@ import {
   UseGuards,
   ParseIntPipe,
   Res,
+  Optional,
 } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CpmService } from './cpm.service';
 import { ScheduleImportService } from './schedule-import.service';
@@ -33,12 +35,14 @@ export class ScheduleController {
   constructor(
     private readonly cpmService: CpmService,
     private readonly importService: ScheduleImportService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   @Get()
   @Permissions('SCHEDULE.READ')
   async getSchedule(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.cpmService.getProjectSchedule(projectId);
+    const load = () => this.cpmService.getProjectSchedule(projectId);
+    return this.cache?.liveRead('schedule', projectId, load) ?? load();
   }
 
   @Post('calculate')

@@ -104,7 +104,8 @@ export class WorkDocController {
   @Get(':projectId/work-orders')
   @Permissions('WORKORDER.ORDER.READ')
   async getWorkOrders(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.workService.getProjectWorkOrders(projectId);
+    const load = () => this.workService.getProjectWorkOrders(projectId);
+    return this.cache?.liveRead('work-orders', projectId, load) ?? load();
   }
 
   @Get('work-orders/:woId')

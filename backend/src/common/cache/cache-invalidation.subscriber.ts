@@ -8,6 +8,8 @@ import { RedisCacheService } from './redis-cache.service';
 export function mayChangeReadModel(sql: string, command?: string): boolean {
   const text = sql.trim();
   if (/^INSERT\s+INTO\s+(?:"public"\.)?"?(?:audit_logs|notification_log)"?(?=\s|\()/i.test(text)) return false;
+  // Authentication tokens are always checked live and are not used by these read models.
+  if (/^(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:"public"\.)?"?(?:auth_refresh_token|auth_otp_challenges)"?(?=\s|\()/i.test(text)) return false;
   if (/^(?:START TRANSACTION|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|SET\s+TRANSACTION)\b/i.test(text)) return false;
   if (/^(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|ALTER|CREATE|DROP|CALL|DO|COPY)\b/i.test(text)) return true;
   if (/^WITH\b/i.test(text) && /\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(text)) return true;

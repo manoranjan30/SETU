@@ -18,6 +18,9 @@ describe('Committed cache invalidation', () => {
     expect(mayChangeReadModel('WITH tree AS (SELECT id FROM eps_node) SELECT * FROM tree')).toBe(false);
     expect(mayChangeReadModel('INSERT INTO "audit_logs" ("id") VALUES (1)', 'INSERT')).toBe(false);
     expect(mayChangeReadModel('INSERT INTO "audit_logs_extra" VALUES (1)', 'INSERT')).toBe(true);
+    expect(mayChangeReadModel('INSERT INTO "auth_refresh_token" VALUES (1)', 'INSERT')).toBe(false);
+    expect(mayChangeReadModel('UPDATE "auth_otp_challenges" SET x=1', 'UPDATE')).toBe(false);
+    expect(mayChangeReadModel('UPDATE "user" SET "isActive"=false', 'UPDATE')).toBe(true);
     expect(mayChangeReadModel('WITH changed AS (UPDATE x SET a=1 RETURNING *) SELECT * FROM changed')).toBe(true);
     expect(mayChangeReadModel('SELECT sync_finishing_planning_activity(1, 2, $1)')).toBe(true);
   });

@@ -1,6 +1,7 @@
 import 'dotenv/config'; // Load .env file before anything else
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { RuntimePerformanceService } from './common/runtime-performance.service';
 import {
   ExceptionFilter,
   Catch,
@@ -126,6 +127,19 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.setGlobalPrefix('api');
   app.enableCors();
+
+  const monitor = app.get(RuntimePerformanceService);
+  app.use((request: any, response: any, next: () => void) => {
+    if (request.path?.startsWith('/api/') && !request.path.startsWith('/api/health')) {
+      const done = monitor.begin();
+      if (done) {
+        const route = () => typeof request.route?.path === 'string' ? request.route.path : 'unmatched';
+        response.once('finish', () => done(request.method, route(), response.statusCode));
+        response.once('close', () => done(request.method, route(), response.writableFinished ? response.statusCode : 0));
+      }
+    }
+    next();
+  });
 
   app.use((request: any, _response: any, next: () => void) => {
     if (typeof request.url === 'string') {

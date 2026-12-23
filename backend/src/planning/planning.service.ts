@@ -963,9 +963,19 @@ export class PlanningService {
   async getProjectPlanningMatrix(
     projectId: number,
   ): Promise<BoqActivityPlan[]> {
-    return this.planRepo.find({
-      where: { projectId },
-      relations: ['boqItem', 'activity'],
+    return this.planRepo.manager.transaction('REPEATABLE READ', async (manager) => {
+      const plans = await manager.find(BoqActivityPlan, { where: { projectId } });
+      const boqIds = [...new Set(plans.map(plan => plan.boqItemId).filter(id => id != null))];
+      const activityIds = [...new Set(plans.map(plan => plan.activityId).filter(id => id != null))];
+      const items = boqIds.length ? await manager.find(BoqItem, { where: { id: In(boqIds) } }) : [];
+      const activities = activityIds.length ? await manager.find(Activity, { where: { id: In(activityIds) } }) : [];
+      const itemsById = new Map(items.map(item => [item.id, item]));
+      const activitiesById = new Map(activities.map(activity => [activity.id, activity]));
+      for (const plan of plans) {
+        plan.boqItem = itemsById.get(plan.boqItemId) ?? null!;
+        plan.activity = activitiesById.get(plan.activityId) ?? null!;
+      }
+      return plans;
     });
   }
 

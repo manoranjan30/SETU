@@ -495,7 +495,8 @@ export class PlanningController {
   @Get(':projectId/matrix')
   @Permissions('PLANNING.MATRIX.READ')
   async getMatrix(@Param('projectId') projectId: string) {
-    return this.planningService.getProjectPlanningMatrix(parseInt(projectId));
+    const load = () => this.planningService.getProjectPlanningMatrix(parseInt(projectId));
+    return this.cache?.liveRead('planning-matrix', projectId, load) ?? load();
   }
 
   @Get('mapper/boq/:projectId')
