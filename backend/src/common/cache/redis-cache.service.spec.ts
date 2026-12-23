@@ -73,7 +73,7 @@ describe('Redis read cache', () => {
     const two = service.remember('p', 'k', 30, load);
     await Promise.resolve();
     expect(load).toHaveBeenCalledTimes(1);
-    service.invalidate('p');
+    service.invalidateAll();
     done('old');
     expect(await Promise.all([one, two])).toEqual(['old', 'old']);
     expect(client.set).not.toHaveBeenCalled();
@@ -90,5 +90,23 @@ describe('Redis read cache', () => {
         throw new Error('db failed');
       }),
     ).rejects.toThrow('db failed');
+  });
+  it('isolates feature flags and project inputs and invalidates all read models', async () => {
+    const previous = process.env.REDIS_CACHE_PLANNING;
+    try {
+      const { service, client } = setup();
+      process.env.REDIS_CACHE_PLANNING = 'false';
+      expect(await service.read('planning', 'stats', 1, 15, async () => 'live')).toBe('live');
+      expect(client.get).not.toHaveBeenCalled();
+      process.env.REDIS_CACHE_PLANNING = 'true';
+      expect(await service.read('planning', 'stats', 1, 15, async () => 'old')).toBe('old');
+      expect(await service.read('planning', 'stats', 2, 15, async () => 'other')).toBe('other');
+      service.invalidateAll();
+      expect(await service.read('planning', 'stats', 1, 15, async () => 'new')).toBe('new');
+      expect(service.getStatus().invalidations).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.REDIS_CACHE_PLANNING;
+      else process.env.REDIS_CACHE_PLANNING = previous;
+    }
   });
 });

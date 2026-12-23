@@ -11,12 +11,14 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFile,
+  Optional,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { QualityService } from './quality.service';
 import { QualityStructureService } from './quality-structure.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { Permissions } from '../auth/permissions.decorator';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
@@ -40,6 +42,7 @@ export class QualityController {
   constructor(
     private readonly qualityService: QualityService,
     private readonly structureService: QualityStructureService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   @Get('batch-slip-config')
@@ -85,7 +88,8 @@ export class QualityController {
   @Get(':projectId/summary')
   @Permissions('QUALITY.DASHBOARD.READ')
   getSummary(@Param('projectId') projectId: number) {
-    return this.qualityService.getSummary(projectId);
+    const load = () => this.qualityService.getSummary(projectId);
+    return this.cache?.read('quality', 'summary', projectId, 15, load) ?? load();
   }
 
   // Inspections

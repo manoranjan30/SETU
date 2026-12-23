@@ -11,12 +11,14 @@ import {
   Res,
   UseGuards,
   ValidationPipe,
+  Optional,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ProjectContextGuard } from '../projects/guards/project-context.guard';
 import { ProjectAssignmentGuard } from '../projects/guards/project-assignment.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { Permissions } from '../auth/permissions.decorator';
 import { SnagService } from './snag.service';
 import {
@@ -52,7 +54,7 @@ import {
   PermissionsGuard,
 )
 export class SnagController {
-  constructor(private readonly service: SnagService) {}
+  constructor(private readonly service: SnagService, @Optional() private readonly cache?: RedisCacheService) {}
 
   @Get(':projectId/config/process-steps')
   @Permissions('QUALITY.SNAG_CONFIG.READ', 'QUALITY.SNAG.READ')
@@ -193,7 +195,8 @@ export class SnagController {
   @Get(':projectId/analytics')
   @Permissions('QUALITY.SNAG.READ')
   getAnalytics(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.service.getProjectAnalytics(projectId);
+    const load = () => this.service.getProjectAnalytics(projectId);
+    return this.cache?.read('snag', 'analytics', projectId, 15, load) ?? load();
   }
 
   @Get(':projectId/vendors')

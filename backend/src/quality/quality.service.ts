@@ -239,15 +239,18 @@ export class QualityService {
     // Summary data for the overview dashboard
     const inspections = await this.inspectionRepo.find({
       where: { projectId },
+      select: { status: true },
     });
     const materialTests = await this.materialRepo.find({
       where: { projectId },
+      select: { result: true },
     });
     const observationsNcr = await this.observationNcrRepo.find({
       where: { projectId },
+      select: { type: true, status: true },
     });
-    const checklists = await this.checklistRepo.find({ where: { projectId } });
-    const defaults = await this.itemRepo.find({ where: { projectId } });
+    const checklistsCount = await this.checklistRepo.count({ where: { projectId } });
+    const defaults = await this.itemRepo.find({ where: { projectId }, select: { type: true, status: true } });
 
     const openNcr = observationsNcr.filter(
       (o) => o.type === 'NCR' && o.status === 'Open',
@@ -282,7 +285,7 @@ export class QualityService {
         (s) => s.type === QualityType.SNAG && s.status !== QualityStatus.CLOSED,
       ).length,
       totalInspections: inspections.length,
-      checklistsCount: checklists.length,
+      checklistsCount,
     };
   }
 

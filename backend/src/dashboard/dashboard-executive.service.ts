@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Optional,
 } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { EpsNode, EpsNodeType } from '../eps/eps.entity';
@@ -338,6 +340,7 @@ export class DashboardExecutiveService {
     private readonly drawingRepo: Repository<DrawingRegister>,
     @InjectRepository(WorkOrder)
     private readonly workOrderRepo: Repository<WorkOrder>,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   async listCompanies(user: any) {
@@ -371,7 +374,7 @@ export class DashboardExecutiveService {
 
   async getEnterpriseSummary(user: any, dateFrom?: string, dateTo?: string) {
     const scope = await this.getScopeHierarchy(user);
-    return this.buildSummary(
+    return this.buildCachedSummary(
       scope,
       'enterprise',
       scope.projectIds,
@@ -394,7 +397,7 @@ export class DashboardExecutiveService {
       throw new ForbiddenException('You do not have access to this company');
     }
 
-    return this.buildSummary(
+    return this.buildCachedSummary(
       scope,
       'company',
       projectIds,
@@ -421,7 +424,7 @@ export class DashboardExecutiveService {
         ? { id: project.companyId, name: project.companyName }
         : null;
 
-    return this.buildSummary(
+    return this.buildCachedSummary(
       scope,
       'project',
       [projectId],
@@ -432,7 +435,7 @@ export class DashboardExecutiveService {
   }
 
   private async getScopeHierarchy(user: any): Promise<ScopeHierarchy> {
-    const allNodes = await this.epsRepo.find();
+    const allNodes = await this.epsRepo.find({ select: { id: true, name: true, type: true, parentId: true } });
     const nodeMap = new Map(allNodes.map((node) => [node.id, node]));
     const isAdmin = this.isAdminUser(user);
     const candidateProjectIds = isAdmin
@@ -588,6 +591,18 @@ export class DashboardExecutiveService {
       typeof role === 'string' ? role.toLowerCase() : role?.name?.toLowerCase(),
     );
     return roles.includes('admin') || String(user?.role || '').toLowerCase() === 'admin';
+  }
+
+  private buildCachedSummary(
+    scope: ScopeHierarchy,
+    mode: ExecutiveMode,
+    selectedProjectIds: number[],
+    window: DateWindow,
+    company: ScopeCompany | null,
+    project: ScopeProject | null,
+  ) {
+    const load = () => this.buildSummary(scope, mode, selectedProjectIds, window, company, project);
+    return this.cache?.read('dashboard', 'executive', [mode, selectedProjectIds, scope.projects, scope.companies, window, company, project, new Date().toDateString()], 15, load) ?? load();
   }
 
   private async buildSummary(

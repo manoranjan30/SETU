@@ -2,6 +2,8 @@
 
 [Rollout plan](redis-postgresql-rollout.md) | [Backup and recovery](automated-backup-guide.md)
 
+For the next deployment after the pilot is active, use [Redis expansion and PostgreSQL tuning](redis-postgresql-expansion.md).
+
 The optional Redis infrastructure and two reference-data caches are implemented locally. No staging server changes have been made. Complete the encrypted backup and isolated restore gate first.
 
 ## What is enabled

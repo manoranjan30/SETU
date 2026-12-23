@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { EpsNode, EpsNodeType } from '../eps/eps.entity';
 import { QualityFloorStructure } from '../quality/entities/quality-floor-structure.entity';
@@ -14,7 +15,7 @@ import { registerExcel, registerPdf, type RegisterSnapshot } from '../common/pro
 
 @Injectable()
 export class FinishingService {
-  constructor(private db: DataSource, private assignments: ProjectAssignmentService) {}
+  constructor(private db: DataSource, private assignments: ProjectAssignmentService, @Optional() private readonly cache?: RedisCacheService) {}
 
   private admin(user: any) { return !user.isTempUser && user.roles?.includes('Admin'); }
 
@@ -79,7 +80,7 @@ export class FinishingService {
     return manager.find(FinishingActivity, { where: { projectId }, order: { sequence: 'ASC', id: 'ASC' } });
   }
 
-  private async options(projectId: number, full: boolean) {
+  private async options(projectId: number, full: boolean, cacheSchedule = false) {
     const orders = await this.db.manager.find(WorkOrder, { where: { projectId }, relations: ['vendor'] });
     const vendors = [...new Map(orders.filter((o) => o.vendor).map((o) => [o.vendor.id, { id: o.vendor.id, name: o.vendor.name }])).values()];
     if (!full) return { vendors, engineers: [], schedule: [] };
@@ -88,11 +89,12 @@ export class FinishingService {
       FROM "user" u JOIN user_project_assignment a ON a.user_id = u.id
       WHERE a.project_id = $1 AND a.status = 'ACTIVE' AND u."isActive" = true AND u."isTempUser" = false ORDER BY name
     `, [projectId]);
-    const schedule = await this.db.manager.find(Activity, { where: { projectId }, select: { id: true, activityName: true, activityCode: true }, order: { activityName: 'ASC' } });
+    const load = () => this.db.manager.find(Activity, { where: { projectId }, select: { id: true, activityName: true, activityCode: true }, order: { activityName: 'ASC' } });
+    const schedule = await (cacheSchedule ? this.cache?.read('finishing', 'schedule-options', projectId, 30, load) ?? load() : load());
     return { vendors, engineers, schedule };
   }
 
-  async board(projectId: number, user: any) {
+  async board(projectId: number, user: any, cacheSchedule = false) {
     const context = await this.context(projectId, user, 'EXECUTION.FINISHING.READ');
     const all = await this.activities(projectId);
     const activities = all.filter((a) => !user.isTempUser || a.vendorId === user.vendorContext.vendorId);
@@ -102,7 +104,7 @@ export class FinishingService {
       const activity = valid.get(p.activityId);
       return activity && locations.has(activity.scope + ':' + p.targetId);
     });
-    const options = await this.options(projectId, context.full && !user.isTempUser);
+    const options = await this.options(projectId, context.full && !user.isTempUser, cacheSchedule);
     if (user.isTempUser) options.vendors = options.vendors.filter((v) => v.id === user.vendorContext.vendorId);
     const targetSchedule = (await this.db.manager.findBy(FinishingTargetSchedule, { projectId })).filter(p => {
       const a = valid.get(p.activityId);

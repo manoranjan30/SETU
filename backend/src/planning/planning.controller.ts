@@ -15,6 +15,7 @@ import {
   Query,
   UseGuards,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PlanningService } from './planning.service';
 import { WoAiMappingService } from './wo-ai-mapping.service';
@@ -29,6 +30,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ProjectContextGuard } from '../projects/guards/project-context.guard';
 import { ProjectAssignmentGuard } from '../projects/guards/project-assignment.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
+import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { Permissions } from '../auth/permissions.decorator';
 import { Auditable } from '../audit/auditable.decorator';
 import { ReleaseStrategyService } from './release-strategy.service';
@@ -71,6 +73,7 @@ export class PlanningController {
     private readonly issueTrackerService: IssueTrackerService,
     private readonly smartDistributeService: SmartDistributeService,
     private readonly woAi:WoAiMappingService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ── Tower Lens — 3D progress visualization ────────────────────────────────
@@ -82,7 +85,8 @@ export class PlanningController {
   async getTowerProgress(
     @Param('projectId', ParseIntPipe) projectId: number,
   ) {
-    return this.towerProgressService.getTowerProgress(projectId);
+    const load = () => this.towerProgressService.getTowerProgress(projectId);
+    return this.cache?.read('planning', 'tower-progress', [projectId, new Date().toDateString()], 15, load) ?? load();
   }
 
   @Get(':projectId/release-strategies')
@@ -503,7 +507,8 @@ export class PlanningController {
   @Get(':projectId/stats')
   @Permissions('PLANNING.MATRIX.READ')
   async getStats(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.planningService.getPlanningStats(projectId);
+    const load = () => this.planningService.getPlanningStats(projectId);
+    return this.cache?.read('planning', 'stats', projectId, 15, load) ?? load();
   }
 
   @Get(':projectId/unlinked-activities')
@@ -517,13 +522,15 @@ export class PlanningController {
   @Get(':projectId/gap-analysis')
   @Permissions('PLANNING.ANALYSIS.READ')
   async getGapAnalysis(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.planningService.getGapAnalysis(projectId);
+    const load = () => this.planningService.getGapAnalysis(projectId);
+    return this.cache?.read('planning', 'gap-analysis', projectId, 15, load) ?? load();
   }
 
   @Get(':projectId/schedule-tree')
   @Permissions('PLANNING.MATRIX.READ')
   async getScheduleTreeForProject(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.planningService.getScheduleTreeForProject(projectId);
+    const load = () => this.planningService.getScheduleTreeForProject(projectId);
+    return this.cache?.read('planning', 'schedule-tree', projectId, 30, load) ?? load();
   }
 
   @Get(':projectId/execution-ready')

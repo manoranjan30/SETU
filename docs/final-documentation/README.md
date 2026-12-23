@@ -83,6 +83,7 @@ This folder is the final navigation point for SETU system documentation. Each pa
 | [Automated Backup Guide](07-operations/automated-backup-guide.md) | Linux backup, integrity verification, isolated restoration scripts and scheduling. |
 | [Redis and PostgreSQL Rollout](07-operations/redis-postgresql-rollout.md) | Phased performance optimization, project isolation, load testing and rollback gates. |
 | [Redis Pilot Deployment](07-operations/redis-pilot-deployment.md) | Optional private Redis cache, feature flags, verification and rollback. |
+| [Redis and PostgreSQL Expansion](07-operations/redis-postgresql-expansion.md) | Expanded module caches, existing-volume database tuning and maintenance commands. |
 | [Server Deployment](07-operations/server-deployment.md) | Docker Compose deployment flow. |
 | [Troubleshooting](07-operations/troubleshooting.md) | Common production checks. |
 

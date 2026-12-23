@@ -15,7 +15,7 @@ export class FinishingController {
   @Get()
   @Permissions('EXECUTION.FINISHING.READ')
   board(@Param('projectId', ParseIntPipe) project: number, @Request() req: any) {
-    return this.service.board(project, req.user);
+    return this.service.board(project, req.user, true);
   }
   @Get('reports/:format')
   @Permissions('EXECUTION.FINISHING.READ')
