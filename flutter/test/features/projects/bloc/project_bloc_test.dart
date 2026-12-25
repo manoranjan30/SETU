@@ -78,4 +78,42 @@ void main() {
       isA<ProjectError>(),
     ],
   );
+
+  // ── 4. Regression (1.0.8): server OK but local DB locked ───────────────────
+  // Saving the offline copy failed with "database is locked" and the app
+  // showed "No projects assigned". The server list must still be shown.
+
+  blocTest<ProjectBloc, ProjectState>(
+    'LoadProjects still emits ProjectsLoaded when the offline cache write fails',
+    build: () {
+      when(mockApi.getMyProjects()).thenAnswer((_) async => [
+            {'id': 10, 'name': 'Purva Bliss', 'type': 'PROJECT', 'parentId': null},
+          ]);
+      when(mockDb.batch(any)).thenThrow(
+          Exception('SqliteException(5): database is locked'));
+      return buildBloc();
+    },
+    act: (bloc) => bloc.add(LoadProjects()),
+    expect: () => [
+      isA<ProjectLoading>(),
+      isA<ProjectsLoaded>()
+          .having((s) => s.projects.single.id, 'project id', 10),
+    ],
+  );
+
+  // ── 5. A failed load is an error with a reason, never "no projects" ────────
+
+  blocTest<ProjectBloc, ProjectState>(
+    'LoadProjects error message does not claim the user has no projects',
+    build: () {
+      when(mockApi.getMyProjects()).thenThrow(Exception('no network'));
+      return buildBloc();
+    },
+    act: (bloc) => bloc.add(LoadProjects()),
+    expect: () => [
+      isA<ProjectLoading>(),
+      isA<ProjectError>().having(
+          (s) => s.message.toLowerCase(), 'message', isNot(contains('no projects'))),
+    ],
+  );
 }

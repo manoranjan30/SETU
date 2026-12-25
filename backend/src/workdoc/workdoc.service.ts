@@ -6,6 +6,12 @@ import {
 import { HttpService } from '@nestjs/axios';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
+import { getWoProjectTree } from '../planning/wo-project-tree';
+import {
+  AssignmentStatus,
+  ProjectScopeType,
+  UserProjectAssignment,
+} from '../projects/entities/user-project-assignment.entity';
 
 import { WorkOrder } from './entities/work-order.entity';
 import { WorkOrderItem } from './entities/work-order-item.entity';
@@ -1710,7 +1716,10 @@ export class WorkDocService {
   // WO Items for Activity (grouped by vendor)
   // ===========================
 
-  async getWoItemsForMapper(projectId: number) {
+  async getWoItemsForMapper(
+    projectId: number,
+    viewer: { id: number; roles?: string[]; isTempUser?: boolean },
+  ) {
     // 1. Fetch all WO items with full relations
     const items = await this.woItemRepo
       .createQueryBuilder('woItem')
@@ -1725,14 +1734,33 @@ export class WorkDocService {
       })
       .getMany();
 
-    // 2. Fetch linked activity plans for this project
+    if (!items.length) return [];
+    // AI links belong to the activity's EPS node, not necessarily the WO root.
+    const manager = this.dataSource.manager;
+    const fullScope = !viewer.isTempUser && (
+      viewer.roles?.includes('Admin') ||
+      await manager.existsBy(UserProjectAssignment, {
+        project: { id: projectId },
+        user: { id: viewer.id },
+        status: AssignmentStatus.ACTIVE,
+        scopeType: ProjectScopeType.FULL,
+      })
+    );
+    const scopeIds = fullScope
+      ? (await getWoProjectTree(manager, projectId)).map(node => node.id)
+      : [projectId];
+    const orderByItem = new Map(items.map(item => [item.id, item.workOrder.id]));
     const plans = await this.planRepo.find({
-      where: { projectId },
+      where: {
+        projectId: In(scopeIds),
+        workOrderId: In([...new Set(orderByItem.values())]),
+      },
       relations: ['activity'],
     });
     // Map: workOrderItemId -> { activityId, activityName }[]
     const woItemPlanMap = new Map<number, { activityId: number; activityName: string }[]>();
     for (const plan of plans) {
+      if (orderByItem.get(plan.workOrderItemId) !== plan.workOrderId) continue;
       const arr = woItemPlanMap.get(plan.workOrderItemId) || [];
       arr.push({ activityId: plan.activityId, activityName: plan.activity?.activityName || `Activity #${plan.activityId}` });
       woItemPlanMap.set(plan.workOrderItemId, arr);

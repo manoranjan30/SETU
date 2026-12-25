@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   BadRequestException,
   Optional,
+  Req,
 } from '@nestjs/common';
 import { RedisCacheService } from '../common/cache/redis-cache.service';
 import { WorkDocService } from './workdoc.service';
@@ -172,8 +173,11 @@ export class WorkDocController {
 
   @Get('mapper/wo-items/:projectId')
   @Permissions('PLANNING.MATRIX.READ')
-  async getMapperWoItems(@Param('projectId', ParseIntPipe) projectId: number) {
-    return this.workService.getWoItemsForMapper(projectId);
+  async getMapperWoItems(
+    @Param('projectId', ParseIntPipe) projectId: number,
+    @Req() request: { user: { id: number; roles?: string[]; isTempUser?: boolean } },
+  ) {
+    return this.workService.getWoItemsForMapper(projectId, request.user);
   }
 
   @Get(':projectId/available-boq-qty')
