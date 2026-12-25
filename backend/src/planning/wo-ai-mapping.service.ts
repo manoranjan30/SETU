@@ -14,6 +14,7 @@ import {
   effectiveOutputLimit,
 } from '../ai-insights/ai-job-config.service';
 import { EpsNode } from '../eps/eps.entity';
+import { getWoProjectTree } from './wo-project-tree';
 import { Activity } from '../wbs/entities/activity.entity';
 import { WbsNode } from '../wbs/entities/wbs.entity';
 import { WorkOrderItem } from '../workdoc/entities/work-order-item.entity';
@@ -166,10 +167,7 @@ export class WoAiMappingService {
   }
 
   private async context(projectId: number, m: EntityManager = this.db.manager) {
-    const nodes: EpsNode[] = await m.query(
-      `WITH RECURSIVE tree AS (SELECT id,name,type,"parentId" FROM eps_node WHERE id=$1 UNION ALL SELECT n.id,n.name,n.type,n."parentId" FROM eps_node n JOIN tree t ON n."parentId"=t.id) SELECT * FROM tree`,
-      [projectId],
-    );
+    const nodes = await getWoProjectTree(m, projectId);
     const byNode = new Map(nodes.map((n) => [n.id, n]));
     const ancestry = (id: number) => {
       const out: EpsNode[] = [];

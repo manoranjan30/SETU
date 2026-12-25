@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
+import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 
 // ==================== EVENTS ====================
@@ -255,31 +256,63 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
   ) async {
     emit(ProjectLoading());
 
+    // 1. Server. Kept separate from local storage: a failure to *save* the
+    //    offline copy must never hide a list the server just returned (1.0.8
+    //    showed "No projects assigned" because the cache write hit a locked
+    //    database and the whole load was treated as failed).
+    List<Project>? projects;
+    Object? apiError;
     try {
       // GET /eps returns a FLAT list of all accessible EPS nodes.
       // Build the hierarchy client-side and surface only PROJECT-type nodes.
       final response = await _apiClient.getMyProjects();
-      final projects = _buildProjectsFromFlatList(response);
-
-      // Cache projects for offline use
-      await _cacheProjects(projects);
-
-      emit(ProjectsLoaded(projects));
+      projects = _buildProjectsFromFlatList(response);
+      CrashReporter.instance.breadcrumb(
+          'Projects: server ok (${response.length} nodes, ${projects.length} projects)');
     } catch (e) {
-      // Try to load from cache. If the cache query itself fails (e.g. in a
-      // test environment where Drift has no real SQLite backend), catch that
-      // secondary exception and emit ProjectError rather than rethrowing.
-      try {
-        final cachedProjects = await _loadCachedProjects();
-        if (cachedProjects.isNotEmpty) {
-          emit(ProjectsLoaded(cachedProjects));
-        } else {
-          emit(ProjectError(e.toString()));
-        }
-      } catch (_) {
-        emit(ProjectError(e.toString()));
-      }
+      // Breadcrumb only — being offline on site is normal, not a bug.
+      apiError = e;
+      CrashReporter.instance.breadcrumb('Projects: server failed (${e.runtimeType})');
     }
+
+    if (projects != null) {
+      emit(ProjectsLoaded(projects));
+      // 2. Offline copy — best effort, after the list is already on screen.
+      try {
+        await _cacheProjects(projects);
+      } catch (e, st) {
+        CrashReporter.instance.recordError(e, st, context: 'cache projects (local db)');
+      }
+      return;
+    }
+
+    // 3. Server unavailable → last saved list on this phone.
+    try {
+      final cachedProjects = await _loadCachedProjects();
+      if (cachedProjects.isNotEmpty) {
+        emit(ProjectsLoaded(cachedProjects));
+        return;
+      }
+      emit(ProjectError(_describeLoadError(apiError)));
+    } catch (e, st) {
+      CrashReporter.instance.recordError(e, st, context: 'load projects (local db)');
+      emit(ProjectError(_describeLoadError(apiError, localFailed: true)));
+    }
+  }
+
+  /// Short, user-facing reason for a failed project load. Never says "no
+  /// projects" — that is reserved for a successful, empty server answer.
+  static String _describeLoadError(Object? apiError, {bool localFailed = false}) {
+    final raw = apiError?.toString() ?? '';
+    if (raw.contains('401') || raw.contains('403')) {
+      return 'Your session could not be verified. Please retry or sign in again.';
+    }
+    final base = apiError == null
+        ? 'Could not load projects.'
+        : 'Could not reach the server to load your projects.';
+    return localFailed
+        ? '$base The offline copy on this phone could not be read either. Please retry.'
+        : '$base Please check the connection and retry.';
   }
 
   /// Builds the full EPS tree for a single project, starting from the flat
@@ -321,7 +354,13 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
       );
       final project = Project.fromJson(projectWithChildren);
 
-      await _cacheProjects([project]);
+      // Offline copy is best effort — a busy/locked local DB must not turn a
+      // successful server load into the offline fallback.
+      try {
+        await _cacheProjects([project]);
+      } catch (e, st) {
+        CrashReporter.instance.recordError(e, st, context: 'cache project tree (local db)');
+      }
 
       // Activities are loaded on-demand when the user navigates to a specific
       // EPS node (see _onNavigateToNode). Start with an empty index here.
@@ -347,8 +386,13 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
         activityIndexByEpsNode: activityIndex,
       ));
     } catch (e) {
-      // Try to load from cache
-      final cachedState = await _loadCachedHierarchy(event.projectId);
+      // Try to load from cache (guarded: the local DB can fail too).
+      EpsExplorerState? cachedState;
+      try {
+        cachedState = await _loadCachedHierarchy(event.projectId);
+      } catch (dbErr, st) {
+        CrashReporter.instance.recordError(dbErr, st, context: 'load project tree (local db)');
+      }
       if (cachedState != null) {
         emit(cachedState.copyWith(isOffline: true));
       } else {

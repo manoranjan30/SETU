@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show IsolateNameServer;
 import 'package:drift/drift.dart';
+import 'package:drift/isolate.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 
 part 'app_database.g.dart';
 
@@ -43,6 +46,12 @@ class AppDatabase extends _$AppDatabase {
   @override
   MigrationStrategy get migration {
     return MigrationStrategy(
+      // Diagnostic trail: confirms the local DB opened (and from which
+      // schema) — shows up in crash/diagnostic reports.
+      beforeOpen: (details) async {
+        CrashReporter.instance.breadcrumb(
+            'DB: opened v${details.versionNow} (was ${details.versionBefore ?? 'new'})');
+      },
       // Fresh install: create all tables and indexes in one shot.
       onCreate: (Migrator m) async {
         await m.createAll();
@@ -699,12 +708,59 @@ class AppDatabase extends _$AppDatabase {
 /// [NativeDatabase.createInBackground] spawns a dedicated isolate for all
 /// database I/O, keeping the main UI thread responsive even during large
 /// batch inserts.
-LazyDatabase _openConnection() {
-  return LazyDatabase(() async {
+///
+/// **One connection per process (fixes "database is locked", 1.0.8).**
+/// Android can start a new Flutter engine in a process that is still alive
+/// (activity closed and reopened, app restored from recents). The new engine
+/// runs `main()` again; the previous engine's drift isolate can still be
+/// running and holding the file. Opening a *second* SQLite connection then
+/// fails on the very first statement (`PRAGMA user_version`) with
+/// SQLITE_BUSY. So the drift isolate registers its port with the
+/// process-wide [IsolateNameServer]; a later engine connects to that same
+/// isolate instead of opening the file again. Stale ports (isolate gone) are
+/// detected by a short connect timeout and replaced.
+DatabaseConnection _openConnection() {
+  return DatabaseConnection.delayed(Future(() async {
+    final existing = IsolateNameServer.lookupPortByName(_dbPortName);
+    if (existing != null) {
+      try {
+        // serialize: null → drift detects whether this port belongs to
+        // another engine (needs serialised messages) or the same one.
+        return await DriftIsolate.fromConnectPort(existing).connect(
+            connectTimeout: const Duration(seconds: 3));
+      } catch (_) {
+        // The isolate behind the port is gone — open a fresh one below.
+        IsolateNameServer.removePortNameMapping(_dbPortName);
+      }
+    }
+
     final dbFolder = await getApplicationDocumentsDirectory();
-    final file = File(p.join(dbFolder.path, 'setu_mobile.db'));
-    return NativeDatabase.createInBackground(file);
-  });
+    final path = p.join(dbFolder.path, 'setu_mobile.db');
+    final isolate = await DriftIsolate.spawn(() => _openNative(path));
+    IsolateNameServer.removePortNameMapping(_dbPortName);
+    IsolateNameServer.registerPortWithName(isolate.connectPort, _dbPortName);
+    return isolate.connect();
+  }));
+}
+
+const _dbPortName = 'setu_mobile_drift_db';
+
+/// Runs inside the drift isolate. Must stay top-level (sent across isolates).
+QueryExecutor _openNative(String path) =>
+    NativeDatabase(File(path), setup: _configureSqlite);
+
+/// Applied to the raw connection before drift's first statement.
+///
+/// - `busy_timeout`: wait (up to 8 s) for a lock held by another connection
+///   — e.g. a background sync mid-write — instead of failing instantly.
+/// - WAL: readers no longer block on a writer and vice versa; also more
+///   robust if the process is killed mid-write. Persistent per file; if it
+///   cannot be switched right now (file busy) the old mode keeps working.
+void _configureSqlite(dynamic db) {
+  db.execute('PRAGMA busy_timeout = 8000;');
+  try {
+    db.execute('PRAGMA journal_mode = WAL;');
+  } catch (_) {}
 }
 
 // ==================== TABLE DEFINITIONS ====================

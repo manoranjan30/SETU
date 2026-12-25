@@ -233,19 +233,13 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
           ),
           // ── Project list (BlocConsumer handles load / error / loaded) ──────
           Expanded(
-            child: BlocConsumer<ProjectBloc, ProjectState>(
-              // Show a floating error snack when the project load fails
-              listener: (context, state) {
-                if (state is ProjectError) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(state.message),
-                      backgroundColor: AppColors.error,
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                }
-              },
+            child: BlocBuilder<ProjectBloc, ProjectState>(
+              // Explorer states (drilled into a project) keep the list as is.
+              buildWhen: (_, s) =>
+                  s is ProjectInitial ||
+                  s is ProjectLoading ||
+                  s is ProjectsLoaded ||
+                  s is ProjectError,
               builder: (context, state) {
                 // Show shimmer skeleton while the first load is in-flight
                 if (state is ProjectLoading) {
@@ -260,8 +254,13 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
                   return _buildProjectsList(state.projects);
                 }
 
-                // Fallback: empty state (covers initial / error states)
-                return _buildEmptyState();
+                // A failed load is NOT "no projects" — show why, with retry.
+                if (state is ProjectError) {
+                  return _buildErrorState(state.message);
+                }
+
+                // Initial (before the first load event lands).
+                return _buildLoadingShimmer();
               },
             ),
           ),
@@ -270,7 +269,59 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
     );
   }
 
-  /// Shown when the user has no assigned projects or the load returned empty.
+  /// Shown when the project list could not be loaded (server unreachable and
+  /// no usable offline copy). Pull-to-refresh or Retry re-runs the load.
+  Widget _buildErrorState(String message) {
+    return RefreshIndicator(
+      onRefresh: () async => context.read<ProjectBloc>().add(LoadProjects()),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(32),
+        children: [
+          const SizedBox(height: 80),
+          Center(
+            child: Container(
+              width: 80,
+              height: 80,
+              decoration: BoxDecoration(
+                color: AppColors.error.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Icon(Icons.cloud_off_outlined,
+                  size: 40, color: AppColors.error),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            'Projects could not be loaded',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: AppColors.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+          ),
+          const SizedBox(height: 20),
+          Center(
+            child: FilledButton.icon(
+              onPressed: () => context.read<ProjectBloc>().add(LoadProjects()),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Retry'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Shown only when the server confirmed the user has no assigned projects.
   Widget _buildEmptyState() {
     return Center(
       child: Padding(

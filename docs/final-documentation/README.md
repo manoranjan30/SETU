@@ -76,6 +76,7 @@ This folder is the final navigation point for SETU system documentation. Each pa
 | Document | Purpose |
 | --- | --- |
 | [Mobile API Contract](06-mobile-handoff/mobile-api-contract.md) | Shared API expectations for the mobile app. |
+| [Flutter Redis and SQLite Handoff](06-mobile-handoff/mobile-redis-sqlite-handoff.md) | Server cache behavior and project-list recovery for an on-device database lock. |
 | [Mobile Quality Handoff](06-mobile-handoff/mobile-quality-handoff.md) | Quality workflows for mobile developers. |
 | [Mobile Snag De-snag Handoff](06-mobile-handoff/mobile-snag-desnag-handoff.md) | Snag stage and verifier-level handoff. |
 | [Mobile Pour Card Handoff](06-mobile-handoff/mobile-pour-card-handoff.md) | Pour card and pre-pour clearance handoff. |
