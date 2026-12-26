@@ -19,6 +19,7 @@ import { Activity, ActivityStatus } from '../wbs/entities/activity.entity';
 import { ActivityRelationship } from '../wbs/entities/activity-relationship.entity';
 import { WorkOrderItem } from '../workdoc/entities/work-order-item.entity';
 import { WoActivityPlan } from './entities/wo-activity-plan.entity';
+import { getWoProjectTree } from './wo-project-tree';
 import { RecoveryPlan } from './entities/recovery-plan.entity';
 import {
   QuantityProgressRecord,
@@ -3137,21 +3138,23 @@ export class PlanningService {
   ): Promise<any[]> {
     const rootId = wbsNodeId || projectId;
 
-    // Recursive fetch
-    const getDescendantIds = async (parentId: number): Promise<number[]> => {
-      const children = await this.epsRepo.find({
-        select: ['id'],
-        where: { parentId },
-      });
-      let ids = children.map((c) => c.id);
-      for (const child of children) {
-        ids = [...ids, ...(await getDescendantIds(child.id))];
+    const nodes = await getWoProjectTree(this.activityRepo.manager, projectId);
+    const parents = new Map(nodes.map(node => [node.id, node.parentId]));
+    if (!parents.has(rootId)) return [];
+    const targetIds = [rootId];
+    const targets = new Set(targetIds);
+    for (const id of targetIds) {
+      for (const node of nodes) {
+        if (node.parentId === id && !targets.has(node.id)) {
+          targets.add(node.id);
+          targetIds.push(node.id);
+        }
       }
-      return ids;
-    };
-
-    const descendants = await getDescendantIds(rootId);
-    const targetIds = [rootId, ...descendants];
+    }
+    const ancestors = new Set<number>();
+    for (let id = rootId; parents.has(id) && !ancestors.has(id); id = parents.get(id)!) {
+      ancestors.add(id);
+    }
 
     // Log for debugging
     console.log(
@@ -3164,7 +3167,19 @@ export class PlanningService {
 
     const query = this.activityRepo
       .createQueryBuilder('activity')
-      .leftJoin('wo_activity_plan', 'plan', 'plan.activity_id = activity.id')
+      .leftJoin(Activity, 'master', 'master.id = activity.masterActivityId AND master.projectId IN (:...projectNodes)')
+      // Distributed activities can use the master's allocation, but never a
+      // sibling's measurement or a second allocation over a direct link.
+      .leftJoin(WoActivityPlan, 'plan', `plan.activity_id = activity.id OR (
+        activity.projectId IN (:...ids)
+        AND plan.activity_id = master.id
+        AND plan."projectId" IN (:...projectNodes)
+        AND COALESCE(plan.execution_eps_node_id,
+             (SELECT m."epsNodeId" FROM measurement_element m WHERE m.id = plan.measurement_id),
+             (SELECT b."epsNodeId" FROM boq_item b WHERE b.id = plan.boq_item_id),
+             master.projectId) IN (:...ancestors, activity.projectId)
+        AND NOT EXISTS (SELECT 1 FROM wo_activity_plan direct WHERE direct.activity_id = activity.id)
+      )`, { projectNodes: [...parents.keys()], ancestors: [...ancestors] })
       .leftJoin('plan.boqItem', 'boqItem')
       .leftJoin('boq_sub_item', 'subItem', 'subItem.id = plan.boqSubItemId')
       .leftJoin('measurement_element', 'meas', 'meas.id = plan.measurement_id')
@@ -3180,6 +3195,7 @@ export class PlanningService {
             .orWhere('meas.epsNodeId IN (:...ids)', { ids: targetIds });
         }),
       )
+      .andWhere('activity.projectId IN (:...projectNodes)')
       .select([
         'activity.id',
         'activity.activityName',
