@@ -45,6 +45,9 @@ import {
   mappingReferenceHints,
   resolveRecommendedScope,
   resolveParentScope,
+  activityScope,
+  measurementScope,
+  compatibleWork,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -677,7 +680,7 @@ export class WoAiMappingService {
             if (q.status === 'DEFERRED') run.deferred++;
             else if (q.origin === 'LEARNED' && q.activityId && result.rows.find(r => r.source.id === id)?.source.bulkTargetId === q.activityId)
               run.highConfidence++;
-            else if (q.activityId || (run.parentSearch && q.reason?.startsWith('Parent suggestion:'))) run.recommendations++;
+            else if (q.activityId) run.recommendations++;
             else run.scopeOnly++;
             done.add(id);
           }
@@ -1299,7 +1302,7 @@ export class WoAiMappingService {
         return this.getReviews(projectId);
       };
       const promptRows = batch.map(({ source: s, choices, references }) => ({
-        ...(run?.parentSearch ? { missingScope: compact(queued.get(s.id)?.reason, 250) } : {}),
+        workScope: compact(measurementScope(s)),
         id: s.id,
         description: compact(s.description),
         boq: compact(s.boq, 400),
@@ -1316,7 +1319,7 @@ export class WoAiMappingService {
           .filter((c) => allowed.get(s.id)?.has(c.id))
           .map((c) => [
             c.id,
-            compact(c.name),
+            compact(activityScope(c)),
             compact(c.path, 300),
             c.location.tower,
             c.location.floor,
@@ -1327,7 +1330,7 @@ export class WoAiMappingService {
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
       const skill = run?.parentSearch ? WO_MAPPING_SKILL + `
-Parent search overrides the direct-match requirement. Each candidate is [activityId, name, WBS path, tower, floor, unit, location status]. A name like 1st floor is a location; the last WBS segments describe the work. Select the best plausible executable package by its numeric activityId even if inclusion needs review. Bore packing may fit waterproofing; PCC may fit foundation. Explain the scope to verify. Do not select an unrelated trade or prerequisite. Return null only when no plausible package exists.` : WO_MAPPING_SKILL;
+Parent search: each candidate is [activityId, work scope, WBS path, tower, floor, unit, location status]. Compare the BOQ operation, element, material, purpose and stage with the executable work. A shared location, material or sequence is insufficient. Reject flooring PCC vs tiles, lift pit screed vs floor screed, granite cladding vs plaster, kitchen platform vs pipes, staircase railing vs balcony railing, doors vs finishes, and opening covers vs doors. A parent must plausibly include the work, e.g. bore packing in waterproofing, only with supporting scope. Select a supplied ID only with positive evidence. Otherwise return null with the missing work and a concise reason. Never list rejected candidates.` : WO_MAPPING_SKILL;
       let inputChars = skill.length + 2;
       for (const row of promptRows) {
         const size = JSON.stringify(row).length + (sendRows.length ? 1 : 0);
@@ -1456,7 +1459,8 @@ Parent search overrides the direct-match requirement. Each candidate is [activit
         const match = parsed.get(r.source.id);
         if (match) {
           const fallback =
-            !match.activityId && match.recommendedScope
+            !match.activityId && match.recommendedScope &&
+            !/\b(?:no (?:suitable|matching|compatible|plausible|equivalent|direct|safe|valid|relevant|exact|such|candidate|match)|different (?:scope|trade|stage|location)|not equivalent|unrelated|incompatible)\b/i.test(match.reason)
               ? run?.parentSearch
                 ? resolveParentScope(r.choices, match.recommendedScope)
                 : resolveRecommendedScope(
@@ -1468,14 +1472,15 @@ Parent search overrides the direct-match requirement. Each candidate is [activit
                   match.recommendedScope,
                 )
               : null;
-          r.activityId = match.activityId || fallback?.id || null;
+          r.activityId = match.activityId || (fallback && compatibleWork(r.source, fallback) &&
+            allowed.get(r.source.id)?.has(fallback.id) ? fallback.id : null);
           r.reason = match.reason;
           r.recommendation = !!r.activityId || !!match.recommendedScope;
           if (match.recommendedScope)
             r.reason = `Suggested scope: ${match.recommendedScope}. ${match.reason}`;
-          if (fallback)
+          if (fallback && r.activityId)
             r.reason = `Resolved scope to ${fallback.code} - ${fallback.name}. ${r.reason}`;
-          if (r.references.length) {
+          if (r.references.length && r.activityId) {
             r.origin = 'REFERENCE';
             r.reason =
               `Saved mapping precedent: ${r.references.map((h) => h.activity).join('; ')}. ${r.reason}`.slice(
@@ -1488,21 +1493,14 @@ Parent search overrides the direct-match requirement. Each candidate is [activit
       if (run?.parentSearch) {
         for (const row of rows) {
           if (row.budgetSkipped) continue;
-          if (!row.activityId) {
-            const possible = row.choices.filter(c => allowed.get(row.source.id)?.has(c.id));
-            const best = possible[0];
-            if (best && best.score > 3 && best.score > (possible[1]?.score ?? 0)) {
-              row.activityId = best.id;
-              row.reason = 'Closest WBS match, not confirmed by AI. Verify scope. ' + row.reason;
-            } else {
-              row.reason = possible.length
-                ? 'Choose from the schedule tree. Candidates: ' + possible.slice(0, 3).map(c => c.code + ' ' + c.name + ' / ' + c.path.split('/').pop()?.trim()).join('; ') + '. ' + row.reason
-                : 'No compatible activity at this location. Check the schedule or EPS assignment. ' + row.reason;
-            }
-          }
           row.recommendation = true;
-          row.reason = 'Parent suggestion: ' + row.reason;
-          log('PARENT', `Measurement ${row.source.id}: ${row.activityId ? 'activity ' + row.activityId : 'manual selection required'}.`);
+          if (row.activityId) {
+            row.reason = 'Parent suggestion: ' + row.reason;
+          } else {
+            const missing = parsed.get(row.source.id)?.recommendedScope || measurementScope(row.source);
+            row.reason = `Suggested scope: ${missing}. ${row.choices.length ? parsed.get(row.source.id)?.reason || 'No supported match.' : 'No compatible work found at this location.'}`;
+          }
+          log('PARENT', `Measurement ${row.source.id}: ${row.activityId ? 'activity ' + row.activityId : 'no suitable activity'}.`);
         }
       }
       log(

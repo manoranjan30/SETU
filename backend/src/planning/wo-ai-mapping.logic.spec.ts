@@ -35,6 +35,22 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it.each([
+    ['Flooring PCC', 'Vitrified Tile Flooring'],
+    ['Lift pit Screed', 'Waterproofing Screed works'],
+    ['Lift Wall Granite Cladding', 'Gypsum wall Plastering'],
+    ['Toilet Antiskid Ceramic Tile Flooring', 'Toilet & Kitchen Tile dadoing works'],
+    ['Kitchen Granite Platform including base support', 'Toilet & Kitchen Internal pipe works'],
+    ['MS Staircase Railing Work including Paint', 'Balcony railing'],
+    ['Living Dining Balcony Doors', 'Balcony Skirting'],
+    ['Balcony cutout covering sheet', 'Balcony Flooring'],
+    ['Utility shaft covering sheet', 'Fire Door fixing & Shaft doors fixing'],
+  ])('excludes %s vs %s even with a shared floor label', (work, wrong) => {
+    const item = { ...source, description: 'First Floor', boq: '004 / 3C / ' + work };
+    const bad = { ...candidate(1, '1st floor'), path: 'Tower A / ' + wrong };
+    const good = { ...bad, id: 2, path: 'Tower A / ' + work };
+    expect(shortlist(item, [bad, good, good], 10, [], true).map(c => c.id)).toEqual([2]);
+  });
   it('does not guess between activities with the same parent scope', () => {
     const choices = [candidate(1, 'Foundation'), candidate(2, 'Footing')].map(c => ({ ...c, path: 'Structure / Sub Structure Works' }));
     expect(resolveParentScope(choices, 'Sub Structure Works')).toBeNull();
