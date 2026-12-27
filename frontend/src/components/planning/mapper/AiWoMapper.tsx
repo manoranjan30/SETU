@@ -779,6 +779,7 @@ export default function AiWoMapper({
     );
   };
   const approved = reviews.filter((r) => r.approved && valid(r));
+  const individual = approved.filter(r => !r.highConfidence && !bulkEligible(r));
   const displayedReviews = reviews.filter(
     (r) =>
       reviewView === "ALL" ||
@@ -788,9 +789,10 @@ export default function AiWoMapper({
     reviewPage,
     Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
   );
-  const confirmMappings = async () => {
-    if (approved.length > 1 && approved.some(r => !r.highConfidence && !bulkEligible(r))) {
-      setMessage("Confirm parent suggestions, manual choices and uncertain locations individually.");
+  const confirmMappings = async (single?: Review) => {
+    const saving = single ? [single] : approved.length === 1 ? approved : approved.filter(r => !individual.includes(r));
+    if (!saving.length) {
+      setMessage("These links require individual confirmation. Use Confirm this link beside each verified row.");
       return;
     }
     if (approved.length > 5000) {
@@ -800,19 +802,21 @@ export default function AiWoMapper({
     if (
       !approved.length ||
       !confirm(
-        `Confirm ${approved.length} reviewed measurement links? Existing allocations will be rechecked.`,
+        `Save ${saving.length} verified links? Existing allocations will be rechecked.` +
+          (!single && saving.length < approved.length ? `\n${individual.length} require separate confirmation and will remain in review.` : ""),
       )
     )
       return;
     setBusy(true);
+    setMessage("Saving verified links...");
     let savedCount = 0;
     append(
       "CONFIRM",
       `Checking ${approved.length} reviewed links against current allocations.`,
     );
     try {
-      for (let offset = 0; offset < approved.length; offset += 100) {
-        const batch = approved.slice(offset, offset + 100);
+      for (let offset = 0; offset < saving.length; offset += 100) {
+        const batch = saving.slice(offset, offset + 100);
         const { data } = await api.post(
           `${path}/confirm`,
           {
@@ -835,14 +839,15 @@ export default function AiWoMapper({
         savedCount += data.created;
         const committed = new Set(batch.map((r) => r.source.id));
         setReviews((old) => old.filter((r) => !committed.has(r.source.id)));
-        append("SAVED", `${savedCount}/${approved.length} links committed.`);
+        append("SAVED", `${savedCount}/${saving.length} links committed.`);
       }
-      setMessage(`${savedCount} links saved.`);
+      setMessage(`${savedCount} links saved.` + (!single && saving.length < approved.length
+        ? ` ${individual.length} still require individual confirmation.` : ""));
       onMapped();
       const refreshed = await api.get<Catalog>(`${path}/catalog`, silent);
       setCatalog(refreshed.data);
       setReviews((old) =>
-        old.filter((r) => !approved.some((a) => a.source.id === r.source.id)),
+        old.filter((r) => !saving.some((a) => a.source.id === r.source.id)),
       );
       setSelected([]);
     } catch (e) {
@@ -1614,8 +1619,9 @@ export default function AiWoMapper({
             disabled={busy || !approved.length}
             onClick={() => void confirmMappings()}
           >
-            <Check size={16} /> {reviews.length === 1 ? "Confirm link" : "Confirm links"}
+            <Check size={16} /> {localBusy ? "Saving..." : reviews.length === 1 ? "Confirm link" : "Confirm links"}
           </button>
+          {message && <span role="status" className="wam-review-status">{message}</span>}
         </div>
         <nav className="wam-queue-tabs" aria-label="Review confidence">
           {(["ALL", "CONFIDENT", "RECOMMENDED"] as const).map((mode) => (
@@ -1792,6 +1798,11 @@ export default function AiWoMapper({
                           />{" "}
                           Verified
                         </label>
+                        {!r.highConfidence && !bulkEligible(r) && (
+                          r.approved && valid(r)
+                            ? <button disabled={busy} onClick={() => void confirmMappings(r)}>Confirm this link</button>
+                            : <small>Individual confirmation</small>
+                        )}
                       </td>
                     </tr>
                   );
