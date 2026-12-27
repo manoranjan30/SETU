@@ -242,6 +242,7 @@ export default function AiWoMapper({
     "ALL" | "CONFIDENT" | "RECOMMENDED"
   >("ALL");
   const [reviewPage, setReviewPage] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
   const [picker, setPicker] = useState<{
     id: number;
     activityId: number | null;
@@ -514,14 +515,14 @@ export default function AiWoMapper({
   }, [projectId]);
   const current = Math.min(
       page,
-      Math.max(0, Math.ceil(filtered.length / 50) - 1),
+      Math.max(0, Math.ceil(filtered.length / pageSize) - 1),
     ),
-    visible = filtered.slice(current * 50, (current + 1) * 50);
+    visible = filtered.slice(current * pageSize, (current + 1) * pageSize);
   const toggle = (id: number) =>
     setSelected((old) =>
       old.includes(id)
         ? old.filter((x) => x !== id)
-        : old.length < limit
+        : old.length < pageSize
           ? [...old, id]
           : old,
     );
@@ -779,7 +780,6 @@ export default function AiWoMapper({
     );
   };
   const approved = reviews.filter((r) => r.approved && valid(r));
-  const individual = approved.filter(r => !r.highConfidence && !bulkEligible(r));
   const displayedReviews = reviews.filter(
     (r) =>
       reviewView === "ALL" ||
@@ -787,14 +787,10 @@ export default function AiWoMapper({
   );
   const reviewCurrent = Math.min(
     reviewPage,
-    Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
+    Math.max(0, Math.ceil(displayedReviews.length / pageSize) - 1),
   );
-  const confirmMappings = async (single?: Review) => {
-    const saving = single ? [single] : approved.length === 1 ? approved : approved.filter(r => !individual.includes(r));
-    if (!saving.length) {
-      setMessage("These links require individual confirmation. Use Confirm this link beside each verified row.");
-      return;
-    }
+  const confirmMappings = async () => {
+    const saving = approved;
     if (approved.length > 5000) {
       setMessage("Confirm up to 5000 reviewed links at a time.");
       return;
@@ -802,8 +798,7 @@ export default function AiWoMapper({
     if (
       !approved.length ||
       !confirm(
-        `Save ${saving.length} verified links? Existing allocations will be rechecked.` +
-          (!single && saving.length < approved.length ? `\n${individual.length} require separate confirmation and will remain in review.` : ""),
+        `Save ${saving.length} verified links? Existing allocations will be rechecked.`,
       )
     )
       return;
@@ -841,8 +836,7 @@ export default function AiWoMapper({
         setReviews((old) => old.filter((r) => !committed.has(r.source.id)));
         append("SAVED", `${savedCount}/${saving.length} links committed.`);
       }
-      setMessage(`${savedCount} links saved.` + (!single && saving.length < approved.length
-        ? ` ${individual.length} still require individual confirmation.` : ""));
+      setMessage(`${savedCount} links saved.`);
       onMapped();
       const refreshed = await api.get<Catalog>(`${path}/catalog`, silent);
       setCatalog(refreshed.data);
@@ -1348,8 +1342,18 @@ export default function AiWoMapper({
         <div className="wam-section-head">
           <h3>{queueView === "RECOMMENDED" ? "Recommendations" : "WO measurements"}</h3>
           <span>
-            {selected.length}/{limit} selected
+            {selected.length}/{pageSize} selected
           </span>
+          <label>Rows per page <select aria-label="Rows per page" value={pageSize} disabled={busy}
+            onChange={e => {
+              const size = Number(e.target.value);
+              setPageSize(size);
+              setPage(0);
+              setReviewPage(0);
+              setSelected(old => old.slice(0, size));
+            }}>
+            <option value={50}>50</option><option value={100}>100</option>
+          </select></label>
           <button
             disabled={busy || !tower || !runItems.length}
             onClick={() => void discoverConfident()}
@@ -1374,7 +1378,7 @@ export default function AiWoMapper({
                           ? !liveQueue.has(s.id)
                           : queueCategory(liveQueue.get(s.id), s) === queueView),
                     )
-                    .slice(0, latest.limits.maxRows)
+                    .slice(0, pageSize)
                     .map((s) => s.id),
                 );
               } catch (e) {
@@ -1479,7 +1483,7 @@ export default function AiWoMapper({
                       disabled={
                         busy ||
                         !s.eligible || !!s.existing.length || !!s.mapped ||
-                        (!selected.includes(s.id) && selected.length >= limit)
+                        (!selected.includes(s.id) && selected.length >= pageSize)
                       }
                       onChange={() => toggle(s.id)}
                     />
@@ -1560,7 +1564,7 @@ export default function AiWoMapper({
             Previous
           </button>
           <button
-            disabled={(current + 1) * 50 >= filtered.length}
+            disabled={(current + 1) * pageSize >= filtered.length}
             onClick={() => setPage(current + 1)}
           >
             Next
@@ -1581,10 +1585,10 @@ export default function AiWoMapper({
             {approved.length}/{reviews.length} verified
           </span>
           <button
-            disabled={busy || !displayedReviews.some(r => bulkEligible(r) || (r.highConfidence && valid(r)))}
+            disabled={busy || !displayedReviews.some(r => bulkEligible(r) || valid(r))}
             onClick={() => {
-              const eligible = displayedReviews.filter(r => bulkEligible(r) || (r.highConfidence && valid(r)));
-              if (!confirm(`Verify ${eligible.length} proposed links across all review pages? Confirm that each WBS covers the work and the quantities are correct. Parent suggestions and uncertain locations are excluded.`)) return;
+              const eligible = displayedReviews.filter(r => bulkEligible(r) || valid(r));
+              if (!confirm(`Verify ${eligible.length} links across all review pages? Check each WBS, location and quantity. Rows missing required details will be skipped.`)) return;
               const ids = new Set(eligible.map(r => r.source.id));
               setReviews((old) =>
                 old.map((r) =>
@@ -1659,7 +1663,7 @@ export default function AiWoMapper({
             </thead>
             <tbody>
               {displayedReviews
-                .slice(reviewCurrent * 50, (reviewCurrent + 1) * 50)
+                .slice(reviewCurrent * pageSize, (reviewCurrent + 1) * pageSize)
                 .map((r) => {
                   const s = r.source,
                     a = r.activityId
@@ -1757,7 +1761,7 @@ export default function AiWoMapper({
                       </td>
                       <td>
                         <strong>
-                          {r.reason.startsWith("Parent suggestion:") ? "Parent activity · individual review" : r.highConfidence
+                          {r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
                             ? "High confidence - learned"
                             : r.origin === "REFERENCE"
                               ? "Reference recommendation"
@@ -1798,11 +1802,6 @@ export default function AiWoMapper({
                           />{" "}
                           Verified
                         </label>
-                        {!r.highConfidence && !bulkEligible(r) && (
-                          r.approved && valid(r)
-                            ? <button disabled={busy} onClick={() => void confirmMappings(r)}>Confirm this link</button>
-                            : <small>Individual confirmation</small>
-                        )}
                       </td>
                     </tr>
                   );
@@ -1813,11 +1812,11 @@ export default function AiWoMapper({
             <p className="wam-notice">No proposals awaiting review.</p>
           )}
         </div>
-        {displayedReviews.length > 50 && (
+        {displayedReviews.length > pageSize && (
           <div className="wam-pager">
             <span>
-              {reviewCurrent * 50 + 1}–
-              {Math.min((reviewCurrent + 1) * 50, displayedReviews.length)} of{" "}
+              {reviewCurrent * pageSize + 1}–
+              {Math.min((reviewCurrent + 1) * pageSize, displayedReviews.length)} of{" "}
               {displayedReviews.length} proposals
             </span>
             <button
@@ -1827,7 +1826,7 @@ export default function AiWoMapper({
               Previous
             </button>
             <button
-              disabled={(reviewCurrent + 1) * 50 >= displayedReviews.length}
+              disabled={(reviewCurrent + 1) * pageSize >= displayedReviews.length}
               onClick={() => setReviewPage(reviewCurrent + 1)}
             >
               Next
