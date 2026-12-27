@@ -186,7 +186,7 @@ const PlanningMatrix: React.FC = () => {
             {/* KPI Cards */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <StatusCard
-                title="Schedule Coverage"
+                title="Schedule activities linked to BOQ"
                 value={`${stats?.schedule?.coverage || 0}%`}
                 subtext={`${stats?.schedule?.linked || 0} / ${stats?.schedule?.total || 0} Activities`}
                 color={stats?.schedule?.coverage === 100 ? "green" : "blue"}
