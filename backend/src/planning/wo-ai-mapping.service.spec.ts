@@ -455,6 +455,19 @@ describe('WO AI review boundary', () => {
       expect(JSON.parse(complete.mock.calls[0][0].userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
       expect(queue.get(1).activityId).toBe(2);
     });
+    it('moves null parent responses to review without inventing a target for a tie', async () => {
+      const { service, context, queue, complete } = setup();
+      context.mockResolvedValue({
+        sources: [{ ...source, location: a, description: 'Bore packing' }],
+        candidates: [2, 3].map(id => ({ ...candidate, id, location: a, name: '1st floor', path: 'Waterproofing' })),
+      });
+      queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'Missing activity' });
+      complete.mockResolvedValueOnce({ text: JSON.stringify({ rows: [{ id: 1, activityId: null, reason: 'Check scope' }] }) });
+      await service.startBlockRun(7, { id: 1 }, { ...scope, retryIds: [1], parentSearch: true });
+      expect(await waitFor(service, 'COMPLETED')).toMatchObject({ recommendations: 1, scopeOnly: 0 });
+      expect(queue.get(1)).toMatchObject({ status: 'PROPOSED', activityId: null });
+      expect(queue.get(1).reason).toContain('Candidates:');
+    });
     it('asks the router for a parent using only same-floor candidates', async () => {
       const { service, context, queue, complete } = setup();
       context.mockResolvedValue({
