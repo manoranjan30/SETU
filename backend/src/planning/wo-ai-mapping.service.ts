@@ -80,6 +80,7 @@ type RunScope = {
   floorKey?: string;
   workOrder?: string;
   retryIds?: number[];
+  parentSearch?: boolean;
 };
 function inRunScope(source: Source, scope: RunScope) {
   return source.eligible && source.existing.length === 0 && source.mapped === 0 &&
@@ -94,6 +95,7 @@ function unresolved(row?: WoAiReview) {
 type BlockRun = {
   scope: Omit<RunScope, 'retryIds'>;
   retry: boolean;
+  parentSearch: boolean;
   scopeLabel: string;
   id: string;
   userId: number;
@@ -484,6 +486,8 @@ export class WoAiMappingService {
         [input.blockKey, input.floorKey, input.workOrder].some(v => v !== undefined && typeof v !== 'string'))
       throw new BadRequestException('Select a tower and valid location filters.');
     const { towerKey, blockKey, floorKey, workOrder, retryIds } = input;
+    if (input.parentSearch && !retryIds)
+      throw new BadRequestException('Select unresolved measurements for parent search.');
     const scope = { towerKey, blockKey, floorKey, workOrder };
     if (retryIds !== undefined && (!Array.isArray(retryIds) || !retryIds.length ||
         retryIds.length > 5000 || retryIds.some(id => !Number.isSafeInteger(id)) ||
@@ -524,7 +528,7 @@ export class WoAiMappingService {
       const loc = blockSources[0].location;
       const now = new Date().toISOString();
       run = {
-        scope, retry: !!retryIds,
+        scope, retry: !!retryIds, parentSearch: input.parentSearch === true,
         scopeLabel: [loc.block, loc.tower === loc.block ? null : loc.tower, floorKey ? loc.floor : 'All floors', workOrder].filter(Boolean).join(' / '),
         id: randomUUID(),
         userId: user.id,
@@ -1128,14 +1132,16 @@ export class WoAiMappingService {
               'A selected item is not in this project.',
             );
           const available = candidates.filter(
-            (c) => !source.existing.some((p) => p.activityId === c.id),
+            (c) => !source.existing.some((p) => p.activityId === c.id) &&
+              (!run?.parentSearch || (locationCompatibility(source.location, c.location) === 'MATCH' &&
+                c.location.floorKey === source.location.floorKey && c.location.towerKey === source.location.towerKey)),
           );
           const choices = source.eligible
-            ? shortlist(source, available, limits.maxCandidates)
+            ? shortlist(source, available, limits.maxCandidates, [], run?.parentSearch)
             : [];
           const prior = run?.retry ? undefined : queued.get(id);
           const learned =
-            source.eligible && (!prior || prior.status === 'DEFERRED')
+            !run?.parentSearch && source.eligible && (!prior || prior.status === 'DEFERRED')
               ? learn(source, available)
               : null;
           const previous =
@@ -1202,10 +1208,13 @@ export class WoAiMappingService {
             row.choices = shortlist(
               row.source,
               candidates.filter(
-                (c) => !row.source.existing.some((p) => p.activityId === c.id),
+                (c) => !row.source.existing.some((p) => p.activityId === c.id) &&
+                  (!run?.parentSearch || (locationCompatibility(row.source.location, c.location) === 'MATCH' &&
+                    c.location.floorKey === row.source.location.floorKey && c.location.towerKey === row.source.location.towerKey)),
               ),
               limits.maxCandidates,
               row.references,
+              run?.parentSearch,
             );
             log(
               'REFERENCE',
@@ -1281,6 +1290,7 @@ export class WoAiMappingService {
         return this.getReviews(projectId);
       };
       const promptRows = batch.map(({ source: s, choices, references }) => ({
+        ...(run?.parentSearch ? { missingScope: compact(queued.get(s.id)?.reason, 250) } : {}),
         id: s.id,
         description: compact(s.description),
         boq: compact(s.boq, 400),
@@ -1307,7 +1317,9 @@ export class WoAiMappingService {
       }));
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
-      let inputChars = WO_MAPPING_SKILL.length + 2;
+      const skill = run?.parentSearch ? WO_MAPPING_SKILL + `
+Parent search: no direct match was found. Inspect WBS paths for an executable parent or related package that includes this work. Bore packing may belong to waterproofing only where the scope supports it. Explain what inclusion must be verified. A nearby trade, prerequisite or summary heading alone is insufficient. Return null if none fit.` : WO_MAPPING_SKILL;
+      let inputChars = skill.length + 2;
       for (const row of promptRows) {
         const size = JSON.stringify(row).length + (sendRows.length ? 1 : 0);
         if (
@@ -1355,7 +1367,7 @@ export class WoAiMappingService {
       }
       log(
         'REQUEST',
-        `Sending ${prompt.length + WO_MAPPING_SKILL.length} input characters; no quantities will be saved.`,
+        `Sending ${prompt.length + skill.length} input characters; no quantities will be saved.`,
       );
       if (
         limits.reasoningMode === 'auto' &&
@@ -1382,7 +1394,7 @@ export class WoAiMappingService {
       if (run) run.providerCalls++;
       try {
         response = await provider.complete({
-          systemPrompt: WO_MAPPING_SKILL,
+          systemPrompt: skill,
           userPrompt: prompt,
           maxTokens: outputCap,
           outputTokenCeiling: outputCap,
@@ -1435,7 +1447,7 @@ export class WoAiMappingService {
         const match = parsed.get(r.source.id);
         if (match) {
           const fallback =
-            !match.activityId && match.recommendedScope
+            !run?.parentSearch && !match.activityId && match.recommendedScope
               ? resolveRecommendedScope(
                   r.source,
                   candidates.filter(
@@ -1462,6 +1474,11 @@ export class WoAiMappingService {
           }
         }
       }
+      if (run?.parentSearch) {
+        for (const row of rows) {
+          if (row.activityId) row.reason = 'Parent suggestion: ' + row.reason;
+        }
+      }
       log(
         'REVIEW',
         `${rows.filter((r) => r.activityId !== null).length}/${rows.length} actual activity targets; ${rows.filter((r) => r.recommendation && !r.activityId).length} scope-only recommendations. Human approval required.`,
@@ -1471,7 +1488,7 @@ export class WoAiMappingService {
         queue: await persist(),
         model: response.modelUsed,
         tokens: response.tokensUsed,
-        inputChars: prompt.length + WO_MAPPING_SKILL.length,
+        inputChars: prompt.length + skill.length,
         requestId: id,
         trace: trace.events,
       };
@@ -1516,6 +1533,7 @@ export class WoAiMappingService {
       reason?: string;
       highConfidence?: boolean;
       verified?: boolean;
+      bulkRecommendation?: boolean;
       expectedPath?: string;
       expectedLocation?: string;
       expectedSource?: string;
@@ -1539,7 +1557,7 @@ export class WoAiMappingService {
           !Number.isFinite(r.expectedRemaining),
       ) ||
       new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length ||
-      (rows.length > 1 && rows.some(r => !r.highConfidence))
+      (rows.length > 1 && rows.some(r => !r.highConfidence && !r.bulkRecommendation))
     )
       throw new BadRequestException(
         'Confirm up to 100 unique measurements, or up to 5000 verified high-confidence links.',
@@ -1561,6 +1579,9 @@ export class WoAiMappingService {
       );
       const sourceById = new Map(sources.map((s) => [s.id, s])),
         candidateById = new Map(candidates.map((c) => [c.id, c]));
+      const proposals = rows.some(r => r.bulkRecommendation)
+        ? new Map((await m.findBy(WoAiReview, { projectId, workOrderItemId: In(rows.map(r => r.workOrderItemId)) }))
+          .map(q => [q.workOrderItemId, q])) : new Map<number, WoAiReview>();
       const learn = rows.some((r) => r.highConfidence)
         ? buildMappingMemory(sources, candidates)
         : null;
@@ -1593,6 +1614,15 @@ export class WoAiMappingService {
             r.expectedSource !== JSON.stringify([s.description, s.path, s.boq, s.measurement, s.uom, s.location]))
           throw new BadRequestException('Schedule or location changed. Refresh the review.');
         const compatibility = locationCompatibility(s.location, a.location);
+        if (r.bulkRecommendation) {
+          const proposal = proposals.get(s.id);
+          if (proposal?.status !== 'PROPOSED' || proposal.activityId !== a.id ||
+              proposal.reason?.startsWith('Parent suggestion:') || compatibility !== 'MATCH' ||
+              !s.location.floorKey || !s.location.towerKey || s.location.floorKey !== a.location.floorKey ||
+              s.location.towerKey !== a.location.towerKey || s.existing.length || s.mapped ||
+              r.verified !== true)
+            throw new BadRequestException('Recommendation changed or requires individual review.');
+        }
         if (s.location.towerWide && (!a.location.floorKey || !a.location.towerKey ||
             !s.location.towerKey || s.location.towerKey !== a.location.towerKey))
           throw new BadRequestException('Choose a specific floor for this tower allocation.');
@@ -1622,6 +1652,7 @@ export class WoAiMappingService {
           mappingRules: {
             mappingMode: 'AI_REVIEWED',
             reason: compact(r.reason, 500),
+            ...(r.bulkRecommendation ? { proposal: proposals.get(s.id)?.reason, bulkVerified: true } : {}),
             sourcePath: s.path,
             measurementLocation: s.location,
             activityPath: a.path,

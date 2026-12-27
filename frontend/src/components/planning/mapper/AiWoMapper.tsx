@@ -60,6 +60,7 @@ type Source = {
 };
 type TraceEvent = { at: string; stage: string; message: string };
 type BlockRun = {
+  parentSearch?: boolean;
   scopeLabel: string;
   retry: boolean;
   id: string;
@@ -436,7 +437,7 @@ export default function AiWoMapper({
       window.clearInterval(timer);
     };
   }, [path]);
-  const startAuto = async (retryIds?: number[]) => {
+  const startAuto = async (retryIds?: number[], parentSearch = false) => {
     if (!tower || !(retryIds?.length ?? pending)) return;
     if (
       blockRun &&
@@ -456,10 +457,11 @@ export default function AiWoMapper({
     try {
       const { data } = await api.post<BlockRun>(
         `${path}/block-run`,
-        { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo, retryIds },
+        { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo, retryIds, parentSearch },
         silent,
       );
       setBlockRun(data);
+      if (parentSearch) { setQueueView("RECOMMENDED"); setPage(0); }
       setEvents(data.events);
       setRequestId(data.id);
       setConsoleOpen(false);
@@ -581,7 +583,7 @@ export default function AiWoMapper({
           origin: q?.origin,
           quantity: source.location.towerWide ? 0 : source.remaining,
           approved:
-            !!bulk && !!target && known(source.location, target.location),
+            bulk === "CONFIDENT" && !!target && known(source.location, target.location),
           highConfidence,
           reviewReason: "",
         },
@@ -631,8 +633,9 @@ export default function AiWoMapper({
         { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo },
         { ...silent, timeout: 180000 },
       );
-      setCatalog((old) => (old ? { ...old, queue: data.queue } : old));
-      setQueueView("RECOMMENDED");
+      const refreshed = await api.get<Catalog>(`${path}/catalog`, silent);
+      setCatalog(refreshed.data);
+      setQueueView(data.count ? "RECOMMENDED" : "SCOPE_ONLY");
       setSelected([]);
       setPage(0);
       setMessage(
@@ -753,6 +756,16 @@ export default function AiWoMapper({
     () => new Map(candidates.map((c) => [c.id, c])),
     [candidates],
   );
+  const bulkEligible = (r: Review) => {
+    const a = candidateById.get(r.activityId || 0);
+    const q = queueById.get(r.source.id);
+    const l = r.source.location;
+    return !!a && q?.status === "PROPOSED" && q.activityId === a.id &&
+      !q.reason?.startsWith("Parent suggestion:") && !l.towerWide &&
+      !!l.floorKey && l.floorKey === a.location.floorKey && !!l.towerKey &&
+      l.towerKey === a.location.towerKey && known(l, a.location) && compatible(l, a.location) &&
+      !r.source.existing.length && !r.source.mapped && r.quantity > 0 && r.quantity <= r.source.remaining;
+  };
   const valid = (r: Review) => {
     const a = r.activityId ? candidateById.get(r.activityId) : undefined;
     return (
@@ -776,8 +789,8 @@ export default function AiWoMapper({
     Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
   );
   const confirmMappings = async () => {
-    if (approved.length > 1 && approved.some(r => !r.highConfidence)) {
-      setMessage("Confirm recommendations individually. Only exact learned matches can be saved together.");
+    if (approved.length > 1 && approved.some(r => !r.highConfidence && !bulkEligible(r))) {
+      setMessage("Confirm parent suggestions, manual choices and uncertain locations individually.");
       return;
     }
     if (approved.length > 5000) {
@@ -811,6 +824,7 @@ export default function AiWoMapper({
               reason: r.reviewReason || r.reason,
               highConfidence: !!r.highConfidence,
               verified: r.approved,
+              bulkRecommendation: !r.highConfidence && bulkEligible(r),
               expectedPath: candidateById.get(r.activityId!)?.path,
               expectedLocation: JSON.stringify(candidateById.get(r.activityId!)?.location),
               expectedSource: JSON.stringify([r.source.description, r.source.path, r.source.boq, r.source.measurement, r.source.uom, r.source.location]),
@@ -927,7 +941,7 @@ export default function AiWoMapper({
         {blockRun && (
           <div className="wam-auto-body">
             <div className="wam-auto-status">
-              <strong>{blockRun.retry ? "Retry" : "Run"}: {blockRun.scopeLabel}</strong>
+              <strong>{blockRun.parentSearch ? "Parent search" : blockRun.retry ? "Retry" : "Run"}: {blockRun.scopeLabel}</strong>
               <span className="wam-auto-state">
                 {blockRun.state === "PAUSING"
                   ? "Pausing after current batch"
@@ -1368,6 +1382,12 @@ export default function AiWoMapper({
           <button onClick={() => setSelected([])} disabled={busy}>
             Clear
           </button>
+          {queueView === "RECOMMENDED" && (
+            <button className="wam-primary" disabled={busy || !filtered.length}
+              onClick={() => openReview(filtered.map(s => s.id), "RECOMMENDED")}>
+              <ListTree size={15} /> Review all recommendations ({filtered.length})
+            </button>
+          )}
           {queueView === "CONFIDENT" && (
             <button
               className="wam-primary"
@@ -1388,7 +1408,7 @@ export default function AiWoMapper({
               disabled={busy || !filtered.length}
               onClick={() => void resolveRecommendations()}
             >
-              <Search size={15} /> Resolve missing targets
+              <Search size={15} /> Check new schedule activities
             </button>
           )}
           {(queueView === "NEW" || queueView === "ALL") && (
@@ -1411,13 +1431,19 @@ export default function AiWoMapper({
           >
             <Clock size={15} /> Defer
           </button>
+          {queueView === "SCOPE_ONLY" && (
+            <button className="wam-primary" disabled={busy || !tower || !selected.length || runConnectionError || !catalog?.job?.ready}
+              onClick={() => void startAuto(selected, true)}>
+              <Sparkles size={15} /> Find parent activity ({selected.length})
+            </button>
+          )}
           {(queueView === "DEFERRED" || queueView === "SCOPE_ONLY") && (
             <button
               className="wam-primary"
               disabled={busy || !tower || !selected.length || runConnectionError || !catalog?.job?.ready}
               onClick={() => void startAuto(selected)}
             >
-              <RefreshCw size={15} /> Retry selected ({selected.length})
+              <RefreshCw size={15} /> {queueView === "SCOPE_ONLY" ? "Rescan selected" : "Retry selected"} ({selected.length})
             </button>
           )}
         </div>
@@ -1550,19 +1576,19 @@ export default function AiWoMapper({
             {approved.length}/{reviews.length} verified
           </span>
           <button
-            disabled={busy || !displayedReviews.some(r => r.highConfidence && valid(r))}
+            disabled={busy || !displayedReviews.some(r => bulkEligible(r) || (r.highConfidence && valid(r)))}
             onClick={() => {
-              const ids = new Set(
-                displayedReviews.filter(r => r.highConfidence && valid(r)).map((r) => r.source.id),
-              );
+              const eligible = displayedReviews.filter(r => bulkEligible(r) || (r.highConfidence && valid(r)));
+              if (!confirm(`Verify ${eligible.length} proposed links across all review pages? Confirm that each WBS covers the work and the quantities are correct. Parent suggestions and uncertain locations are excluded.`)) return;
+              const ids = new Set(eligible.map(r => r.source.id));
               setReviews((old) =>
                 old.map((r) =>
-                  ids.has(r.source.id) ? { ...r, approved: true } : r,
+                  ids.has(r.source.id) ? { ...r, approved: true, reviewReason: r.reviewReason || "Scope, location and quantity verified in bulk" } : r,
                 ),
               );
             }}
           >
-            <Check size={15} /> Select exact matches
+            <Check size={15} /> Verify eligible links
           </button>
           <button
             disabled={busy || !approved.length}
@@ -1725,7 +1751,7 @@ export default function AiWoMapper({
                       </td>
                       <td>
                         <strong>
-                          {r.highConfidence
+                          {r.reason.startsWith("Parent suggestion:") ? "Parent activity · individual review" : r.highConfidence
                             ? "High confidence - learned"
                             : r.origin === "REFERENCE"
                               ? "Reference recommendation"
