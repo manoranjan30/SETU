@@ -44,6 +44,7 @@ import {
   buildMappingMemory,
   mappingReferenceHints,
   resolveRecommendedScope,
+  resolveParentScope,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -91,6 +92,12 @@ function inRunScope(source: Source, scope: RunScope) {
 }
 function unresolved(row?: WoAiReview) {
   return row?.status === 'DEFERRED' || (row?.status === 'PROPOSED' && !row.activityId);
+}
+function parentCandidate(source: Source, target: Candidate) {
+  const a = source.location, b = target.location;
+  if (!a.towerKey || a.towerKey !== b.towerKey || locationCompatibility(a, b) === 'CONFLICT') return false;
+  if (a.towerWide) return !!b.floorKey || !!b.towerWide;
+  return !!a.floorKey && a.floorKey === b.floorKey && (a.unitKey || null) === (b.unitKey || null);
 }
 type BlockRun = {
   scope: Omit<RunScope, 'retryIds'>;
@@ -335,6 +342,7 @@ export class WoAiMappingService {
           hasWoLink: linkedActivityIds.has(a.id),
           location: {
             ...location(explicit.unitKey ? Number(explicit.unitKey) : tower ? floor?.id || tower.id : null),
+            towerWide: !floor && !explicit.unitKey && !!explicit.towerWide && explicit.towerKey === String(tower?.id),
             conflict: locationCompatibility(direct, wbsLocation) === 'CONFLICT',
           },
         };
@@ -1133,8 +1141,7 @@ export class WoAiMappingService {
             );
           const available = candidates.filter(
             (c) => !source.existing.some((p) => p.activityId === c.id) &&
-              (!run?.parentSearch || (locationCompatibility(source.location, c.location) === 'MATCH' &&
-                c.location.floorKey === source.location.floorKey && c.location.towerKey === source.location.towerKey)),
+              (!run?.parentSearch || parentCandidate(source, c)),
           );
           const choices = source.eligible
             ? shortlist(source, available, limits.maxCandidates, [], run?.parentSearch)
@@ -1209,8 +1216,7 @@ export class WoAiMappingService {
               row.source,
               candidates.filter(
                 (c) => !row.source.existing.some((p) => p.activityId === c.id) &&
-                  (!run?.parentSearch || (locationCompatibility(row.source.location, c.location) === 'MATCH' &&
-                    c.location.floorKey === row.source.location.floorKey && c.location.towerKey === row.source.location.towerKey)),
+                  (!run?.parentSearch || parentCandidate(row.source, c)),
               ),
               limits.maxCandidates,
               row.references,
@@ -1447,8 +1453,10 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
         const match = parsed.get(r.source.id);
         if (match) {
           const fallback =
-            !run?.parentSearch && !match.activityId && match.recommendedScope
-              ? resolveRecommendedScope(
+            !match.activityId && match.recommendedScope
+              ? run?.parentSearch
+                ? resolveParentScope(r.choices, match.recommendedScope)
+                : resolveRecommendedScope(
                   r.source,
                   candidates.filter(
                     (c) =>
@@ -1623,9 +1631,9 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
               r.verified !== true)
             throw new BadRequestException('Recommendation changed or requires individual review.');
         }
-        if (s.location.towerWide && (!a.location.floorKey || !a.location.towerKey ||
+        if (s.location.towerWide && ((!a.location.floorKey && !a.location.towerWide) || !a.location.towerKey ||
             !s.location.towerKey || s.location.towerKey !== a.location.towerKey))
-          throw new BadRequestException('Choose a specific floor for this tower allocation.');
+          throw new BadRequestException('Choose a floor or a confirmed tower-level activity in the same tower.');
         if (r.highConfidence && (compatibility !== 'MATCH' || !exactScope(s, a) ||
             learn?.(s, candidates)?.activityId !== a.id))
           throw new BadRequestException(
