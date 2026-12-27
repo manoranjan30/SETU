@@ -51,6 +51,7 @@ import {
   parentPackage,
   hasWorkEvidence,
   relatedWork,
+  scheduleFloors,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -103,6 +104,7 @@ function parentCandidate(source: Source, target: Candidate) {
   const a = source.location, b = target.location;
   if (!a.towerKey || a.towerKey !== b.towerKey || locationCompatibility(a, b) === 'CONFLICT') return false;
   if (a.towerWide) return !!b.floorKey || !!b.towerWide;
+  if (b.floorKeys) return !!a.floorKey && b.floorKeys.includes(a.floorKey) && !a.unitKey;
   return !!a.floorKey && a.floorKey === b.floorKey && (a.unitKey || null) === (b.unitKey || null);
 }
 type BlockRun = {
@@ -308,6 +310,15 @@ export class WoAiMappingService {
       );
       return matches.length === 1 ? matches[0] : null;
     };
+    const floorsByTower = new Map<number, EpsNode[]>();
+    for (const node of nodes) {
+      if (node.type !== 'FLOOR') continue;
+      const tower = ancestry(node.id).find(n => n.type === 'TOWER');
+      if (!tower) continue;
+      const floors = floorsByTower.get(tower.id) || [];
+      floors.push(node);
+      floorsByTower.set(tower.id, floors);
+    }
     const linkedActivityIds = new Set(plans.map((p) => p.activityId));
     const candidates: Candidate[] = activities
       .filter((a) => !a.isMilestone && a.activityType !== 'MILESTONE')
@@ -335,9 +346,11 @@ export class WoAiMappingService {
         const block = explicit.blockKey ? byNode.get(Number(explicit.blockKey)) : matchNode(segments,['BLOCK']);
         const tower = explicitNode?.type==='TOWER' ? explicitNode :
           matchNode(segments,['TOWER'],block?String(block.id):null) || block || explicitNode;
+        const span = tower && !explicit.unitKey
+          ? scheduleFloors(a.activityName, floorsByTower.get(tower.id) || []) : null;
         const floor = explicit.floorKey
           ? byNode.get(Number(explicit.floorKey))
-          : matchNode(
+          : span ? (span.range ? null : span.matches[0]) : matchNode(
               segments,
               ['FLOOR'],
               tower ? String(tower.id) : null,
@@ -352,9 +365,14 @@ export class WoAiMappingService {
           hasWoLink: linkedActivityIds.has(a.id),
           location: {
             ...location(explicit.unitKey ? Number(explicit.unitKey) : tower ? floor?.id || tower.id : null),
-            towerWide: !floor && !explicit.unitKey && tower?.type === 'TOWER' &&
+            ...(span?.range && !explicit.floorKey ? {
+              floorKeys: span.matches.map(n => String(n.id)),
+              floorRange: a.activityName.trim(),
+            } : {}),
+            towerWide: !span?.range && !floor && !explicit.unitKey && tower?.type === 'TOWER' &&
               (!!explicit.towerWide || parts.some(part => /^tower\s/.test(norm(part)))),
-            conflict: locationCompatibility(direct, wbsLocation) === 'CONFLICT',
+            conflict: locationCompatibility(direct, wbsLocation) === 'CONFLICT' ||
+              (!!explicit.floorKey && !!span && !span.matches.some(n => String(n.id) === explicit.floorKey)),
           },
         };
       });
@@ -1353,7 +1371,7 @@ export class WoAiMappingService {
             compact(activityScope(c)),
             compact(c.path, 300),
             c.location.tower,
-            c.location.floor,
+            c.location.floorRange || c.location.floor,
             c.location.unit,
             c.compatibility,
             ...(run?.parentSearch ? [exactScope(s, c) ? 'direct scope' :

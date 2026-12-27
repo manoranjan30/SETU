@@ -3,6 +3,8 @@ export type LocationIdentity = {
   floor: string | null;
   towerKey?: string | null;
   floorKey?: string | null;
+  floorKeys?: string[];
+  floorRange?: string;
   block?: string | null;
   blockKey?: string | null;
   unit?: string | null;
@@ -62,6 +64,31 @@ const tokens = (s: string) =>
       ),
   );
 
+function floorNumber(label: string): number | undefined {
+  const value = normalized(label).replace(/^(floor|level) /, '').replace(/ (floor|level)$/, '');
+  if (/^(basement|basement \d+|b\d+)$/.test(value)) return -1;
+  if (/^(ground|gf|g)$/.test(value)) return 0;
+  if (/^(terrace|roof)$/.test(value)) return 10000;
+  const words = ['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+  if (words.includes(value)) return words.indexOf(value) + 1;
+  const match = /^(\d+)(?:st|nd|rd|th)?$/.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function scheduleFloors(label: string, floors: { id: number; name: string }[]) {
+  const text = normalized(label.replace(/[-–—]/g, ' to '));
+  const range = text.split(/\s+to\s+/);
+  const start = floorNumber(range[0]);
+  const end = floorNumber(range[1] || range[0]);
+  if (start === undefined || end === undefined || start > end || range.length > 2) return null;
+  const matches = floors.filter(f => {
+    const number = floorNumber(f.name);
+    return number !== undefined && number >= start && number <= end;
+  });
+  if (range.length === 1 && matches.length !== 1) return null;
+  return { range: range.length === 2, matches };
+}
+
 export function locationCompatibility(
   source: LocationIdentity,
   target: LocationIdentity,
@@ -79,6 +106,10 @@ export function locationCompatibility(
     return 'CONFLICT';
   if (source.towerKey && target.towerKey && source.towerKey !== target.towerKey)
     return 'CONFLICT';
+  if (target.floorKeys)
+    return source.floorKey && target.floorKeys.includes(source.floorKey) &&
+      source.towerKey && source.towerKey === target.towerKey && !source.unitKey
+      ? 'MATCH' : 'CONFLICT';
   if (
     source.floor &&
     target.floor &&
@@ -107,10 +138,12 @@ const locationLabel = /^(?:(?:first|second|third|fourth|fifth|ground|basement|te
 function workLabel(value: string, path: string, location: LocationIdentity) {
   const parts = [value, ...path.split('/').reverse()];
   return parts.map(normalized).find(p => p && !locationLabel.test(p) &&
+    !/^(?:\d+(?:st|nd|rd|th)?|basement|ground|gf)(?: floor)? (?:to )?(?:\d+(?:st|nd|rd|th)?|terrace|roof)(?: floor)?$/.test(p) &&
     !/^(?:tower|block|level|basement)\b/.test(p) && !/^floor \d+\b/.test(p) &&
     ![location.floor, location.tower, location.block, location.unit].some(x => x && normalized(x) === p)) || '';
 }
 export function activityScope(c: Candidate) {
+  if (c.location.floorRange) return workLabel('', c.path, c.location);
   return workLabel(c.name, c.path, c.location);
 }
 export function measurementScope(s: MappingSource) {
@@ -162,6 +195,8 @@ export function parentPackage(s: MappingSource, c: Candidate) {
       /\b(?:lift|elevator)\b/.test(context + ' ' + target)) return true;
   if (/\b(?:anti termite|antitermite|termite treatment)\b/.test(work) &&
       /\b(?:soil treatment|pest control|foundation treatment|substructure treatment|basement treatment|anti termite|antitermite)\b/.test(target)) return true;
+  if (/\bstaircase\b/.test(work) && /\b(?:railing|handrail)\b/.test(work) &&
+      /\b(?:railing|handrail)\b/.test(target) && /\bstaircase\b/.test(context)) return true;
   if (/\b(?:external|exterior|facade)\b/.test(work) && /\b(?:paint|painting|emulsion|coating)\b/.test(work) &&
       /\b(?:external|exterior|facade)\b/.test(context + ' ' + target) &&
       /\b(?:paint|painting|emulsion|coating|finishes|finishing)\b/.test(target) &&

@@ -21,6 +21,8 @@ type Location = {
   floor: string | null;
   towerKey?: string | null;
   floorKey?: string | null;
+  floorKeys?: string[];
+  floorRange?: string;
   block?: string | null;
   blockKey?: string | null;
   unit?: string | null;
@@ -183,7 +185,7 @@ const err = (e: unknown) => {
 };
 const silent = { headers: { "X-Setu-Silent-Loader": "true" } };
 const locationText = (l: Location) =>
-  [l.block, l.tower === l.block ? null : l.tower, l.floor, l.unit]
+  [l.block, l.tower === l.block ? null : l.tower, l.floorRange || l.floor, l.unit]
     .filter(Boolean)
     .join(" / ") || "Unresolved location";
 const qty = (n: number) =>
@@ -198,6 +200,7 @@ const norm = (s: string) =>
 const compatible = (a: Location, b: Location) =>
   !(
     a.conflict || b.conflict ||
+    (b.floorKeys && (!a.floorKey || !b.floorKeys.includes(a.floorKey) || !!a.unitKey || !a.towerKey || a.towerKey !== b.towerKey)) ||
     (a.towerWide && ((!b.floorKey && !b.towerWide) || !a.towerKey || a.towerKey !== b.towerKey)) ||
     (a.unitKey && b.unitKey && a.unitKey !== b.unitKey) ||
     (a.blockKey && b.blockKey && a.blockKey !== b.blockKey) ||
@@ -323,7 +326,7 @@ export default function AiWoMapper({
       (c) =>
         (!block || c.location.blockKey === block) &&
         (!tower || c.location.towerKey === tower) &&
-        (!floor || c.location.floorKey === floor),
+        (!floor || c.location.floorKey === floor || c.location.floorKeys?.includes(floor)),
     );
     const unmatched = scoped.filter((c) => !(c.hasWoLink ?? linked.has(c.id)));
     return {
@@ -1743,7 +1746,7 @@ export default function AiWoMapper({
                               s.reviewOptions?.length ? "Possible activities · check scope before linking" : "No supported alternatives"}</small>
                             {(showLocation === s.id ? candidates.filter(c =>
                               !!s.location.towerKey && c.location.towerKey === s.location.towerKey &&
-                              (s.location.towerWide || (!!s.location.floorKey && c.location.floorKey === s.location.floorKey &&
+                              (s.location.towerWide || (!!s.location.floorKey && (c.location.floorKey === s.location.floorKey || c.location.floorKeys?.includes(s.location.floorKey)) &&
                                 (c.location.unitKey || null) === (s.location.unitKey || null))) &&
                               compatible(s.location, c.location)
                             ).map(c => c.id) : s.reviewOptions || []).map(id => {
