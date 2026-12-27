@@ -154,9 +154,14 @@ const queueCategory = (q: QueueItem | undefined, source: Source): Exclude<QueueV
       ? "DEFERRED"
       : q.origin === "LEARNED" && q.activityId && source.bulkTargetId === q.activityId
         ? "CONFIDENT"
-        : q.activityId || q.reason?.startsWith("Parent suggestion:")
+        : q.activityId
           ? "RECOMMENDED"
           : "SCOPE_ONLY";
+function reviewEvidence(reason: string) {
+  return reason.replace(/^Parent suggestion: .*?Candidates: .*?\. (?=Saved mapping precedent:|Suggested scope:)/, "")
+    .replace(/^Saved mapping precedent: [^.]*\. (?=Suggested scope:)/, "")
+    .replace(/^Parent suggestion: Choose from the schedule tree\. Candidates: .*/, "No supported match. Rescan to check the current schedule.");
+}
 const err = (e: unknown) => {
   const error = e as {
     code?: string;
@@ -462,7 +467,7 @@ export default function AiWoMapper({
         silent,
       );
       setBlockRun(data);
-      if (parentSearch) { setQueueView("RECOMMENDED"); setPage(0); }
+      if (parentSearch) { setQueueView("ALL"); setPage(0); }
       setEvents(data.events);
       setRequestId(data.id);
       setConsoleOpen(false);
@@ -975,7 +980,7 @@ export default function AiWoMapper({
                 <strong>{blockRun.highConfidence}</strong>
               </div>
               <div>
-                <small>{blockRun.parentSearch ? "For review" : "Recommendations"}</small>
+                <small>Recommendations</small>
                 <strong>{blockRun.recommendations}</strong>
               </div>
               <div>
@@ -1510,7 +1515,7 @@ export default function AiWoMapper({
                         {queueById.get(s.id)?.status === "DEFERRED"
                           ? "Deferred"
                           : "Awaiting review"}
-                        : {queueById.get(s.id)?.reason}
+                        : {reviewEvidence(queueById.get(s.id)?.reason || "")}
                       </small>
                     )}
                   </td>
@@ -1530,7 +1535,7 @@ export default function AiWoMapper({
                         </>
                       ) : q?.status === "PROPOSED" ? (
                         <span className="wam-warning">
-                          {q.reason?.startsWith("Parent suggestion:") ? "Choose activity before linking" : "No verified target yet"}
+                          No suitable activity found
                         </span>
                       ) : (
                         "-"
@@ -1763,13 +1768,13 @@ export default function AiWoMapper({
                       </td>
                       <td>
                         <strong>
-                          {r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
+                          {!r.activityId ? "No suitable activity found" : r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
                             ? "High confidence - learned"
                             : r.origin === "REFERENCE"
                               ? "Reference recommendation"
                               : "Manual / AI recommendation"}
                         </strong>
-                        <p>{r.reason}</p>
+                        <p>{reviewEvidence(r.reason)}</p>
                         <button
                           disabled={busy}
                           onClick={() => void queueAction([s.id], "defer")}
