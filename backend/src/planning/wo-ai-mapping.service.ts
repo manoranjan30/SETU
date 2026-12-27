@@ -1115,12 +1115,12 @@ export class WoAiMappingService {
         `${sources.length} measurement leaves; ${candidates.length} schedule activities; ${candidates.filter((c) => c.location.tower).length} with resolved tower.`,
       );
       const rows = ids
-        .filter(
-          (id) =>
-            (!run && !lookup.get(id)?.existing.length && !lookup.get(id)?.mapped) ||
-            (lookup.has(id) && inRunScope(lookup.get(id)!, run.scope) &&
-              (run.retry ? unresolved(queued.get(id)) : !queued.has(id))),
-        )
+        .filter((id) => {
+          const source = lookup.get(id);
+          if (!run) return !source?.existing.length && !source?.mapped;
+          return !!source && inRunScope(source, run.scope) &&
+            (run.retry ? unresolved(queued.get(id)) : !queued.has(id));
+        })
         .map((id) => {
           const source = lookup.get(id);
           if (!source)
