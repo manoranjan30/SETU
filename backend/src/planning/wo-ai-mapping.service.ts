@@ -50,6 +50,7 @@ import {
   compatibleWork,
   parentPackage,
   hasWorkEvidence,
+  relatedWork,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -881,7 +882,7 @@ export class WoAiMappingService {
           source.existing.length || source.mapped) continue;
       const local = (byTower.get(source.location.towerKey) || []).filter(c => parentCandidate(source, c));
       const choices = shortlist(source, local, limits.maxCandidates, [], true)
-        .filter(c => exactScope(source, c) || parentPackage(source, c) ||
+        .filter(c => exactScope(source, c) || parentPackage(source, c) || relatedWork(source, c) ||
           (c.score > 3 && hasWorkEvidence(source, c)));
       reviewOptions.set(source.id, choices.map(c => c.id));
     }
@@ -1355,12 +1356,19 @@ export class WoAiMappingService {
             c.location.floor,
             c.location.unit,
             c.compatibility,
+            ...(run?.parentSearch ? [exactScope(s, c) ? 'direct scope' :
+              parentPackage(s, c) ? 'possible reporting package' :
+              relatedWork(s, c) ? 'related trade' : 'check WBS scope'] : []),
           ]),
       }));
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
       const skill = run?.parentSearch ? WO_MAPPING_SKILL + `
-Parent search: each candidate is [activityId, work scope, WBS path, tower, floor, unit, location status]. Compare the BOQ operation, element, material, purpose and stage with the executable work. A shared location, material or sequence is insufficient. Reject flooring PCC vs tiles, lift pit screed vs floor screed, granite cladding vs plaster, kitchen platform vs pipes, staircase railing vs balcony railing, doors vs finishes, and opening covers vs doors. A parent must plausibly include the work, e.g. bore packing in waterproofing, only with supporting scope. Select a supplied ID only with positive evidence. Otherwise return null with the missing work and a concise reason. Never list rejected candidates.` : WO_MAPPING_SKILL;
+Parent search, planning engineer mode. Candidates are [activityId, executable scope, WBS, tower, floor, unit, location status, retrieval hint]. The hint is not a decision. For EACH row:
+1. Reconstruct the deliverable from BOQ, measurement, location and path. Separate location labels from work. Identify element, trade, material, operation, prerequisites and handover stage.
+2. Compare all candidates, including broader packages. Prefer the same deliverable. Otherwise ask which executable activity could reasonably carry the measured work within its reporting scope. Use the WBS and accepted examples as evidence. The activity need not repeat the BOQ wording. Do not reject a plausible package solely because the exact task is absent.
+3. Consider preparatory work, components and finishes of the same assembly. Examples: skirting under matching floor finishes; bore packing under waterproofing at penetrations; lift wall cladding under lift lobby stone or dado; termite treatment under applicable soil treatment; PCC under the correct base or foundation. Apply this reasoning to all trades. Never assume that an adjacent task, shared room, or shared material means inclusion. Do not use internal paint for exterior paint, kerb concrete for flooring PCC or doors for shaft covers.
+4. Return the supplied numeric activityId for the strongest direct or related reporting option. In reason state the relationship and the specific inclusion to verify. If there is no defensible choice, return null, explain the missing work and give recommendedScope. Never invent an ID or quantity. One JSON row per measurement.` : WO_MAPPING_SKILL;
       let inputChars = skill.length + 2;
       for (const row of promptRows) {
         const size = JSON.stringify(row).length + (sendRows.length ? 1 : 0);
@@ -1525,18 +1533,28 @@ Parent search: each candidate is [activityId, work scope, WBS path, tower, floor
         for (const row of rows) {
           if (row.budgetSkipped) continue;
           row.recommendation = true;
-          if (row.activityId) {
+          const result = parsed.get(row.source.id);
+          const packages = row.choices.filter(c => allowed.get(row.source.id)?.has(c.id) &&
+            (exactScope(row.source, c) || parentPackage(row.source, c)));
+          if (!row.activityId && result && packages.length === 1 &&
+              !/\b(?:different|unrelated|incompatible|not equivalent|wrong|excluded|conflict|no (?:suitable|compatible|plausible|relevant|valid|matching|candidate)|does not (?:cover|include|match))\b/i.test(result.reason)) {
+            const option = packages[0];
+            row.activityId = option.id;
+            row.origin = 'MANUAL';
+            row.reason = `SETU package for review: ${activityScope(option)} may cover ${measurementScope(row.source)}. Verify inclusion; AI did not select this activity.`;
+          } else if (row.activityId) {
             row.reason = 'Parent suggestion: ' + row.reason;
           } else {
             const missing = parsed.get(row.source.id)?.recommendedScope || measurementScope(row.source);
             row.reason = `Suggested scope: ${missing}. ${row.choices.length ? parsed.get(row.source.id)?.reason || 'No supported match.' : 'No compatible work found at this location.'}`;
           }
           log('PARENT', `Measurement ${row.source.id}: ${row.choices.length} candidates; ${row.activityId ? 'activity ' + row.activityId : 'no target'}. ${compact(row.reason, 180)}`);
+          log('OPTIONS', `Measurement ${row.source.id}: ${row.choices.map(c => c.id + ' ' + compact(activityScope(c), 65)).join('; ') || 'none'}`);
         }
       }
       log(
         'REVIEW',
-        `${rows.filter((r) => r.activityId !== null).length}/${rows.length} actual activity targets; ${rows.filter((r) => r.recommendation && !r.activityId).length} scope-only recommendations. Human approval required.`,
+        `${rows.filter((r) => r.activityId !== null).length}/${rows.length} actual activity targets; ${rows.filter((r) => r.recommendation && !r.activityId).length} missing scopes without a link. Human approval required.`,
       );
       return {
         rows,
