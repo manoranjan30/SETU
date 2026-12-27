@@ -153,6 +153,19 @@ export function compatibleWork(s: MappingSource, c: Candidate) {
 export function parentPackage(s: MappingSource, c: Candidate) {
   const work = tradeTerms(measurementScope(s));
   const target = tradeTerms(activityScope(c));
+  const context = tradeTerms(c.path);
+  if (/\bskirting\b/.test(work) && /\b(?:flooring|floor finish(?:es|ing)?|floor tile|tiling)\b/.test(target) &&
+      !/\b(?:dado|dadoing|wall tile)\b/.test(target) &&
+      !['balcony', 'toilet', 'staircase', 'kitchen', 'utility'].some(area =>
+        target.includes(area) && !work.includes(area))) return true;
+  if (/\b(?:lift|elevator)\b.*\bcladding\b/.test(work) && /\b(?:dado|dadoing|stone facing|cladding)\b/.test(target) &&
+      /\b(?:lift|elevator)\b/.test(context + ' ' + target)) return true;
+  if (/\b(?:anti termite|antitermite|termite treatment)\b/.test(work) &&
+      /\b(?:soil treatment|pest control|foundation treatment|substructure treatment|basement treatment|anti termite|antitermite)\b/.test(target)) return true;
+  if (/\b(?:external|exterior|facade)\b/.test(work) && /\b(?:paint|painting|emulsion|coating)\b/.test(work) &&
+      /\b(?:external|exterior|facade)\b/.test(context + ' ' + target) &&
+      /\b(?:paint|painting|emulsion|coating|finishes|finishing)\b/.test(target) &&
+      !/\binternal\b/.test(target)) return true;
   const packages: [RegExp, RegExp][] = [
     [/\b(?:kitchen|granite)\b.*\b(?:platform|countertop|counter top)\b/, /\b(?:kitchen platform|kitchen counter|kitchen countertop|kitchen counter top|kitchen slab|kitchen fit out|kitchen fixtures|kitchen installation|countertop installation)\b/],
     [/\b(?:lift|elevator) pit\b/, /\b(?:lift|elevator) pit (?:works|construction|finishing|waterproofing|civil works)\b/],
@@ -174,6 +187,32 @@ export function hasWorkEvidence(s: MappingSource, c: Candidate) {
     !/^(?:\d+\w*|first|second|third|typical|ground|basement|balcony|shaft|kitchen|toilet|lift|wall|internal|external|common|area|civil|finishing|structure|installation|fixing|including|support|works?)$/.test(t));
 }
 
+// Retrieve related packages beyond fixed examples, using the work and the
+// executable leaf, never a shared tower/floor label or a WBS heading alone.
+export function relatedWork(s: MappingSource, c: Candidate) {
+  const work = tradeTerms(measurementScope(s));
+  const target = tradeTerms(activityScope(c));
+  if (!work || !target || !compatibleWork(s, c)) return false;
+  const groups = [
+    /\b(?:electrical|wiring|cable|conduit|switchgear|lighting|earthing|power|distribution board)\b/,
+    /\b(?:plumbing|sanitary|drainage|water supply|pipework|piping|fixtures)\b/,
+    /\b(?:hvac|ventilation|ducting|air conditioning|exhaust|chiller)\b/,
+    /\b(?:fire fighting|fire protection|sprinklers?|hydrants?|fire alarm)\b/,
+    /\b(?:joinery|carpentry|woodwork|door frames?|shutters?|hardware)\b/,
+    /\b(?:landscaping|horticulture|planting|irrigation|turf)\b/,
+    /\b(?:excavation|earthwork|backfill|backfilling|compaction|soil filling)\b/,
+    /\b(?:painting|paint|primer|putty|emulsion|coating)\b/,
+    /\b(?:waterproofing|membrane|waterproof|sealing|sealant)\b/,
+    /\b(?:blockwork|masonry|brickwork|blocks|brick)\b/,
+    /\b(?:reinforcement|reinforcement steel|steel reinforcement|tmt|steel bars)\b/,
+    /\b(?:glazing|glass|windows?|fenestration|aluminium windows?)\b/,
+  ];
+  if (!groups.some(group => group.test(work) && group.test(target))) return false;
+  if (/\b(?:external|exterior)\b/.test(work) && /\binternal\b/.test(target)) return false;
+  if (/\binternal\b/.test(work) && /\b(?:external|exterior)\b/.test(target)) return false;
+  return true;
+}
+
 export function shortlist(
   source: MappingSource,
   candidates: Candidate[],
@@ -182,14 +221,19 @@ export function shortlist(
   parentSearch = false,
 ) {
   const work = tradeTerms(measurementScope(source));
-  const related = parentSearch && /\bbore\s*packing\b/.test(work) ? 'waterproofing' : '';
   const sourceTokens = tokens(work);
   const seen = new Set<number>();
   return candidates
     .flatMap((c) => {
       const compatibility = locationCompatibility(source.location, c.location);
       const packageMatch = parentSearch && parentPackage(source, c);
+      const related = parentSearch && relatedWork(source, c);
       if (compatibility === 'CONFLICT' || seen.has(c.id) || (!packageMatch && !compatibleWork(source, c))) return [];
+      if (parentSearch && !packageMatch && !exactScope(source, c) &&
+          /\b(?:skirting|anti termite|antitermite|termite treatment)\b/.test(work) &&
+          !hasWorkEvidence(source, c)) return [];
+      if (parentSearch && /\b(?:external|exterior|facade)\b/.test(work) &&
+          /\binternal\b/.test(tradeTerms(activityScope(c)))) return [];
       seen.add(c.id);
       const terms = tokens(tradeTerms(activityScope(c))),
         shared = [...terms].filter((t) => sourceTokens.has(t)).length;
@@ -198,9 +242,10 @@ export function shortlist(
       ).length;
       const score =
         (packageMatch ? 15 : 0) +
+        (related ? 9 : 0) +
         (parentSearch && hasWorkEvidence(source, c) ? 6 : 0) +
         (parentSearch ? contextShared * 2 : 0) +
-        (related && tradeTerms(`${c.name} ${c.path}`).includes(related) ? 10 : 0) +
+        (parentSearch && /\bbore\s*packing\b/.test(work) && /\bwaterproofing\b/.test(tradeTerms(activityScope(c))) ? 10 : 0) +
         (shared * 5) / Math.max(1, terms.size) +
         (exactScope(source, c) ? 12 : 0) +
         Math.min(2, contextShared * 0.25) +

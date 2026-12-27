@@ -37,6 +37,10 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
 describe('AI WO candidate safety', () => {
   it.each([
     ['Kitchen Granite Platform including base support', 'Kitchen fit out', 'Kitchen pipe works'],
+    ['Lift wall granite cladding', 'Lift lobby dado works', 'Toilet dado works'],
+    ['Skirting', 'Floor finishes', 'Wall dado works'],
+    ['Anti termite treatment', 'Foundation treatment', 'Foundation formwork'],
+    ['External painting', 'Facade finishes', 'Internal painting'],
     ['Lift pit screed', 'Lift pit construction', 'Floor screed'],
     ['MS Staircase Railing including Paint', 'Staircase metal works', 'Balcony railing'],
     ['Flooring PCC', 'Floor base preparation', 'Vitrified tile flooring'],
@@ -61,6 +65,14 @@ describe('AI WO candidate safety', () => {
     const bad = { ...candidate(1, '1st floor'), path: 'Tower A / ' + wrong };
     const good = { ...bad, id: 2, path: 'Tower A / ' + work };
     expect(shortlist(item, [bad, good, good], 10, [], true).map(c => c.id)).toEqual([2]);
+  });
+  it.each([
+    ['Cable termination', 'Electrical installation', 'Plumbing installation'],
+    ['Ducting insulation', 'HVAC installation', 'Floor finishes'],
+    ['Turf laying', 'Landscaping', 'Internal painting'],
+  ])('ranks related trade work for %s above unrelated activities', (description, work, wrong) => {
+    const choices = [candidate(1, wrong), candidate(2, work)];
+    expect(shortlist({ ...source, description }, choices, 1, [], true)[0].id).toBe(2);
   });
   it('does not guess between activities with the same parent scope', () => {
     const choices = [candidate(1, 'Foundation'), candidate(2, 'Footing')].map(c => ({ ...c, path: 'Structure / Sub Structure Works' }));

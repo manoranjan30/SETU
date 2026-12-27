@@ -771,7 +771,7 @@ export default function AiWoMapper({
     const q = queueById.get(r.source.id);
     const l = r.source.location;
     return !!a && q?.status === "PROPOSED" && q.activityId === a.id &&
-      !q.reason?.startsWith("Parent suggestion:") && !l.towerWide &&
+      !q.reason?.startsWith("Parent suggestion:") && !q.reason?.startsWith("SETU package for review:") && !l.towerWide &&
       !!l.floorKey && l.floorKey === a.location.floorKey && !!l.towerKey &&
       l.towerKey === a.location.towerKey && known(l, a.location) && compatible(l, a.location) &&
       !r.source.existing.length && !r.source.mapped && r.quantity > 0 && r.quantity <= r.source.remaining;
@@ -1814,7 +1814,7 @@ export default function AiWoMapper({
                       </td>
                       <td>
                         <strong>
-                          {!r.activityId ? "No AI match" : r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
+                          {!r.activityId ? "No AI match" : r.reason.startsWith("SETU package for review:") ? "SETU suggestion · verify scope" : r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
                             ? "High confidence - learned"
                             : r.origin === "REFERENCE"
                               ? "Reference recommendation"
