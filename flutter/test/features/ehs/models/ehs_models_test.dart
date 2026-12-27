@@ -26,5 +26,29 @@ void main() {
         expect(s.color, isNotNull);
       }
     });
+
+    test('HELD is parsed as on hold, not open', () {
+      expect(EhsObsStatus.fromString('HELD'), EhsObsStatus.held);
+    });
+  });
+
+  test('site observation reads the server field names', () {
+    final o = EhsSiteObservation.fromJson({
+      'id': 'a1',
+      'projectId': 3,
+      'description': 'No harness',
+      'severity': 'MAJOR',
+      'status': 'HELD',
+      'rectificationText': 'Harness provided',
+      'closureRemarks': 'Verified',
+      'holdReason': 'Awaiting PPE delivery',
+      'rectificationRejectedRemarks': 'Photo unclear',
+      'createdAt': '2026-12-20T10:00:00Z',
+    });
+    expect(o.isHeld, isTrue);
+    expect(o.rectificationNotes, 'Harness provided');
+    expect(o.closureNotes, 'Verified');
+    expect(o.holdReason, 'Awaiting PPE delivery');
+    expect(o.rejectionRemarks, 'Photo unclear');
   });
 }

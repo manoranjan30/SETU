@@ -107,7 +107,7 @@ const locationLabel = /^(?:(?:first|second|third|fourth|fifth|ground|basement|te
 function workLabel(value: string, path: string, location: LocationIdentity) {
   const parts = [value, ...path.split('/').reverse()];
   return parts.map(normalized).find(p => p && !locationLabel.test(p) &&
-    !/^(?:tower|block|level|floor|basement)\b/.test(p) &&
+    !/^(?:tower|block|level|basement)\b/.test(p) && !/^floor \d+\b/.test(p) &&
     ![location.floor, location.tower, location.block, location.unit].some(x => x && normalized(x) === p)) || '';
 }
 export function activityScope(c: Candidate) {
@@ -149,6 +149,24 @@ export function compatibleWork(s: MappingSource, c: Candidate) {
   return true;
 }
 
+// Only executable activity names qualify. A WBS ancestor alone cannot receive progress.
+export function parentPackage(s: MappingSource, c: Candidate) {
+  const work = tradeTerms(measurementScope(s));
+  const target = tradeTerms(activityScope(c));
+  const packages: [RegExp, RegExp][] = [
+    [/\b(?:kitchen|granite)\b.*\b(?:platform|countertop|counter top)\b/, /\b(?:kitchen platform|kitchen counter|kitchen countertop|kitchen counter top|kitchen slab|kitchen fit out|kitchen fixtures|kitchen installation|countertop installation)\b/],
+    [/\b(?:lift|elevator) pit\b/, /\b(?:lift|elevator) pit (?:works|construction|finishing|waterproofing|civil works)\b/],
+    [/\b(?:lift|elevator)\b.*\bcladding\b/, /\b(?:lift|elevator) (?:lobby |wall )?(?:stone|granite|cladding|wall finishes|wall finishing)\b/],
+    [/\b(?:balcony|shaft|cutout|cut out)\b.*\b(?:cover|covering|sheet)\b/, /\b(?:opening|cutout|cut out|shaft|balcony) (?:protection|covers|covering|closure|safety covers)\b/],
+    [/\b(?:balcony|living|dining)\b.*\bdoors?\b/, /\b(?:door installation|door fixing|doors and windows|door and window|aluminium joinery|upvc joinery|sliding doors)\b/],
+    [/\b(?:staircase|stair|stairs)\b.*\b(?:railing|handrail)\b/, /\b(?:staircase|stair|stairs) (?:metal works|steel works|fabrication|handrails|railings|ms works)\b/],
+    [/\b(?:toilet|bathroom)\b.*\b(?:flooring|tile)\b/, /\b(?:toilet|bathroom) (?:floor finishes|floor finishing|floor tiling|flooring|tile works|tiling)\b/],
+    [/\b(?:flooring pcc|pcc flooring|floor pcc)\b/, /\b(?:floor base|floor preparation|floor bedding|base concrete|floor concrete|floor levelling|floor leveling)\b/],
+  ];
+  return packages.some(([source, parent]) => source.test(work) && parent.test(target)) &&
+    !/\b(?:dado|dadoing|vitrified|plastering|skirting|pipe|pipes|fire door|shaft door|balcony railing|painting|putty)\b/.test(target);
+}
+
 export function shortlist(
   source: MappingSource,
   candidates: Candidate[],
@@ -163,7 +181,8 @@ export function shortlist(
   return candidates
     .flatMap((c) => {
       const compatibility = locationCompatibility(source.location, c.location);
-      if (compatibility === 'CONFLICT' || seen.has(c.id) || !compatibleWork(source, c)) return [];
+      const packageMatch = parentSearch && parentPackage(source, c);
+      if (compatibility === 'CONFLICT' || seen.has(c.id) || (!packageMatch && !compatibleWork(source, c))) return [];
       seen.add(c.id);
       const terms = tokens(tradeTerms(activityScope(c))),
         shared = [...terms].filter((t) => sourceTokens.has(t)).length;
@@ -171,6 +190,7 @@ export function shortlist(
         sourceTokens.has(t),
       ).length;
       const score =
+        (packageMatch ? 15 : 0) +
         (parentSearch ? contextShared * 2 : 0) +
         (related && tradeTerms(`${c.name} ${c.path}`).includes(related) ? 10 : 0) +
         (shared * 5) / Math.max(1, terms.size) +

@@ -846,9 +846,17 @@ class ApiEndpoints {
   /// GET/POST/PUT /ehs/:projectId/legal
   static String ehsLegal(int projectId) => '/ehs/$projectId/legal';
 
-  /// PUT /ehs/:projectId/legal/:id
-  static String ehsLegalItem(int projectId, int itemId) =>
-      '/ehs/$projectId/legal/$itemId';
+  /// PUT /ehs/legal/:id (backend item routes are not project-prefixed).
+  static String ehsLegalItem(int projectId, int itemId) => '/ehs/legal/$itemId';
+
+  /// Generic EHS register routes (see EhsController):
+  /// GET/POST `/ehs/:projectId/<register>`, PUT/DELETE `/ehs/<register>/:id`.
+  static String ehsRegister(int projectId, String register) =>
+      '/ehs/$projectId/$register';
+  static String ehsRegisterItem(String register, int id) => '/ehs/$register/$id';
+
+  /// GET /ehs/:projectId/labor-stats?month=YYYY-MM (manhours calculation).
+  static String ehsLaborStats(int projectId) => '/ehs/$projectId/labor-stats';
 
   /// GET/POST /ehs/:projectId/machinery
   static String ehsMachinery(int projectId) => '/ehs/$projectId/machinery';

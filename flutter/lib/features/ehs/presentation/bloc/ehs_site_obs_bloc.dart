@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -105,6 +107,25 @@ class DeleteEhsSiteObs extends EhsSiteObsEvent {
 
   @override
   List<Object?> get props => [id];
+}
+
+/// "Not satisfactory": send a RECTIFIED observation back to OPEN.
+class RejectEhsSiteObsRectification extends EhsSiteObsEvent {
+  final String id;
+  final String remarks;
+  const RejectEhsSiteObsRectification({required this.id, required this.remarks});
+  @override
+  List<Object?> get props => [id, remarks];
+}
+
+/// Put an observation on hold (or release it with [release] = true).
+class HoldEhsSiteObs extends EhsSiteObsEvent {
+  final String id;
+  final String? reason;
+  final bool release;
+  const HoldEhsSiteObs({required this.id, this.reason, this.release = false});
+  @override
+  List<Object?> get props => [id, reason, release];
 }
 
 /// Load the next page of EHS observations (infinite scroll).
@@ -252,6 +273,47 @@ class EhsSiteObsBloc extends Bloc<EhsSiteObsEvent, EhsSiteObsState> {
     on<RectifyEhsSiteObs>(_onRectify);
     on<CloseEhsSiteObs>(_onClose);
     on<DeleteEhsSiteObs>(_onDelete);
+    on<RejectEhsSiteObsRectification>(_onReject);
+    on<HoldEhsSiteObs>(_onHold);
+  }
+
+  /// Online only (needs the server to validate the current status).
+  Future<void> _onReject(
+    RejectEhsSiteObsRectification event,
+    Emitter<EhsSiteObsState> emit,
+  ) async {
+    try {
+      await _api.rejectEhsSiteObsRectification(id: event.id, remarks: event.remarks);
+      emit(const EhsSiteObsActionSuccess('rejected'));
+    } catch (e) {
+      emit(EhsSiteObsActionError(_actionError(e, 'Could not reject the rectification')));
+    }
+  }
+
+  Future<void> _onHold(
+    HoldEhsSiteObs event,
+    Emitter<EhsSiteObsState> emit,
+  ) async {
+    try {
+      if (event.release) {
+        await _api.unholdEhsSiteObs(id: event.id);
+      } else {
+        await _api.holdEhsSiteObs(id: event.id, reason: event.reason);
+      }
+      emit(EhsSiteObsActionSuccess(event.release ? 'released' : 'held'));
+    } catch (e) {
+      emit(EhsSiteObsActionError(
+          _actionError(e, event.release ? 'Could not release the hold' : 'Could not put on hold')));
+    }
+  }
+
+  String _actionError(Object e, String fallback) {
+    if (e is DioException && e.error is ApiException) e = e.error!;
+    if (e is NetworkException || e is DioException) {
+      return '$fallback — needs internet. Please retry when online.';
+    }
+    if (e is ApiException && e.message.isNotEmpty) return '$fallback: ${e.message}';
+    return '$fallback. Please retry.';
   }
 
   /// Initial load — resets pagination and shows a full-screen spinner.

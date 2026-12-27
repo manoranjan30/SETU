@@ -48,6 +48,7 @@ import {
   activityScope,
   measurementScope,
   compatibleWork,
+  parentPackage,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -117,6 +118,8 @@ type BlockRun = {
   highConfidence: number;
   recommendations: number;
   scopeOnly: number;
+  noCandidates: number;
+  noTarget: number;
   deferred: number;
   skipped: number;
   batches: number;
@@ -554,6 +557,8 @@ export class WoAiMappingService {
         highConfidence: 0,
         recommendations: 0,
         scopeOnly: 0,
+        noCandidates: 0,
+        noTarget: 0,
         deferred: 0,
         skipped: 0,
         batches: 0,
@@ -681,7 +686,11 @@ export class WoAiMappingService {
             else if (q.origin === 'LEARNED' && q.activityId && result.rows.find(r => r.source.id === id)?.source.bulkTargetId === q.activityId)
               run.highConfidence++;
             else if (q.activityId) run.recommendations++;
-            else run.scopeOnly++;
+            else {
+              run.scopeOnly++;
+              if (result.rows.find(r => r.source.id === id)?.choices.length) run.noTarget++;
+              else run.noCandidates++;
+            }
             done.add(id);
           }
         }
@@ -1472,7 +1481,8 @@ Parent search: each candidate is [activityId, work scope, WBS path, tower, floor
                   match.recommendedScope,
                 )
               : null;
-          r.activityId = match.activityId || (fallback && compatibleWork(r.source, fallback) &&
+          r.activityId = match.activityId || (fallback && (compatibleWork(r.source, fallback) ||
+            (run?.parentSearch && parentPackage(r.source, fallback))) &&
             allowed.get(r.source.id)?.has(fallback.id) ? fallback.id : null);
           r.reason = match.reason;
           r.recommendation = !!r.activityId || !!match.recommendedScope;
@@ -1500,7 +1510,7 @@ Parent search: each candidate is [activityId, work scope, WBS path, tower, floor
             const missing = parsed.get(row.source.id)?.recommendedScope || measurementScope(row.source);
             row.reason = `Suggested scope: ${missing}. ${row.choices.length ? parsed.get(row.source.id)?.reason || 'No supported match.' : 'No compatible work found at this location.'}`;
           }
-          log('PARENT', `Measurement ${row.source.id}: ${row.activityId ? 'activity ' + row.activityId : 'no suitable activity'}.`);
+          log('PARENT', `Measurement ${row.source.id}: ${row.choices.length} candidates; ${row.activityId ? 'activity ' + row.activityId : 'no target'}. ${compact(row.reason, 180)}`);
         }
       }
       log(

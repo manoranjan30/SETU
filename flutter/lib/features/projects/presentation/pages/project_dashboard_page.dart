@@ -553,7 +553,7 @@ class _StatCardsSection extends StatelessWidget {
               onTap: () => _goQualityObs(context),
             ),
           // Open EHS observations — requires any EHS access
-          if (ps.hasAnyEhsAccess)
+          if (ps.hasAnyEhsObsAccess)
             _CardDef(
               label: 'Open EHS\nObservations',
               icon: Icons.health_and_safety_outlined,
@@ -933,7 +933,7 @@ class _ModuleGrid extends StatelessWidget {
         ps.canReadSnag;
     final showEhs = ps.hasAnyEhsAccess ||
         ps.hasAnyEhsIncidentAccess ||
-        ps.canReadEhsDashboard;
+        ps.hasAnyEhsHubAccess;
 
     // Pull live counts from the already-loaded DashboardCubit so each
     // module tile can surface its own "insight" badge — e.g. Quality shows

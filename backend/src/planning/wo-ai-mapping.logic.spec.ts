@@ -36,6 +36,17 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
 });
 describe('AI WO candidate safety', () => {
   it.each([
+    ['Kitchen Granite Platform including base support', 'Kitchen fit out', 'Kitchen pipe works'],
+    ['Lift pit screed', 'Lift pit construction', 'Floor screed'],
+    ['MS Staircase Railing including Paint', 'Staircase metal works', 'Balcony railing'],
+    ['Flooring PCC', 'Floor base preparation', 'Vitrified tile flooring'],
+    ['Utility shaft covering sheet', 'Shaft protection', 'Fire door fixing'],
+  ])('finds a broader package for %s without substituting adjacent work', (work, parent, wrong) => {
+    const item = { ...source, description: 'First Floor', boq: '004 / 3C / ' + work };
+    const choices = [parent, wrong].map((path, i) => ({ ...candidate(i + 1, '1st floor'), path }));
+    expect(shortlist(item, choices, 10, [], true).map(c => c.id)).toEqual([1]);
+  });
+  it.each([
     ['Flooring PCC', 'Vitrified Tile Flooring'],
     ['Lift pit Screed', 'Waterproofing Screed works'],
     ['Lift Wall Granite Cladding', 'Gypsum wall Plastering'],

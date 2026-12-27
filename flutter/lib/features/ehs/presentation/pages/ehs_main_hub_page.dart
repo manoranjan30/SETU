@@ -29,7 +29,7 @@ class EhsMainHubPage extends StatelessWidget {
     final theme = Theme.of(context);
 
     final tiles = <_HubTile>[
-      if (ps.hasAnyEhsAccess)
+      if (ps.hasAnyEhsObsAccess)
         _HubTile(
           icon: Icons.health_and_safety_outlined,
           color: const Color(0xFFD97706),
@@ -55,12 +55,13 @@ class EhsMainHubPage extends StatelessWidget {
             ),
           )),
         ),
-      if (ps.canReadEhsDashboard)
+      if (ps.hasAnyEhsHubAccess)
         _HubTile(
           icon: Icons.shield_outlined,
           color: const Color(0xFF7C3AED),
           title: 'EHS Hub',
-          subtitle: 'Manhours, training, legal, machinery, vehicles',
+          subtitle: 'Performance, manhours, inspections, training, legal, '
+              'machinery, incident register, vehicles, competency',
           onTap: () => Navigator.push(context, MaterialPageRoute(
             builder: (_) => EhsHubPage(projectId: projectId, projectName: projectName),
           )),

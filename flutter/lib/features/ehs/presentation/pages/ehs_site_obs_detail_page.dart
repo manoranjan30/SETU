@@ -71,6 +71,25 @@ class EhsSiteObsDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
+            // ── Hold / rejection notes ──────────────────────────────────────
+            if (obs.isHeld) ...[
+              _Section(
+                icon: Icons.pause_circle_outline,
+                title: 'On Hold',
+                child: Text(obs.holdReason?.isNotEmpty == true ? obs.holdReason! : 'No reason given',
+                    style: theme.textTheme.bodyMedium),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (obs.isOpen && obs.rejectionRemarks?.isNotEmpty == true) ...[
+              _Section(
+                icon: Icons.replay_circle_filled_outlined,
+                title: 'Rectification Rejected',
+                child: Text(obs.rejectionRemarks!, style: theme.textTheme.bodyMedium),
+              ),
+              const SizedBox(height: 12),
+            ],
+
             // ── Description ─────────────────────────────────────────────────
             _Section(
               icon: Icons.description_outlined,
@@ -193,12 +212,55 @@ class EhsSiteObsDetailPage extends StatelessWidget {
     final canClose = ps.canCloseEhsObs &&
         (obs.isRectified || (obs.isOpen && obs.severity == 'INFO'));
 
-    if (!canRectify && !canClose) return null;
+    final canReject = obs.isRectified && ps.canRejectEhsRectification;
+    final canHold = (obs.isOpen || obs.isRectified) && ps.canHoldEhsObs;
+    final canRelease = obs.isHeld && ps.canHoldEhsObs;
+    final secondary = canReject || canHold || canRelease;
+
+    if (!canRectify && !canClose && !secondary) return null;
 
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (secondary)
+              Padding(
+                padding: EdgeInsets.only(bottom: canRectify || canClose ? 8 : 0),
+                child: Row(children: [
+                  if (canReject)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _reject(context),
+                        icon: const Icon(Icons.thumb_down_alt_outlined, size: 16),
+                        label: const Text('Not Satisfactory'),
+                        style: OutlinedButton.styleFrom(foregroundColor: Colors.red.shade700),
+                      ),
+                    ),
+                  if (canReject && (canHold || canRelease)) const SizedBox(width: 10),
+                  if (canHold)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _hold(context),
+                        icon: const Icon(Icons.pause_circle_outline, size: 16),
+                        label: const Text('Hold'),
+                      ),
+                    ),
+                  if (canRelease)
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => context
+                            .read<EhsSiteObsBloc>()
+                            .add(HoldEhsSiteObs(id: obs.id, release: true)),
+                        icon: const Icon(Icons.play_circle_outline, size: 16),
+                        label: const Text('Release Hold'),
+                      ),
+                    ),
+                ]),
+              ),
+            if (canRectify || canClose)
+              Row(
           children: [
             if (canRectify)
               Expanded(
@@ -221,6 +283,56 @@ class EhsSiteObsDetailPage extends StatelessWidget {
                       backgroundColor: const Color(0xFF16A34A)),
                 ),
               ),
+          ],
+        ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Asks for a remark (the backend requires one) before rejecting.
+  Future<void> _reject(BuildContext context) async {
+    final remarks = await _askText(context,
+        title: 'Rectification not satisfactory', label: 'Remarks *', required: true);
+    if (remarks != null && context.mounted) {
+      context
+          .read<EhsSiteObsBloc>()
+          .add(RejectEhsSiteObsRectification(id: obs.id, remarks: remarks));
+    }
+  }
+
+  Future<void> _hold(BuildContext context) async {
+    final reason = await _askText(context, title: 'Put observation on hold', label: 'Reason');
+    if (reason != null && context.mounted) {
+      context.read<EhsSiteObsBloc>().add(HoldEhsSiteObs(id: obs.id, reason: reason));
+    }
+  }
+
+  /// Returns the trimmed text, or null when cancelled.
+  Future<String?> _askText(BuildContext context,
+      {required String title, required String label, bool required = false}) {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            maxLines: 3,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: required && ctrl.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              child: const Text('Confirm'),
+            ),
           ],
         ),
       ),
@@ -322,6 +434,12 @@ class EhsSiteObsDetailPage extends StatelessWidget {
         return 'Observation closed';
       case 'deleted':
         return 'Observation deleted';
+      case 'rejected':
+        return 'Rectification rejected — observation reopened';
+      case 'held':
+        return 'Observation put on hold';
+      case 'released':
+        return 'Hold released';
       default:
         return 'Done';
     }

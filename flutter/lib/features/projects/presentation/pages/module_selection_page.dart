@@ -151,7 +151,7 @@ class ModuleSelectionPage extends StatelessWidget {
           ),
           // ── EHS Observations ──────────────────────────────────────────────
           // Permission gate: user must have any EHS access
-          if (ps.hasAnyEhsAccess) ...[
+          if (ps.hasAnyEhsObsAccess) ...[
             const Divider(height: 1),
             _ModuleRow(
               icon: Icons.health_and_safety_outlined,
