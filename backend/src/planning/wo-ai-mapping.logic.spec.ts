@@ -34,6 +34,17 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it('does not treat two absent floors or an unspecified apartment as an exact match', () => {
+    const tower = { tower: '3D', floor: null };
+    expect(locationCompatibility(tower, tower)).toBe('UNKNOWN');
+    expect(locationCompatibility(location, { ...location, unitKey: '101' })).toBe('UNKNOWN');
+    expect(locationCompatibility({ ...location, unitKey: '101' }, { ...location, unitKey: '102' })).toBe('CONFLICT');
+    expect(shortlist(source, [candidate(1, 'Slab reinforcement', { ...location, conflict: true })], 5)).toEqual([]);
+  });
+  it('ranks construction synonyms above adjacent stages', () => {
+    expect(shortlist({ ...source, description: 'Slab shuttering', boq: 'RCC', measurement: 'Slab' },
+      [candidate(1, 'Slab concrete'), candidate(2, 'Slab formwork')], 1)[0].id).toBe(2);
+  });
   it('accepts numeric-string identifiers only when they are supplied local candidates', () => {
     expect(
       parseSuggestions(

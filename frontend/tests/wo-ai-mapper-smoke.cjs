@@ -24,6 +24,7 @@ async function run(){
     assert.equal(await page.getByRole('button',{name:'Confirm links'}).isDisabled(),true);
     assert.equal(await page.getByLabel('Schedule activity for 71').locator('option[value="81"]').count(),0);
     await page.getByLabel('Link quantity for 71').fill('800');
+    await page.getByLabel('Review reason for 71').fill('Verified slab reinforcement on drawing S1');
     await page.getByRole('checkbox',{name:'Approve measurement 71'}).check();
     if(process.env.WO_AI_SCREENSHOT)await page.screenshot({path:process.env.WO_AI_SCREENSHOT});
     page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Confirm links'}).click();

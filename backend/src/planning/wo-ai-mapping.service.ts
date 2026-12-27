@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AiProviderError } from '../ai-insights/providers/ai-provider-error';
-import { DataSource, EntityManager, In, IsNull } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import {
   AiJobConfigService,
   effectiveOutputLimit,
@@ -36,6 +36,7 @@ import {
   LocationIdentity,
   MappingSource,
   locationCompatibility,
+  exactScope,
   shortlist,
   parseSuggestions,
   WO_MAPPING_SKILL,
@@ -49,6 +50,7 @@ import { WoAiReview } from './entities/wo-ai-review.entity';
 import { AiCompletionResponse } from '../ai-insights/providers/ai-provider.interface';
 
 type Source = MappingSource & {
+  bulkTargetId?: number;
   allocated: number;
   mapped: number;
   locationId: number | null;
@@ -188,12 +190,16 @@ export class WoAiMappingService {
         path.find((n) => n.type === 'TOWER') ||
         path.find((n) => n.type === 'BLOCK');
       const floor = path.find((n) => n.type === 'FLOOR');
+      const unit = path.find((n) => n.type === 'UNIT');
       const block = path.find((n) => n.type === 'BLOCK');
       return {
         tower: tower?.name || null,
         floor: floor?.name || null,
         towerKey: tower ? String(tower.id) : null,
         floorKey: floor ? String(floor.id) : null,
+        unit: unit?.name || null,
+        unitKey: unit ? String(unit.id) : null,
+        towerWide: byNode.get(id!)?.type === 'TOWER',
         block: block?.name || null,
         blockKey: block ? String(block.id) : null,
       };
@@ -201,10 +207,19 @@ export class WoAiMappingService {
     const scopeIds = nodes.map((n) => n.id);
     const [wbs, activities, items, plans] = await Promise.all([
       m.findBy(WbsNode, { projectId: In(scopeIds) }),
-      m.find(Activity, {
-        where: { projectId: In(scopeIds), originVersionId: IsNull() },
-        relations: ['wbsNode'],
-      }),
+      m.getRepository(Activity).createQueryBuilder('a')
+        .leftJoinAndSelect('a.wbsNode', 'wbs')
+        .where('a.projectId IN (:...scopeIds)', { scopeIds })
+        .andWhere(`(a.id IN (
+          SELECT av."activityId" FROM activity_version av
+          WHERE av."versionId" = (SELECT sv.id FROM schedule_version sv
+            WHERE sv."projectId" = :projectId AND sv."versionType" = 'WORKING' AND sv."isActive"
+            ORDER BY sv."createdOn" DESC, sv.id DESC LIMIT 1)
+        ) OR (a."originVersionId" IS NULL AND NOT EXISTS (
+          SELECT 1 FROM schedule_version sv WHERE sv."projectId" = :projectId
+            AND sv."versionType" = 'WORKING' AND sv."isActive"
+        )))`, { projectId })
+        .getMany(),
       m
         .getRepository(WorkOrderItem)
         .createQueryBuilder('i')
@@ -296,7 +311,10 @@ export class WoAiMappingService {
           pathParts: parts,
           wbsNodeId: a.wbsNode?.id,
           hasWoLink: linkedActivityIds.has(a.id),
-          location: location(tower ? floor?.id || tower.id : null),
+          location: {
+            ...location(explicit.unitKey ? Number(explicit.unitKey) : tower ? floor?.id || tower.id : null),
+            conflict: locationCompatibility(direct, wbsLocation) === 'CONFLICT',
+          },
         };
       });
     const byItem = new Map<number, WoActivityPlan[]>();
@@ -332,7 +350,8 @@ export class WoAiMappingService {
         const unitConflict =
           !!i.measurementElement?.uom &&
           norm(i.uom) !== norm(i.measurementElement.uom);
-        const reason =
+        const conflict = locationCompatibility(location(i.measurementElement?.epsNodeId), location(i.boqItem?.epsNodeId)) === 'CONFLICT';
+        const reason = conflict ? 'Measurement and BOQ locations conflict' :
           i.status === 'CANCELLED'
             ? 'Cancelled item'
             : !locationId
@@ -364,7 +383,11 @@ export class WoAiMappingService {
           ]
             .filter(Boolean)
             .join(' / '),
-          location: location(locationId),
+          location: {
+            ...location(locationId),
+            conflict,
+            towerWide: !!i.measurementElement?.epsNodeId && byNode.get(locationId!)?.type === 'TOWER',
+          },
           locationId,
           allocated,
           mapped,
@@ -378,6 +401,14 @@ export class WoAiMappingService {
           reason,
         };
       });
+    const learn = buildMappingMemory(sources, candidates);
+    const byId = new Map(candidates.map(c => [c.id, c]));
+    for (const source of sources) {
+      const match = source.eligible && learn(source, candidates);
+      const target = match && byId.get(match.activityId);
+      if (target && exactScope(source, target))
+        Object.assign(source, { bulkTargetId: target.id });
+    }
     return {
       sources,
       candidates,
@@ -598,7 +629,7 @@ export class WoAiMappingService {
             done.add(id);
           } else if (q) {
             if (q.status === 'DEFERRED') run.deferred++;
-            else if (q.origin === 'LEARNED' && q.activityId)
+            else if (q.origin === 'LEARNED' && q.activityId && result.rows.find(r => r.source.id === id)?.source.bulkTargetId === q.activityId)
               run.highConfidence++;
             else if (q.activityId) run.recommendations++;
             else run.scopeOnly++;
@@ -772,9 +803,22 @@ export class WoAiMappingService {
         this.jobs.status('WO_MAPPING'),
         this.getReviews(projectId),
       ]);
+    const reverse = new Map<number, number[]>();
+    const unlinked = candidates.filter(c => !c.hasWoLink);
+    for (const source of sources) {
+      if (!source.eligible || !source.location.towerKey) continue;
+      const local = unlinked.filter(c => c.location.towerKey === source.location.towerKey &&
+        (source.location.towerWide ? !!c.location.floorKey : locationCompatibility(source.location, c.location) === 'MATCH'));
+      for (const choice of shortlist(source, local, limits.maxCandidates)) {
+        if (choice.score <= 3) continue;
+        const ids = reverse.get(choice.id) || [];
+        if (ids.length < 3) ids.push(source.id);
+        reverse.set(choice.id, ids);
+      }
+    }
     return {
       sources,
-      candidates,
+      candidates: candidates.map(c => ({ ...c, possibleMeasurements: reverse.get(c.id) })),
       wbsNodes,
       limits,
       job,
@@ -1207,7 +1251,7 @@ export class WoAiMappingService {
         boq: compact(s.boq, 400),
         measurement: compact(s.measurement),
         path: compact(s.path, 400),
-        location: [s.location.block, s.location.tower, s.location.floor],
+        location: [s.location.block, s.location.tower, s.location.floor, s.location.unit, s.location.towerWide ? 'tower total' : null],
         remaining: s.remaining,
         uom: s.uom,
         references: references.map((r) => [
@@ -1222,6 +1266,7 @@ export class WoAiMappingService {
             compact(c.path, 300),
             c.location.tower,
             c.location.floor,
+            c.location.unit,
             c.compatibility,
           ]),
       }));
@@ -1280,7 +1325,7 @@ export class WoAiMappingService {
         sendRows.some(
           (row) =>
             !row.candidates.length ||
-            row.candidates.some((c) => c[5] === 'UNKNOWN') ||
+            row.candidates.some((c) => c[6] === 'UNKNOWN') ||
             row.references.length > 0,
         )
       ) {
@@ -1432,6 +1477,10 @@ export class WoAiMappingService {
       expectedRemaining: number;
       reason?: string;
       highConfidence?: boolean;
+      verified?: boolean;
+      expectedPath?: string;
+      expectedLocation?: string;
+      expectedSource?: string;
     }[],
   ) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
@@ -1451,7 +1500,8 @@ export class WoAiMappingService {
           !Number.isInteger(r.activityId) ||
           !Number.isFinite(r.expectedRemaining),
       ) ||
-      new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length
+      new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length ||
+      (rows.length > 1 && rows.some(r => !r.highConfidence))
     )
       throw new BadRequestException(
         'Confirm up to 100 unique measurements, or up to 5000 verified high-confidence links.',
@@ -1501,14 +1551,21 @@ export class WoAiMappingService {
           throw new BadRequestException(
             'Existing activity link must be maintained in the manual mapper.',
           );
-        if (r.highConfidence && learn?.(s, candidates)?.activityId !== a.id)
+        if (r.expectedPath !== a.path || r.expectedLocation !== JSON.stringify(a.location) ||
+            r.expectedSource !== JSON.stringify([s.description, s.path, s.boq, s.measurement, s.uom, s.location]))
+          throw new BadRequestException('Schedule or location changed. Refresh the review.');
+        const compatibility = locationCompatibility(s.location, a.location);
+        if (s.location.towerWide && (!a.location.floorKey || !a.location.towerKey ||
+            !s.location.towerKey || s.location.towerKey !== a.location.towerKey))
+          throw new BadRequestException('Choose a specific floor for this tower allocation.');
+        if (r.highConfidence && (compatibility !== 'MATCH' || !exactScope(s, a) ||
+            learn?.(s, candidates)?.activityId !== a.id))
           throw new BadRequestException(
             `Measurement ${s.id}: high-confidence evidence changed; review manually.`,
           );
-        const compatibility = locationCompatibility(s.location, a.location);
-        if (compatibility === 'UNKNOWN' && !compact(r.reason))
+        if (!r.highConfidence && (r.verified !== true || !compact(r.reason)))
           throw new BadRequestException(
-            'Provide a reason for manually confirming an uncertain location.',
+            'Verify the scope and location and enter a review reason or quantity source.',
           );
         const plan = m.create(WoActivityPlan, {
           projectId: activityById.get(a.id)!.projectId,
@@ -1519,7 +1576,8 @@ export class WoAiMappingService {
           boqItemId: i.boqItemId,
           boqSubItemId: i.boqSubItemId,
           measurementId: i.measurementElementId,
-          executionEpsNodeId: s.locationId,
+          executionEpsNodeId: !s.location.floorKey && a.location.floorKey
+            ? Number(a.location.unitKey || a.location.floorKey) : s.locationId,
           plannedQuantity: r.quantity,
           planningBasis: PlanningBasis.INITIAL,
           mappingType: MappingType.DIRECT,

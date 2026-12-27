@@ -23,8 +23,13 @@ type Location = {
   floorKey?: string | null;
   block?: string | null;
   blockKey?: string | null;
+  unit?: string | null;
+  unitKey?: string | null;
+  towerWide?: boolean;
+  conflict?: boolean;
 };
 type Candidate = {
+  possibleMeasurements?: number[];
   id: number;
   code: string;
   name: string;
@@ -36,6 +41,7 @@ type Candidate = {
   hasWoLink?: boolean;
 };
 type Source = {
+  bulkTargetId?: number;
   id: number;
   description: string;
   path: string;
@@ -138,12 +144,12 @@ type QueueView =
   | "SCOPE_ONLY"
   | "DEFERRED"
   | "ALL";
-const queueCategory = (q?: QueueItem): Exclude<QueueView, "ALL"> =>
+const queueCategory = (q: QueueItem | undefined, source: Source): Exclude<QueueView, "ALL"> =>
   !q
     ? "NEW"
     : q.status === "DEFERRED"
       ? "DEFERRED"
-      : q.origin === "LEARNED" && q.activityId
+      : q.origin === "LEARNED" && q.activityId && source.bulkTargetId === q.activityId
         ? "CONFIDENT"
         : q.activityId
           ? "RECOMMENDED"
@@ -166,7 +172,7 @@ const err = (e: unknown) => {
 };
 const silent = { headers: { "X-Setu-Silent-Loader": "true" } };
 const locationText = (l: Location) =>
-  [l.block, l.tower === l.block ? null : l.tower, l.floor]
+  [l.block, l.tower === l.block ? null : l.tower, l.floor, l.unit]
     .filter(Boolean)
     .join(" / ") || "Unresolved location";
 const qty = (n: number) =>
@@ -180,6 +186,9 @@ const norm = (s: string) =>
     .replace(/^0+(?=\d)/, "");
 const compatible = (a: Location, b: Location) =>
   !(
+    a.conflict || b.conflict ||
+    (a.towerWide && !b.floorKey) ||
+    (a.unitKey && b.unitKey && a.unitKey !== b.unitKey) ||
     (a.blockKey && b.blockKey && a.blockKey !== b.blockKey) ||
     (a.towerKey && b.towerKey && a.towerKey !== b.towerKey) ||
     (a.floorKey && b.floorKey && a.floorKey !== b.floorKey) ||
@@ -189,7 +198,7 @@ const compatible = (a: Location, b: Location) =>
 const known = (a: Location, b: Location) =>
   !!a.tower &&
   !!b.tower &&
-  ((!a.floor && !b.floor) || (!!a.floor && !!b.floor));
+  !!a.floor && !!b.floor && !!a.unitKey === !!b.unitKey;
 
 export default function AiWoMapper({
   projectId,
@@ -304,18 +313,31 @@ export default function AiWoMapper({
         (!tower || c.location.towerKey === tower) &&
         (!floor || c.location.floor === floor),
     );
+    const unmatched = scoped.filter((c) => !(c.hasWoLink ?? linked.has(c.id)));
     return {
       total: scoped.length,
-      unlinked: scoped.filter((c) => !(c.hasWoLink ?? linked.has(c.id))).length,
+      unmatched,
+      unlinked: unmatched.length,
     };
   }, [sources, candidates, block, tower, floor]);
+  const proposalsByActivity = useMemo(() => {
+    const results = new Map<number, number[]>();
+    for (const source of scopedSources) {
+      const q = queueById.get(source.id);
+      if (!source.eligible || q?.status !== "PROPOSED" || !q.activityId) continue;
+      const list = results.get(q.activityId) || [];
+      list.push(source.id);
+      results.set(q.activityId, list);
+    }
+    return results;
+  }, [scopedSources, queueById]);
   const queueCounts = useMemo(
     () =>
       scopedSources
         .filter((s) => s.eligible)
         .reduce(
           (acc, s) => {
-            const status = queueCategory(queueById.get(s.id));
+            const status = queueCategory(queueById.get(s.id), s);
             acc[status]++;
             return acc;
           },
@@ -330,7 +352,7 @@ export default function AiWoMapper({
           (s) =>
             (!onlyOpen || s.eligible) &&
             (queueView === "ALL" ||
-              queueCategory(queueById.get(s.id)) === queueView) &&
+              queueCategory(queueById.get(s.id), s) === queueView) &&
             (!search ||
               `${s.description} ${s.path} ${s.boq} ${s.measurement} ${s.workOrder} ${s.vendor}`
                 .toLowerCase()
@@ -544,7 +566,7 @@ export default function AiWoMapper({
         !source.existing.some((e) => e.activityId === target.id)
           ? target.id
           : null;
-      const highConfidence = !!activityId && queueCategory(q) === "CONFIDENT";
+      const highConfidence = !!activityId && queueCategory(q, source) === "CONFIDENT";
       if (
         bulk &&
         (!activityId ||
@@ -558,7 +580,7 @@ export default function AiWoMapper({
           activityId,
           reason: q?.reason || "Manual review",
           origin: q?.origin,
-          quantity: source.remaining,
+          quantity: source.location.towerWide ? 0 : source.remaining,
           approved:
             !!bulk && !!target && known(source.location, target.location),
           highConfidence,
@@ -684,9 +706,9 @@ export default function AiWoMapper({
         data.rows.map(
           (r: Omit<Review, "quantity" | "approved" | "reviewReason">) => ({
             ...r,
-            quantity: r.source.remaining,
+            quantity: r.source.location.towerWide ? 0 : r.source.remaining,
             approved: false,
-            highConfidence: r.origin === "LEARNED" && !!r.activityId,
+            highConfidence: r.origin === "LEARNED" && !!r.activityId && r.source.bulkTargetId === r.activityId,
             reviewReason: "",
           }),
         ),
@@ -741,7 +763,7 @@ export default function AiWoMapper({
       !r.source.existing.some((e) => e.activityId === a.id) &&
       r.quantity > 0 &&
       r.quantity <= r.source.remaining &&
-      (known(r.source.location, a.location) || !!r.reviewReason.trim())
+      (r.highConfidence || !!r.reviewReason.trim())
     );
   };
   const approved = reviews.filter((r) => r.approved && valid(r));
@@ -755,6 +777,10 @@ export default function AiWoMapper({
     Math.max(0, Math.ceil(displayedReviews.length / 50) - 1),
   );
   const confirmMappings = async () => {
+    if (approved.length > 1 && approved.some(r => !r.highConfidence)) {
+      setMessage("Confirm recommendations individually. Only exact learned matches can be saved together.");
+      return;
+    }
     if (approved.length > 5000) {
       setMessage("Confirm up to 5000 reviewed links at a time.");
       return;
@@ -785,6 +811,10 @@ export default function AiWoMapper({
               expectedRemaining: r.source.remaining,
               reason: r.reviewReason || r.reason,
               highConfidence: !!r.highConfidence,
+              verified: r.approved,
+              expectedPath: candidateById.get(r.activityId!)?.path,
+              expectedLocation: JSON.stringify(candidateById.get(r.activityId!)?.location),
+              expectedSource: JSON.stringify([r.source.description, r.source.path, r.source.boq, r.source.measurement, r.source.uom, r.source.location]),
             })),
           },
           { ...silent, timeout: 120000 },
@@ -1289,6 +1319,23 @@ export default function AiWoMapper({
         </span>
         <span>{queueCounts.CONFIDENT} high-confidence proposals</span>
       </div>
+      <details className="wam-panel">
+        <summary className="wam-section-head">Schedule activities without WO links ({scopedActivityCounts.unlinked})</summary>
+        <div className="wam-scroll wam-source-scroll">
+          <table>
+            <thead><tr><th>Location</th><th>Activity</th><th>WBS</th><th>Proposed measurement IDs</th></tr></thead>
+            <tbody>{scopedActivityCounts.unmatched.map(c => (
+              <tr key={c.id}>
+                <td>{locationText(c.location)}{c.location.conflict && <small>Conflicting locations</small>}</td>
+                <td>{c.code} · {c.name}</td><td>{c.path}</td>
+                <td>{proposalsByActivity.get(c.id)?.join(", ") || "No proposal"}
+                  {c.possibleMeasurements?.length && <small>Check WO items: {c.possibleMeasurements.join(", ")}</small>}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </details>
       <section className="wam-panel">
         <div className="wam-section-head">
           <h3>Select measurement quantities</h3>
@@ -1317,7 +1364,7 @@ export default function AiWoMapper({
                         s.eligible &&
                         (queueView === "ALL"
                           ? !liveQueue.has(s.id)
-                          : queueCategory(liveQueue.get(s.id)) === queueView),
+                          : queueCategory(liveQueue.get(s.id), s) === queueView),
                     )
                     .slice(0, latest.limits.maxRows)
                     .map((s) => s.id),
@@ -1332,7 +1379,7 @@ export default function AiWoMapper({
           <button onClick={() => setSelected([])} disabled={busy}>
             Clear
           </button>
-          {(queueView === "CONFIDENT" || queueView === "RECOMMENDED") && (
+          {queueView === "CONFIDENT" && (
             <button
               className="wam-primary"
               disabled={busy || !filtered.some((s) => s.eligible)}
@@ -1344,9 +1391,7 @@ export default function AiWoMapper({
               }
             >
               <Check size={15} />{" "}
-              {queueView === "CONFIDENT"
-                ? "Select all high confidence"
-                : "Select all recommended links"}
+              Select all high confidence
             </button>
           )}
           {queueView === "SCOPE_ONLY" && (
@@ -1472,7 +1517,7 @@ export default function AiWoMapper({
                       </small>
                     )}
                   </td>
-                  <td>{locationText(s.location)}</td>
+                  <td>{locationText(s.location)}{s.location.towerWide && <small>Tower total · verified split required</small>}</td>
                   <td>
                     {(() => {
                       const q = queueById.get(s.id);
@@ -1541,10 +1586,10 @@ export default function AiWoMapper({
             {approved.length}/{reviews.length} approved
           </span>
           <button
-            disabled={busy || !displayedReviews.some(valid)}
+            disabled={busy || !displayedReviews.some(r => r.highConfidence && valid(r))}
             onClick={() => {
               const ids = new Set(
-                displayedReviews.filter(valid).map((r) => r.source.id),
+                displayedReviews.filter(r => r.highConfidence && valid(r)).map((r) => r.source.id),
               );
               setReviews((old) =>
                 old.map((r) =>
@@ -1553,7 +1598,7 @@ export default function AiWoMapper({
               );
             }}
           >
-            <Check size={15} /> Select all valid links
+            <Check size={15} /> Select exact matches
           </button>
           <button
             disabled={busy || !approved.length}
@@ -1718,7 +1763,7 @@ export default function AiWoMapper({
                           min={0.001}
                           max={s.remaining}
                           step={0.001}
-                          value={r.quantity}
+                          value={r.quantity || ""}
                           disabled={busy}
                           onChange={(e) =>
                             patch(s.id, {
@@ -1743,6 +1788,9 @@ export default function AiWoMapper({
                         >
                           Defer item
                         </button>
+                        {!r.highConfidence && <small>{s.location.towerWide
+                          ? "Enter verified floor quantity and drawing or measurement reference"
+                          : "Verify scope and location. Record your reason for this link."}</small>}
                         <textarea
                           rows={2}
                           aria-label={`Review reason for ${s.id}`}
@@ -1847,6 +1895,8 @@ export default function AiWoMapper({
                     onClick={() => {
                       patch(row.source.id, {
                         activityId: picker.activityId,
+                        quantity: row.source.location.towerWide ? 0 : row.quantity,
+                        reviewReason: "",
                         approved: false,
                         highConfidence:
                           picker.activityId === row.activityId &&

@@ -61,6 +61,38 @@ describe('WO AI review boundary', () => {
       .mockResolvedValue({ sources: [source], candidates: [candidate] });
     return { service, complete, context, db, queue, jobs };
   }
+  it('saves verified tower quantities on the selected floor only and rejects stale retries', async () => {
+    const { service, context, db } = setup();
+    const tower = { ...source, location: { ...location, floor: null, floorKey: null, towerWide: true } };
+    const target = { ...candidate, location: { ...location, unitKey: '101' } };
+    const manager = {
+      getRepository: () => ({ createQueryBuilder: () => ({
+        where() { return this; }, orderBy() { return this; }, setLock() { return this; }, getMany: async () => [],
+      }) }),
+      create: (_entity, data) => data,
+      save: jest.fn(async data => ({ ...data, id: 8 })),
+      delete: jest.fn(),
+    };
+    db.transaction.mockImplementation(fn => fn(manager));
+    (service as any).planning.updateActivityFinancials = jest.fn();
+    context.mockResolvedValue({ sources: [tower], candidates: [target],
+      itemMap: new Map([[1, { id: 1, workOrder: { id: 10 } }]]),
+      activityById: new Map([[2, { projectId: 11 }]]) });
+    const row = { workOrderItemId: 1, activityId: 2, quantity: 4, expectedRemaining: 10,
+      expectedPath: target.path, expectedLocation: JSON.stringify(target.location),
+      expectedSource: JSON.stringify([tower.description, tower.path, tower.boq, tower.measurement, tower.uom, tower.location]),
+      verified: true, reason: 'Drawing 3D-01' };
+    const confirm = (data: typeof row) => service.confirm(7, { id: 1 }, [data]);
+    await expect(confirm({ ...row, quantity: 11 })).rejects.toThrow(BadRequestException);
+    await expect(confirm({ ...row, verified: false })).rejects.toThrow(BadRequestException);
+    await expect(confirm({ ...row, expectedPath: 'old schedule' })).rejects.toThrow(BadRequestException);
+    await expect(service.confirm(7, { id: 1 }, [row, { ...row, workOrderItemId: 2 }])).rejects.toThrow(BadRequestException);
+    await expect(confirm(row)).resolves.toEqual({ created: 1, ids: [8] });
+    expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({ executionEpsNodeId: 101, plannedQuantity: 4 }));
+    tower.remaining = 6;
+    await expect(confirm(row)).rejects.toThrow(BadRequestException);
+    expect(manager.save).toHaveBeenCalledTimes(1);
+  });
   it('returns a bounded proposal without writing a mapping', async () => {
     const { service, complete, db } = setup();
     const result = await service.suggest(7, { id: 1 }, [1]);
