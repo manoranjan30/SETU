@@ -1,5 +1,7 @@
 import {
   locationCompatibility,
+  scheduleFloors,
+  activityScope,
   resolveParentScope,
   shortlist,
   parseSuggestions,
@@ -35,6 +37,24 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it('uses the 3C schedule floor labels without treating a range as one floor', () => {
+    const floors = ['Basement', 'Ground Floor', '1st', '10th', '11th', 'Terrace']
+      .map((name, index) => ({ name, id: index + 9 }));
+    expect(scheduleFloors('1st floor', floors)?.matches.map(f => f.id)).toEqual([11]);
+    expect(scheduleFloors('Basement to terrace', floors)?.matches).toEqual(floors);
+    expect(scheduleFloors('11 to 20', floors)?.matches.map(f => f.id)).toEqual([13]);
+    const range = { ...location, floor: null, floorKey: null, floorKeys: ['11', '12'], floorRange: 'Basement to terrace' };
+    const railing = { ...candidate(5112, 'Basement to terrace'), location: range, path: 'Common Area Finishes / Staircase / Staircase Railing work' };
+    expect(activityScope(railing)).toBe('staircase railing work');
+    expect(shortlist({ ...source, description: 'MS staircase railing work including paint' }, [railing], 10, [], true)).toHaveLength(1);
+    expect(locationCompatibility({ ...location, floorKey: '13' }, range)).toBe('CONFLICT');
+    expect(locationCompatibility({ ...location, towerKey: '2' }, range)).toBe('CONFLICT');
+    expect(locationCompatibility({ ...location, unitKey: '101' }, range)).toBe('CONFLICT');
+    const paint = { ...candidate(2515, '11 to 20'), location: { ...range, floorRange: '11 to 20', floorKeys: ['13'] }, path: 'External Development Civil / External painting / SECOND COAT PAINT' };
+    const item = { ...source, description: 'External painting - 1 coat primer + 2 coats exterior emulsion' };
+    expect(shortlist(item, [paint], 10, [], true)).toHaveLength(0);
+    expect(shortlist({ ...item, location: { ...location, floorKey: '13', floor: '11th' } }, [paint], 10, [], true)).toHaveLength(1);
+  });
   it.each([
     ['Kitchen Granite Platform including base support', 'Kitchen fit out', 'Kitchen pipe works'],
     ['Lift wall granite cladding', 'Lift lobby dado works', 'Toilet dado works'],
