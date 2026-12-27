@@ -12,6 +12,7 @@ describe('WO AI review boundary', () => {
     path: 'A/1',
     location,
     remaining: 10,
+    mapped: 0,
     uom: 'kg',
     eligible: true,
     existing: [],
@@ -419,7 +420,8 @@ describe('WO AI review boundary', () => {
     expect(db.transaction).not.toHaveBeenCalled();
   });
 
-  describe('automatic block runs', () => {
+  describe('automatic tower runs', () => {
+    const scope = { blockKey: 'a', towerKey: '1', floorKey: '11' };
     const a = { ...location, blockKey: 'a', block: 'Block A' };
     const waitFor = async (service: WoAiMappingService, state: string) => {
       for (let i = 0; i < 100; i++) {
@@ -429,6 +431,36 @@ describe('WO AI review boundary', () => {
       }
       throw new Error(`Run did not reach ${state}`);
     };
+    it('retries only selected unresolved items without clearing their old results on failure', async () => {
+      const { service, context, queue, complete } = setup();
+      const row = { ...source, location: a, workOrder: 'WO1' };
+      context.mockResolvedValue({
+        sources: [row, { ...row, id: 2 }, { ...row, id: 3 }, { ...row, id: 4 },
+          { ...row, id: 5, mapped: 2, existing: [{ activityId: 2, quantity: 2 }] },
+          { ...row, id: 6, location: { ...a, floorKey: '12' } },
+          { ...row, id: 7, location: { ...a, towerKey: '2' } },
+          { ...row, id: 8, workOrder: 'WO2' }],
+        candidates: [{ ...candidate, location: a }],
+      });
+      for (const id of [1, 2, 3, 4, 5, 6, 7, 8]) queue.set(id, {
+        workOrderItemId: id, status: id === 1 || id === 4 ? 'PROPOSED' : 'DEFERRED',
+        activityId: id === 4 ? 2 : null, reason: 'old',
+      });
+      const start = (retryIds: number[]) => service.startBlockRun(7, { id: 1 }, { ...scope, workOrder: 'WO1', retryIds });
+      for (const id of [4, 5, 6, 7, 8]) await expect(start([id])).rejects.toThrow(BadRequestException);
+      complete.mockRejectedValueOnce(new Error('Provider down'));
+      const run = await start([1, 2]);
+      await waitFor(service, 'FAILED');
+      expect(JSON.parse(complete.mock.calls[0][0].userPrompt).map(r => r.id)).toEqual([1, 2]);
+      expect(queue.get(1).reason).toBe('old');
+      expect(queue.get(2).reason).toBe('old');
+      complete.mockResolvedValueOnce({ text: JSON.stringify({ rows: [1, 2].map(id => ({ id, activityId: 2, reason: 'matched' })) }) });
+      await service.controlBlockRun(7, { id: 1 }, run.id, 'resume');
+      await waitFor(service, 'COMPLETED');
+      expect(queue.get(1).activityId).toBe(2);
+      expect(queue.get(2).activityId).toBe(2);
+      expect(queue.get(3).reason).toBe('old');
+    });
     it('processes only eligible new block rows and carries budget-overflow rows into the next batch', async () => {
       const { service, context, queue, complete, jobs, db } = setup();
       context.mockResolvedValue({
@@ -438,6 +470,9 @@ describe('WO AI review boundary', () => {
           { ...source, id: 4, location: a },
           { ...source, id: 5, location: a, eligible: false },
           { ...source, id: 6, location: { ...a, blockKey: 'b' } },
+          { ...source, id: 7, location: { ...a, towerKey: '2' } },
+          { ...source, id: 8, location: { ...a, floorKey: '12' } },
+          { ...source, id: 9, location: a, mapped: 2, existing: [{ activityId: 2, quantity: 2 }] },
         ],
         candidates: [{ ...candidate, location: a }],
       });
@@ -466,7 +501,7 @@ describe('WO AI review boundary', () => {
         reasoningTokens: 4,
         costUsd: 0.001,
       }));
-      await service.startBlockRun(7, { id: 1 }, 'a');
+      await service.startBlockRun(7, { id: 1 }, scope);
       const end = await waitFor(service, 'COMPLETED');
       expect(end).toMatchObject({
         total: 2,
@@ -515,7 +550,7 @@ describe('WO AI review boundary', () => {
         }),
         tokensUsed: 20,
       });
-      const run = await service.startBlockRun(7, { id: 1 }, 'a');
+      const run = await service.startBlockRun(7, { id: 1 }, scope);
       await entered;
       await expect(
         service.controlBlockRun(7, { id: 2 }, run.id, 'pause'),
@@ -557,7 +592,7 @@ describe('WO AI review boundary', () => {
         reasoningTokens: 200,
         costUsd: 0.002,
       });
-      const run = await service.startBlockRun(7, { id: 1 }, 'a');
+      const run = await service.startBlockRun(7, { id: 1 }, scope);
       expect(await waitFor(service, 'FAILED')).toMatchObject({
         processed: 0,
         pending: 1,

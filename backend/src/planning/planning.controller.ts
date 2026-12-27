@@ -776,7 +776,7 @@ export class PlanningController {
   aiBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any){return this.woAi.blockRunStatus(projectId,req.user);}
   @Post(':projectId/wo-mapper/ai/block-run')
   @Permissions('PLANNING.MATRIX.AI')
-  aiStartBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body('blockKey') blockKey:string){return this.woAi.startBlockRun(projectId,req.user,blockKey);}
+  aiStartBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Body() scope: Parameters<WoAiMappingService['startBlockRun']>[2]){return this.woAi.startBlockRun(projectId,req.user,scope);}
   @Post(':projectId/wo-mapper/ai/block-run/:runId/control')
   @Permissions('PLANNING.MATRIX.AI')
   aiControlBlockRun(@Param('projectId',ParseIntPipe) projectId:number,@Request() req:any,@Param('runId') runId:string,@Body('action') action:'pause'|'resume'){return this.woAi.controlBlockRun(projectId,req.user,runId,action);}

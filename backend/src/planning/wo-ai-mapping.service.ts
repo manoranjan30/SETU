@@ -74,7 +74,27 @@ const norm = (s: string) =>
 const round = (v: number) => Math.round(v * 1000) / 1000;
 
 type RunState = 'RUNNING' | 'PAUSING' | 'PAUSED' | 'COMPLETED' | 'FAILED';
+type RunScope = {
+  towerKey: string;
+  blockKey?: string;
+  floorKey?: string;
+  workOrder?: string;
+  retryIds?: number[];
+};
+function inRunScope(source: Source, scope: RunScope) {
+  return source.eligible && source.existing.length === 0 && source.mapped === 0 &&
+    source.location.towerKey === scope.towerKey && source.location.tower !== source.location.block &&
+    (!scope.blockKey || source.location.blockKey === scope.blockKey) &&
+    (!scope.floorKey || source.location.floorKey === scope.floorKey) &&
+    (!scope.workOrder || source.workOrder === scope.workOrder);
+}
+function unresolved(row?: WoAiReview) {
+  return row?.status === 'DEFERRED' || (row?.status === 'PROPOSED' && !row.activityId);
+}
 type BlockRun = {
+  scope: Omit<RunScope, 'retryIds'>;
+  retry: boolean;
+  scopeLabel: string;
   id: string;
   userId: number;
   blockKey: string;
@@ -458,10 +478,17 @@ export class WoAiMappingService {
     return run ? this.runSnapshot(run, user.id) : null;
   }
 
-  async startBlockRun(projectId: number, user: any, blockKey: string) {
+  async startBlockRun(projectId: number, user: any, input: RunScope) {
     await this.access(projectId, user, 'PLANNING.MATRIX.AI');
-    if (typeof blockKey !== 'string' || !blockKey.trim())
-      throw new BadRequestException('Select a block before running AI.');
+    if (!input || typeof input.towerKey !== 'string' || !input.towerKey.trim() ||
+        [input.blockKey, input.floorKey, input.workOrder].some(v => v !== undefined && typeof v !== 'string'))
+      throw new BadRequestException('Select a tower and valid location filters.');
+    const { towerKey, blockKey, floorKey, workOrder, retryIds } = input;
+    const scope = { towerKey, blockKey, floorKey, workOrder };
+    if (retryIds !== undefined && (!Array.isArray(retryIds) || !retryIds.length ||
+        retryIds.length > 5000 || retryIds.some(id => !Number.isSafeInteger(id)) ||
+        new Set(retryIds).size !== retryIds.length))
+      throw new BadRequestException('Select distinct unresolved measurements to retry.');
     const previous = this.blockRuns.get(projectId);
     if (this.running.has(projectId) || this.autoActive(projectId))
       throw new BadRequestException('A mapping request is already running.');
@@ -481,24 +508,28 @@ export class WoAiMappingService {
         this.context(projectId),
         this.getReviews(projectId),
       ]);
-      const blockSources = sources.filter(
-        (s) => s.location.blockKey === blockKey,
-      );
+      const blockSources = sources.filter(s => inRunScope(s, scope));
       if (!blockSources.length)
         throw new BadRequestException(
-          'No measurement rows exist for this block.',
+          'No unmapped measurements in this selection.',
         );
-      const queued = new Set(queue.map((q) => q.workOrderItemId));
+      const queued = new Map(queue.map(q => [q.workOrderItemId, q]));
+      const selected = new Set(retryIds);
       const remaining = blockSources
-        .filter((s) => s.eligible && !queued.has(s.id))
+        .filter(s => retryIds ? selected.has(s.id) && unresolved(queued.get(s.id)) : !queued.has(s.id))
         .sort((a, b) => a.id - b.id)
         .map((s) => s.id);
+      if (retryIds && remaining.length !== retryIds.length)
+        throw new BadRequestException('Selection changed. Refresh and select only unresolved, unmapped items in this tower and floor.');
+      const loc = blockSources[0].location;
       const now = new Date().toISOString();
       run = {
+        scope, retry: !!retryIds,
+        scopeLabel: [loc.block, loc.tower === loc.block ? null : loc.tower, floorKey ? loc.floor : 'All floors', workOrder].filter(Boolean).join(' / '),
         id: randomUUID(),
         userId: user.id,
-        blockKey,
-        blockName: blockSources[0].location.block || blockKey,
+        blockKey: blockKey || '',
+        blockName: loc.block || towerKey,
         state: remaining.length ? 'RUNNING' : 'COMPLETED',
         total: remaining.length,
         remaining,
@@ -527,7 +558,7 @@ export class WoAiMappingService {
       this.runEvent(
         run,
         'AUTO',
-        `Block ${run.blockName}: ${run.total} new eligible measurements. Existing reviews and links excluded.`,
+        `${run.scopeLabel}: ${run.total} ${run.retry ? 'selected retries' : 'new measurements'}. Mapped items excluded.`,
       );
     } finally {
       this.running.delete(projectId);
@@ -627,7 +658,7 @@ export class WoAiMappingService {
           if (!returned.has(id)) {
             run.skipped++;
             done.add(id);
-          } else if (q) {
+          } else if (q && !result.rows.find(r => r.source.id === id)?.budgetSkipped) {
             if (q.status === 'DEFERRED') run.deferred++;
             else if (q.origin === 'LEARNED' && q.activityId && result.rows.find(r => r.source.id === id)?.source.bulkTargetId === q.activityId)
               run.highConfidence++;
@@ -657,7 +688,7 @@ export class WoAiMappingService {
         run.state,
         run.remaining.length
           ? `${run.remaining.length} measurements remaining.`
-          : 'All new eligible measurements processed. Review proposals before confirming any links.',
+          : 'Selected measurements processed. Review proposals before confirming any links.',
       );
     } catch (error) {
       if (run.requestId)
@@ -680,6 +711,7 @@ export class WoAiMappingService {
       blockKey?: string;
       towerKey?: string;
       floor?: string;
+      floorKey?: string;
       workOrder?: string;
     } = {},
   ) {
@@ -704,7 +736,8 @@ export class WoAiMappingService {
       const existing = new Map(queue.map((q) => [q.workOrderItemId, q]));
       const updates = sources.flatMap<Partial<WoAiReview>>((source) => {
         if (
-          !source.eligible ||
+          !source.eligible || source.existing.length > 0 || source.mapped > 0 ||
+          (scope.floorKey && source.location.floorKey !== scope.floorKey) ||
           (scope.blockKey && source.location.blockKey !== scope.blockKey) ||
           (scope.towerKey && source.location.towerKey !== scope.towerKey) ||
           (scope.floor && source.location.floor !== scope.floor) ||
@@ -853,6 +886,7 @@ export class WoAiMappingService {
       blockKey?: string;
       towerKey?: string;
       floor?: string;
+      floorKey?: string;
       workOrder?: string;
     } = {},
   ) {
@@ -882,6 +916,7 @@ export class WoAiMappingService {
           !s?.eligible ||
           (scope.blockKey && s.location.blockKey !== scope.blockKey) ||
           (scope.towerKey && s.location.towerKey !== scope.towerKey) ||
+          (scope.floorKey && s.location.floorKey !== scope.floorKey) ||
           (scope.floor && s.location.floor !== scope.floor) ||
           (scope.workOrder && s.workOrder !== scope.workOrder)
         )
@@ -1082,10 +1117,9 @@ export class WoAiMappingService {
       const rows = ids
         .filter(
           (id) =>
-            !run ||
-            (lookup.get(id)?.eligible &&
-              lookup.get(id)?.location.blockKey === run.blockKey &&
-              !queued.has(id)),
+            (!run && !lookup.get(id)?.existing.length && !lookup.get(id)?.mapped) ||
+            (lookup.has(id) && inRunScope(lookup.get(id)!, run.scope) &&
+              (run.retry ? unresolved(queued.get(id)) : !queued.has(id))),
         )
         .map((id) => {
           const source = lookup.get(id);
@@ -1099,7 +1133,7 @@ export class WoAiMappingService {
           const choices = source.eligible
             ? shortlist(source, available, limits.maxCandidates)
             : [];
-          const prior = queued.get(id);
+          const prior = run?.retry ? undefined : queued.get(id);
           const learned =
             source.eligible && (!prior || prior.status === 'DEFERRED')
               ? learn(source, available)
@@ -1129,6 +1163,7 @@ export class WoAiMappingService {
               ? ('LEARNED' as const)
               : prior?.origin || ('AI' as const),
             queued: !!prior,
+            budgetSkipped: false,
             learnedNow: !!learned,
             recommendation:
               prior?.status === 'PROPOSED' && prior.origin !== 'LEARNED',
@@ -1287,13 +1322,16 @@ export class WoAiMappingService {
         }
       }
       for (const row of rows)
-        if (budgetDeferred.has(row.source.id))
+        if (budgetDeferred.has(row.source.id)) {
+          row.budgetSkipped = true;
           row.reason =
-            'Not processed: request budget reached. Remains in the new queue.';
+            run?.retry ? 'Not processed: request budget reached. Previous review retained.'
+              : 'Not processed: request budget reached. Remains in the new queue.';
+        }
       if (budgetDeferred.size)
         log(
           'BUDGET',
-          `${budgetDeferred.size} measurement(s) left in the new queue for the next batch.`,
+          `${budgetDeferred.size} measurement(s) left for the next batch.`,
         );
       if (promptRows.length && !sendRows.length)
         throw new BadRequestException(

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   RefreshCw,
@@ -60,6 +60,8 @@ type Source = {
 };
 type TraceEvent = { at: string; stage: string; message: string };
 type BlockRun = {
+  scopeLabel: string;
+  retry: boolean;
   id: string;
   blockKey: string;
   blockName: string;
@@ -225,10 +227,10 @@ export default function AiWoMapper({
       inputChars: number;
     } | null>(null);
   const [events, setEvents] = useState<TraceEvent[]>([]),
-    [consoleOpen, setConsoleOpen] = useState(true),
+    [consoleOpen, setConsoleOpen] = useState(false),
     [requestId, setRequestId] = useState(""),
     [runningRequest, setRunningRequest] = useState("");
-  const [queueView, setQueueView] = useState<QueueView>("NEW");
+  const [queueView, setQueueView] = useState<QueueView>("ALL");
   const [blockRun, setBlockRun] = useState<BlockRun | null>(null);
   const [runControlBusy, setRunControlBusy] = useState(false);
   const [runConnectionError, setRunConnectionError] = useState(false);
@@ -285,24 +287,24 @@ export default function AiWoMapper({
     () => new Map((catalog?.queue || []).map((q) => [q.workOrderItemId, q])),
     [catalog?.queue],
   );
-  const blockPending = sources.filter(
-    (s) =>
-      block &&
-      s.location.blockKey === block &&
-      s.eligible &&
-      !queueById.has(s.id),
-  ).length;
+  const reviewPanel = useRef<HTMLElement>(null);
   const scopedSources = useMemo(
     () =>
       sources.filter(
         (s) =>
           (!block || s.location.blockKey === block) &&
           (!tower || s.location.towerKey === tower) &&
-          (!floor || s.location.floor === floor) &&
+          (!floor || s.location.floorKey === floor) &&
           (!wo || s.workOrder === wo),
       ),
     [sources, block, tower, floor, wo],
   );
+  const runItems = scopedSources.filter(s => s.eligible && !s.existing.length && !s.mapped);
+  const pending = runItems.filter(s => !queueById.has(s.id)).length;
+  const towerLocation = sources.find(s => s.location.towerKey === tower)?.location;
+  const scopeLabel = [towerLocation?.block, towerLocation?.tower,
+    floor ? sources.find(s => s.location.floorKey === floor)?.location.floor : "All floors", wo]
+    .filter(Boolean).join(" / ");
   const scopedActivityCounts = useMemo(() => {
     const linked = new Set(
       sources.flatMap((s) => s.existing.map((e) => e.activityId)),
@@ -311,7 +313,7 @@ export default function AiWoMapper({
       (c) =>
         (!block || c.location.blockKey === block) &&
         (!tower || c.location.towerKey === tower) &&
-        (!floor || c.location.floor === floor),
+        (!floor || c.location.floorKey === floor),
     );
     const unmatched = scoped.filter((c) => !(c.hasWoLink ?? linked.has(c.id)));
     return {
@@ -334,7 +336,7 @@ export default function AiWoMapper({
   const queueCounts = useMemo(
     () =>
       scopedSources
-        .filter((s) => s.eligible)
+        .filter((s) => s.eligible && !s.existing.length && !s.mapped)
         .reduce(
           (acc, s) => {
             const status = queueCategory(queueById.get(s.id), s);
@@ -350,7 +352,7 @@ export default function AiWoMapper({
       scopedSources
         .filter(
           (s) =>
-            (!onlyOpen || s.eligible) &&
+            (!onlyOpen || (s.eligible && !s.existing.length && !s.mapped)) &&
             (queueView === "ALL" ||
               queueCategory(queueById.get(s.id), s) === queueView) &&
             (!search ||
@@ -434,8 +436,8 @@ export default function AiWoMapper({
       window.clearInterval(timer);
     };
   }, [path]);
-  const startAuto = async () => {
-    if (!block || !blockPending) return;
+  const startAuto = async (retryIds?: number[]) => {
+    if (!tower || !(retryIds?.length ?? pending)) return;
     if (
       blockRun &&
       ["PAUSED", "FAILED"].includes(blockRun.state) &&
@@ -444,12 +446,9 @@ export default function AiWoMapper({
       )
     )
       return;
-    const name =
-      sources.find((s) => s.location.blockKey === block)?.location.block ||
-      block;
     if (
       !confirm(
-        `Run AI for all ${blockPending} new eligible measurements in block ${name}? This may incur provider charges. Existing proposals will be skipped; no links will be saved automatically.`,
+        `${retryIds ? "Retry " + retryIds.length + " selected" : "Run " + pending + " new"} measurements in ${scopeLabel}? AI charges may apply. No links will be saved automatically.`,
       )
     )
       return;
@@ -457,13 +456,13 @@ export default function AiWoMapper({
     try {
       const { data } = await api.post<BlockRun>(
         `${path}/block-run`,
-        { blockKey: block },
+        { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo, retryIds },
         silent,
       );
       setBlockRun(data);
       setEvents(data.events);
       setRequestId(data.id);
-      setConsoleOpen(true);
+      setConsoleOpen(false);
       setSelected([]);
       setMessage("");
     } catch (e) {
@@ -589,6 +588,10 @@ export default function AiWoMapper({
       ];
     });
     setReviews(rows);
+    requestAnimationFrame(() => {
+      reviewPanel.current?.focus({ preventScroll: true });
+      reviewPanel.current?.scrollIntoView({ block: "center" });
+    });
     setReviewView(bulk || "ALL");
     setReviewPage(0);
     setSelected([]);
@@ -599,7 +602,7 @@ export default function AiWoMapper({
     try {
       const { data } = await api.post<{ count: number; queue: QueueItem[] }>(
         `${path}/discover-confident`,
-        { blockKey: block, towerKey: tower, floor, workOrder: wo },
+        { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo },
         { ...silent, timeout: 180000 },
       );
       setCatalog((old) => (old ? { ...old, queue: data.queue } : old));
@@ -625,7 +628,7 @@ export default function AiWoMapper({
     try {
       const { data } = await api.post<{ count: number; queue: QueueItem[] }>(
         `${path}/resolve-recommendations`,
-        { blockKey: block, towerKey: tower, floor, workOrder: wo },
+        { blockKey: block, towerKey: tower, floorKey: floor, workOrder: wo },
         { ...silent, timeout: 180000 },
       );
       setCatalog((old) => (old ? { ...old, queue: data.queue } : old));
@@ -641,7 +644,7 @@ export default function AiWoMapper({
       setBusy(false);
     }
   };
-  const queueAction = async (ids: number[], action: "defer" | "retry") => {
+  const queueAction = async (ids: number[], action: "defer") => {
     if (!ids.length) return;
     setBusy(true);
     try {
@@ -653,11 +656,7 @@ export default function AiWoMapper({
       setCatalog((old) => (old ? { ...old, queue: data } : old));
       setReviews((old) => old.filter((r) => !ids.includes(r.source.id)));
       setSelected((old) => old.filter((id) => !ids.includes(id)));
-      setMessage(
-        action === "defer"
-          ? `${ids.length} moved to deferred queue.`
-          : `${ids.length} returned to new queue.`,
-      );
+      setMessage(`${ids.length} moved to deferred queue.`);
     } catch (e) {
       setMessage(err(e));
     } finally {
@@ -893,28 +892,10 @@ export default function AiWoMapper({
       )}
       <section
         className="wam-panel wam-auto-run"
-        aria-label="Automatic block mapping"
+        aria-label="Mapping run"
       >
         <div className="wam-section-head">
-          <h3>Automatic block mapping</h3>
-          <span>
-            {block
-              ? `${blockPending} new measurements in selected block`
-              : "Select a block below"}
-          </span>
-          <button
-            className="wam-primary"
-            disabled={
-              busy ||
-              runConnectionError ||
-              !block ||
-              !blockPending ||
-              !catalog?.job?.ready
-            }
-            onClick={() => void startAuto()}
-          >
-            <Play size={15} /> Run all pending
-          </button>
+          <h3>Mapping run</h3>
           {blockRun?.state === "RUNNING" && (
             <button
               disabled={!blockRun.canControl || runControlBusy}
@@ -946,7 +927,7 @@ export default function AiWoMapper({
         {blockRun && (
           <div className="wam-auto-body">
             <div className="wam-auto-status">
-              <strong>Block {blockRun.blockName}</strong>
+              <strong>{blockRun.retry ? "Retry" : "Run"}: {blockRun.scopeLabel}</strong>
               <span className="wam-auto-state">
                 {blockRun.state === "PAUSING"
                   ? "Pausing after current batch"
@@ -1207,7 +1188,7 @@ export default function AiWoMapper({
           </select>
         </label>
         <label>
-          <span>Tower / block</span>
+          <span>Tower</span>
           <select
             value={tower}
             onChange={(e) => {
@@ -1224,7 +1205,7 @@ export default function AiWoMapper({
                   .filter(
                     (s) =>
                       (!block || s.location.blockKey === block) &&
-                      s.location.towerKey,
+                      s.location.towerKey && s.location.tower !== s.location.block,
                   )
                   .map((s) => [
                     s.location.towerKey!,
@@ -1242,6 +1223,7 @@ export default function AiWoMapper({
           <span>Floor</span>
           <select
             value={floor}
+            disabled={!tower}
             onChange={(e) => {
               setFloor(e.target.value);
               setPage(0);
@@ -1250,22 +1232,22 @@ export default function AiWoMapper({
           >
             <option value="">All floors</option>
             {[
-              ...new Set(
+              ...new Map(
                 sources
                   .filter(
                     (s) =>
                       (!block || s.location.blockKey === block) &&
                       (!tower || s.location.towerKey === tower),
                   )
-                  .map((s) => s.location.floor)
-                  .filter(Boolean),
-              ),
+                  .filter(s => s.location.floorKey && s.location.floor)
+                  .map(s => [s.location.floorKey!, s.location.floor!] as const),
+              ).entries(),
             ]
               .sort((a, b) =>
-                a!.localeCompare(b!, undefined, { numeric: true }),
+                a[1].localeCompare(b[1], undefined, { numeric: true }),
               )
-              .map((f) => (
-                <option key={f!}>{f}</option>
+              .map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
               ))}
           </select>
         </label>
@@ -1277,6 +1259,7 @@ export default function AiWoMapper({
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
+                setSelected([]);
                 setPage(0);
               }}
             />
@@ -1288,19 +1271,25 @@ export default function AiWoMapper({
             checked={onlyOpen}
             onChange={(e) => {
               setOnlyOpen(e.target.checked);
+              setSelected([]);
               setPage(0);
             }}
           />{" "}
           Available only
         </label>
       </div>
+      <div className="wam-section-head">
+        <strong>{tower ? scopeLabel : "Select a tower to run AI"}</strong>
+        <button className="wam-primary" disabled={busy || runConnectionError || !tower || !pending || !catalog?.job?.ready}
+          onClick={() => void startAuto()}><Play size={15} /> Run new items ({tower ? pending : 0})</button>
+      </div>
       <div className="wam-readiness">
         <strong>
-          {scopedSources.filter((s) => s.remaining > 0).length} pending
+          {runItems.length} unmapped
           measurements
         </strong>
         <span>
-          {scopedSources.filter((s) => s.eligible).length} ready to link
+          {scopedSources.filter(s => s.remaining > 0 && (s.existing.length || s.mapped)).length} partly linked
         </span>
         <span>
           {scopedSources.filter((s) => s.remaining > 0 && !s.eligible).length}{" "}
@@ -1338,12 +1327,12 @@ export default function AiWoMapper({
       </details>
       <section className="wam-panel">
         <div className="wam-section-head">
-          <h3>Select measurement quantities</h3>
+          <h3>{queueView === "RECOMMENDED" ? "Recommendations" : "WO measurements"}</h3>
           <span>
             {selected.length}/{limit} selected
           </span>
           <button
-            disabled={busy || !scopedSources.some((s) => s.eligible)}
+            disabled={busy || !tower || !runItems.length}
             onClick={() => void discoverConfident()}
           >
             <Search size={15} /> Find high-confidence links
@@ -1361,7 +1350,7 @@ export default function AiWoMapper({
                   filtered
                     .filter(
                       (s) =>
-                        s.eligible &&
+                        s.eligible && !s.existing.length && !s.mapped &&
                         (queueView === "ALL"
                           ? !liveQueue.has(s.id)
                           : queueCategory(liveQueue.get(s.id), s) === queueView),
@@ -1396,53 +1385,25 @@ export default function AiWoMapper({
           )}
           {queueView === "SCOPE_ONLY" && (
             <button
-              className="wam-primary"
               disabled={busy || !filtered.length}
               onClick={() => void resolveRecommendations()}
             >
               <Search size={15} /> Resolve missing targets
             </button>
           )}
-          {queueView === "SCOPE_ONLY" && (
-            <button
-              disabled={busy || !filtered.some((s) => s.eligible)}
-              onClick={() => {
-                const ids = filtered.filter((s) => s.eligible).map((s) => s.id);
-                if (
-                  confirm(
-                    `Return ${ids.length} unresolved recommendations to the new queue? A subsequent AI run may incur charges.`,
-                  )
-                )
-                  void queueAction(ids, "retry");
-              }}
-            >
-              Requeue all unresolved
+          {(queueView === "NEW" || queueView === "ALL") && (
+            <button className="wam-primary"
+              disabled={busy || !selected.length || !catalog?.limits.enabled || catalog.job?.ready === false ||
+                selected.some(id => queueById.has(id))}
+              onClick={() => void suggest()}>
+              <Sparkles size={15} /> Suggest links
             </button>
           )}
-          <button
-            className="wam-primary"
-            disabled={
-              busy ||
-              !selected.length ||
-              !catalog?.limits.enabled ||
-              catalog.job?.ready === false ||
-              (queueView !== "DEFERRED" &&
-                selected.every((id) => queueById.has(id)))
-            }
-            onClick={() => void suggest()}
-          >
-            <Sparkles size={15} />
-            {busy
-              ? "Working..."
-              : queueView === "DEFERRED"
-                ? "Check learned matches"
-                : "Suggest links"}
-          </button>
           <button
             disabled={busy || !selected.length}
             onClick={() => openReview(selected)}
           >
-            <ListTree size={15} /> Manual review
+            <ListTree size={15} /> Review selected
           </button>
           <button
             disabled={busy || !selected.length}
@@ -1452,25 +1413,20 @@ export default function AiWoMapper({
           </button>
           {(queueView === "DEFERRED" || queueView === "SCOPE_ONLY") && (
             <button
-              disabled={busy || !selected.length}
-              onClick={() => {
-                if (
-                  confirm(
-                    "Return selected unresolved measurements to the AI queue for a new attempt?",
-                  )
-                )
-                  void queueAction(selected, "retry");
-              }}
+              className="wam-primary"
+              disabled={busy || !tower || !selected.length || runConnectionError || !catalog?.job?.ready}
+              onClick={() => void startAuto(selected)}
             >
-              Return to AI queue
+              <RefreshCw size={15} /> Retry selected ({selected.length})
             </button>
           )}
         </div>
         <div className="wam-scroll wam-source-scroll">
-          <table>
+          <table className="wam-measurements">
             <thead>
               <tr>
                 <th></th>
+                <th>Action</th>
                 <th>WO / Vendor</th>
                 <th>Quantity scope</th>
                 <th>Location</th>
@@ -1491,11 +1447,18 @@ export default function AiWoMapper({
                       checked={selected.includes(s.id)}
                       disabled={
                         busy ||
-                        !s.eligible ||
+                        !s.eligible || !!s.existing.length || !!s.mapped ||
                         (!selected.includes(s.id) && selected.length >= limit)
                       }
                       onChange={() => toggle(s.id)}
                     />
+                  </td>
+                  <td>
+                    {s.eligible && !s.existing.length && !s.mapped ? (
+                      <button className="wam-primary" disabled={busy} onClick={() => openReview([s.id])}>
+                        {queueById.get(s.id)?.activityId ? "Review & link" : "Choose activity"}
+                      </button>
+                    ) : s.existing.length || s.mapped ? "Linked" : "Blocked"}
                   </td>
                   <td>
                     {s.workOrder}
@@ -1573,9 +1536,10 @@ export default function AiWoMapper({
           </button>
         </div>
       </section>
-      <section className="wam-panel wam-review">
+      {reviews.length > 0 && <section className="wam-panel wam-review" ref={reviewPanel} tabIndex={-1}>
         <div className="wam-section-head">
-          <h3>Review proposed linkages</h3>
+          <h3>Review & link</h3>
+          <button disabled={busy} onClick={() => setReviews([])}>Close review</button>
           {usage && (
             <span>
               {usage.model} · {usage.tokens ?? "Unknown"} tokens ·{" "}
@@ -1583,7 +1547,7 @@ export default function AiWoMapper({
             </span>
           )}
           <span>
-            {approved.length}/{reviews.length} approved
+            {approved.length}/{reviews.length} verified
           </span>
           <button
             disabled={busy || !displayedReviews.some(r => r.highConfidence && valid(r))}
@@ -1609,20 +1573,6 @@ export default function AiWoMapper({
             Clear approvals
           </button>
           <button
-            disabled={
-              busy || !reviews.some((r) => r.highConfidence && valid(r))
-            }
-            onClick={() =>
-              setReviews((old) =>
-                old.map((r) =>
-                  r.highConfidence && valid(r) ? { ...r, approved: true } : r,
-                ),
-              )
-            }
-          >
-            <Check size={15} /> Select high confidence
-          </button>
-          <button
             disabled={busy || !reviews.some((r) => !r.approved)}
             onClick={() =>
               void queueAction(
@@ -1638,7 +1588,7 @@ export default function AiWoMapper({
             disabled={busy || !approved.length}
             onClick={() => void confirmMappings()}
           >
-            <Check size={16} /> Confirm links
+            <Check size={16} /> {reviews.length === 1 ? "Confirm link" : "Confirm links"}
           </button>
         </div>
         <nav className="wam-queue-tabs" aria-label="Review confidence">
@@ -1814,7 +1764,7 @@ export default function AiWoMapper({
                               patch(s.id, { approved: e.target.checked })
                             }
                           />{" "}
-                          Confirmed
+                          Verified
                         </label>
                       </td>
                     </tr>
@@ -1847,7 +1797,7 @@ export default function AiWoMapper({
             </button>
           </div>
         )}
-      </section>
+      </section>}
       {picker &&
         (() => {
           const row = reviews.find((r) => r.source.id === picker.id);
