@@ -1556,8 +1556,7 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
           !Number.isInteger(r.activityId) ||
           !Number.isFinite(r.expectedRemaining),
       ) ||
-      new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length ||
-      (rows.length > 1 && rows.some(r => !r.highConfidence && !r.bulkRecommendation))
+      new Set(rows.map((r) => r.workOrderItemId)).size !== rows.length
     )
       throw new BadRequestException(
         'Confirm up to 100 unique measurements, or up to 5000 verified high-confidence links.',
@@ -1587,6 +1586,7 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
         : null;
       const affected = new Set<number>();
       const saved: WoActivityPlan[] = [];
+      const pending: WoActivityPlan[] = [];
       for (const r of rows) {
         const s = sourceById.get(r.workOrderItemId),
           a = candidateById.get(r.activityId),
@@ -1660,9 +1660,12 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
           },
           createdBy: String(user.username || user.id),
         });
+        pending.push(plan);
+      }
+      for (const plan of pending) {
         saved.push(await m.save(plan));
-        affected.add(a.id);
-        await m.delete(WoAiReview, { projectId, workOrderItemId: s.id });
+        affected.add(plan.activityId);
+        await m.delete(WoAiReview, { projectId, workOrderItemId: plan.workOrderItemId });
       }
       for (const id of affected)
         await this.planning.updateActivityFinancials(id, m);

@@ -93,6 +93,13 @@ describe('WO AI review boundary', () => {
     tower.remaining = 6;
     await expect(confirm(row)).rejects.toThrow(BadRequestException);
     expect(manager.save).toHaveBeenCalledTimes(1);
+    tower.remaining = 10;
+    context.mockResolvedValue({ sources: [tower, { ...tower, id: 2 }], candidates: [target],
+      itemMap: new Map([1, 2].map(id => [id, { id, workOrder: { id: 10 } }])),
+      activityById: new Map([[2, { projectId: 11 }]]) });
+    const second = { ...row, workOrderItemId: 2 };
+    await expect(service.confirm(7, { id: 1 }, [row, { ...second, verified: false }])).rejects.toThrow(BadRequestException);
+    await expect(service.confirm(7, { id: 1 }, [row, second])).resolves.toMatchObject({ created: 2 });
   });
   it('returns a bounded proposal without writing a mapping', async () => {
     const { service, complete, db } = setup();
