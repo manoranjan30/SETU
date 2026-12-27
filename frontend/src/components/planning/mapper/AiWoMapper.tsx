@@ -73,6 +73,8 @@ type BlockRun = {
   highConfidence: number;
   recommendations: number;
   scopeOnly?: number;
+  noCandidates?: number;
+  noTarget?: number;
   deferred: number;
   skipped: number;
   batches: number;
@@ -986,6 +988,9 @@ export default function AiWoMapper({
               <div>
                 <small>Needs activity</small>
                 <strong>{blockRun.scopeOnly ?? 0}</strong>
+                {blockRun.parentSearch && blockRun.noCandidates !== undefined && (
+                  <small>{blockRun.noCandidates} no candidates · {blockRun.noTarget} no match</small>
+                )}
               </div>
               <div>
                 <small>Deferred</small>

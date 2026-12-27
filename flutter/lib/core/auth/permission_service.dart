@@ -192,6 +192,14 @@ class PermissionService {
   /// Whether this user may close rectified EHS observations.
   bool get canCloseEhsObs         => can('EHS.SITE_OBS.CLOSE');
 
+  /// "Not satisfactory" on a rectified EHS observation (backend accepts
+  /// either code).
+  bool get canRejectEhsRectification =>
+      can('EHS.SITE_OBS.REJECT_RECTIFICATION') || canCloseEhsObs;
+
+  /// Hold / release an EHS observation (backend gate: CLOSE).
+  bool get canHoldEhsObs => canCloseEhsObs;
+
   /// Whether this user may delete EHS observations.
   bool get canDeleteEhsObs        => can('EHS.SITE_OBS.DELETE');
 
@@ -199,6 +207,28 @@ class PermissionService {
   /// whether to show the EHS module tile on the module selection screen.
   bool get hasAnyEhsAccess =>
       canReadEhsDashboard || canReadEhsObs || canCreateEhsObs;
+
+  /// May open the EHS Observations list (view or raise).
+  bool get hasAnyEhsObsAccess => canReadEhsObs || canCreateEhsObs;
+
+  /// Every code that opens at least one EHS Hub tab (Overview or a
+  /// register). Must match the backend EhsController guards and
+  /// `ehs_registers.dart`.
+  static const ehsHubCodes = [
+    'EHS.DASHBOARD.READ',
+    'EHS.PERFORMANCE.MANAGE',
+    'EHS.MANHOUR.READ', 'EHS.MANHOUR.CREATE', 'EHS.MANHOUR.UPDATE', 'EHS.MANHOUR.DELETE',
+    'EHS.INSPECTION.READ', 'EHS.INSPECTION.CREATE', 'EHS.INSPECTION.UPDATE', 'EHS.INSPECTION.DELETE',
+    'EHS.TRAINING.READ', 'EHS.TRAINING.CREATE', 'EHS.TRAINING.UPDATE', 'EHS.TRAINING.DELETE',
+    'EHS.LEGAL.READ', 'EHS.LEGAL.MANAGE',
+    'EHS.MACHINERY.MANAGE',
+    'EHS.INCIDENTREGISTER.MANAGE',
+    'EHS.VEHICLE.MANAGE',
+    'EHS.COMPETENCY.MANAGE',
+  ];
+
+  /// Shows the "EHS Hub" tile (Overview + registers).
+  bool get hasAnyEhsHubAccess => ehsHubCodes.any(can);
 
   /// True if the user can read or create quality observations.
   ///

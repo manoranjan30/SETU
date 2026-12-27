@@ -1610,12 +1610,34 @@ class SetuApiClient {
     await _dio.patch(
       ApiEndpoints.rectifyEhsSiteObs(id),
       data: {
-        'notes': notes,
+        // Backend RectifyEhsObservationDto field is `rectificationText` —
+        // the old `notes` key was ignored, so the text was never saved.
+        'rectificationText': notes,
         // Backend DTO uses 'rectificationPhotos' — not 'photoUrls'
         if (photoUrls != null && photoUrls.isNotEmpty)
           'rectificationPhotos': photoUrls,
       },
     );
+  }
+
+  /// Sends a rectified observation back to OPEN (remarks are required).
+  Future<void> rejectEhsSiteObsRectification({
+    required String id,
+    required String remarks,
+  }) async {
+    await _dio.patch('${ApiEndpoints.ehsSiteObservation(id)}/reject-rectification',
+        data: {'rejectionRemarks': remarks});
+  }
+
+  /// Puts an open/rectified observation on hold.
+  Future<void> holdEhsSiteObs({required String id, String? reason}) async {
+    await _dio.patch('${ApiEndpoints.ehsSiteObservation(id)}/hold',
+        data: {if (reason != null && reason.isNotEmpty) 'holdReason': reason});
+  }
+
+  /// Releases a held observation back to OPEN.
+  Future<void> unholdEhsSiteObs({required String id}) async {
+    await _dio.patch('${ApiEndpoints.ehsSiteObservation(id)}/unhold');
   }
 
   /// Closes an EHS site observation after corrective action is verified.
@@ -1625,7 +1647,8 @@ class SetuApiClient {
   }) async {
     await _dio.patch(
       ApiEndpoints.closeEhsSiteObs(id),
-      data: {if (closureNotes != null) 'closureNotes': closureNotes},
+      // Backend CloseEhsObservationDto field is `closureRemarks`.
+      data: {if (closureNotes != null) 'closureRemarks': closureNotes},
     );
   }
 
@@ -2465,6 +2488,40 @@ class SetuApiClient {
     final response =
         await _dio.post(ApiEndpoints.ehsVehicles(projectId), data: data);
     return response.data as Map<String, dynamic>;
+  }
+
+  // ── Generic EHS registers (list / create / update / delete) ──────────────
+
+  Future<List<Map<String, dynamic>>> getEhsRegister(int projectId, String register) async {
+    final response = await _dio.get(ApiEndpoints.ehsRegister(projectId, register));
+    final data = response.data;
+    final list = data is List
+        ? data
+        : (data is Map && data['data'] is List ? data['data'] as List : const []);
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<void> createEhsRegisterItem(
+      int projectId, String register, Map<String, dynamic> data) async {
+    await _dio.post(ApiEndpoints.ehsRegister(projectId, register), data: data);
+  }
+
+  Future<void> updateEhsRegisterItem(
+      String register, int id, Map<String, dynamic> data) async {
+    await _dio.put(ApiEndpoints.ehsRegisterItem(register, id), data: data);
+  }
+
+  Future<void> deleteEhsRegisterItem(String register, int id) async {
+    await _dio.delete(ApiEndpoints.ehsRegisterItem(register, id));
+  }
+
+  /// `{totalWorkerManDays, workingDays}` from the labour register for a
+  /// month (`YYYY-MM`) — input to the manhours calculation.
+  Future<Map<String, dynamic>> getEhsLaborStats(int projectId, String month) async {
+    final response = await _dio.get(ApiEndpoints.ehsLaborStats(projectId),
+        queryParameters: {'month': month});
+    final data = response.data;
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
   }
 
   // ==================== DESIGN MODULE ====================

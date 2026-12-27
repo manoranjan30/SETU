@@ -8,7 +8,10 @@ import 'package:setu_mobile/core/api/api_endpoints.dart';
 enum EhsObsStatus {
   open,
   rectified,
-  closed;
+  closed,
+
+  /// Paused by the EHS team (backend status HELD).
+  held;
 
   /// Parse from the backend string value — defaults to [open].
   static EhsObsStatus fromString(String v) {
@@ -17,6 +20,8 @@ enum EhsObsStatus {
         return EhsObsStatus.rectified;
       case 'CLOSED':
         return EhsObsStatus.closed;
+      case 'HELD':
+        return EhsObsStatus.held;
       default:
         return EhsObsStatus.open;
     }
@@ -30,6 +35,8 @@ enum EhsObsStatus {
         return 'Rectified';
       case EhsObsStatus.closed:
         return 'Closed';
+      case EhsObsStatus.held:
+        return 'On Hold';
     }
   }
 
@@ -41,6 +48,8 @@ enum EhsObsStatus {
         return const Color(0xFF2563EB); // Blue — fix submitted, awaiting closure
       case EhsObsStatus.closed:
         return const Color(0xFF16A34A); // Green — fully resolved
+      case EhsObsStatus.held:
+        return const Color(0xFF6B7280); // Grey — paused
     }
   }
 }
@@ -180,11 +189,19 @@ class EhsSiteObservation extends Equatable {
   final String? rectificationNotes;
   final List<String> rectificationPhotoUrls;
   final String? closureNotes;
+
+  /// Why the observation is on hold (status HELD).
+  final String? holdReason;
+
+  /// Remarks from the last "not satisfactory" rejection of a rectification.
+  final String? rejectionRemarks;
   final DateTime createdAt;
   final DateTime? rectifiedAt;
   final DateTime? closedAt;
 
   const EhsSiteObservation({
+    this.holdReason,
+    this.rejectionRemarks,
     required this.id,
     required this.projectId,
     this.epsNodeId,
@@ -252,10 +269,16 @@ class EhsSiteObservation extends Equatable {
       closedByName: closedBy?['displayName'] as String? ??
           closedBy?['username'] as String? ??
           json['closedByName'] as String?,
-      rectificationNotes: json['rectificationNotes'] as String?,
+      // Server fields are `rectificationText` / `closureRemarks`; the
+      // `*Notes` keys are what the offline cache patch writes locally.
+      rectificationNotes: json['rectificationText'] as String? ??
+          json['rectificationNotes'] as String?,
       rectificationPhotoUrls: resolvePhotos(
           json['rectificationPhotoUrls'] ?? json['rectificationPhotos']),
-      closureNotes: json['closureNotes'] as String?,
+      closureNotes:
+          json['closureRemarks'] as String? ?? json['closureNotes'] as String?,
+      holdReason: json['holdReason'] as String?,
+      rejectionRemarks: json['rectificationRejectedRemarks'] as String?,
       createdAt: parseDate(json['createdAt']) ?? DateTime.now(),
       rectifiedAt: parseDate(json['rectifiedAt']),
       closedAt: parseDate(json['closedAt']),
@@ -265,6 +288,7 @@ class EhsSiteObservation extends Equatable {
   bool get isOpen => status == EhsObsStatus.open;
   bool get isRectified => status == EhsObsStatus.rectified;
   bool get isClosed => status == EhsObsStatus.closed;
+  bool get isHeld => status == EhsObsStatus.held;
 
   /// Derives the typed [EhsCategory] enum from the raw category string.
   /// Defaults to [EhsCategory.other] if category is null or unrecognised.
@@ -296,6 +320,8 @@ class EhsSiteObservation extends Equatable {
       rectificationPhotoUrls:
           rectificationPhotoUrls ?? this.rectificationPhotoUrls,
       closureNotes: closureNotes ?? this.closureNotes,
+      holdReason: holdReason,
+      rejectionRemarks: rejectionRemarks,
       createdAt: createdAt,
       rectifiedAt: rectifiedAt ?? this.rectifiedAt,
       closedAt: closedAt ?? this.closedAt,
