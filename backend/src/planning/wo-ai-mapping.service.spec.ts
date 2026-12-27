@@ -468,6 +468,24 @@ describe('WO AI review boundary', () => {
       expect(queue.get(1)).toMatchObject({ status: 'PROPOSED', activityId: null });
       expect(queue.get(1).reason).not.toContain('Candidates:');
     });
+    it('shows live review options for an unresolved item without writing a recommendation', async () => {
+      const { service, context, queue, jobs, complete } = setup();
+      jobs.get.mockResolvedValue({ maxCandidates: 20 });
+      Object.assign(jobs, { status: jest.fn().mockResolvedValue({ ready: true }) });
+      context.mockResolvedValue({
+        sources: [{ ...source, location: a, description: 'First Floor', boq: '3C / Kitchen Granite Platform' }],
+        candidates: [
+          { ...candidate, location: a, name: '1st floor', path: 'Kitchen fit out' },
+          { ...candidate, id: 3, location: a, name: '1st floor', path: 'Kitchen pipe works' },
+          { ...candidate, id: 4, location: { ...a, floorKey: '12' }, name: '2nd floor', path: 'Kitchen fit out' },
+        ],
+      });
+      queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'Missing platform' });
+      const result = await service.catalog(7, { id: 1 });
+      expect(result.sources[0].reviewOptions).toEqual([2]);
+      expect(queue.get(1).activityId).toBeNull();
+      expect(complete).not.toHaveBeenCalled();
+    });
     it('sends the executable kitchen package to the router and records its recommendation', async () => {
       const { service, context, queue, complete } = setup();
       context.mockResolvedValue({

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -115,10 +117,58 @@ class EhsRegisterCubit extends Cubit<EhsRegisterState> {
     }
   }
 
+  /// Uploads a document for this register and returns the four document
+  /// fields to put on the record. Throws [EhsDocumentError] with a
+  /// user-facing message.
+  Future<Map<String, dynamic>> uploadDocument({
+    required String path,
+    required String fileName,
+  }) async {
+    final type = register.documentType;
+    if (type == null) throw const EhsDocumentError('This register has no documents.');
+    final mime = ehsDocumentMime(fileName);
+    if (mime == null) {
+      throw const EhsDocumentError('Only PDF, JPG, PNG or WEBP files can be attached.');
+    }
+    final size = await File(path).length();
+    if (size > ehsDocumentMaxBytes) {
+      throw const EhsDocumentError('The file is larger than 10 MB.');
+    }
+    try {
+      final r = await _api.uploadEhsDocument(
+        projectId: projectId,
+        recordType: type,
+        filePath: path,
+        fileName: fileName,
+        mimeType: mime,
+      );
+      if ((r['documentUrl'] as String?)?.isNotEmpty != true) {
+        throw const EhsDocumentError('Upload failed. Please retry.');
+      }
+      return {
+        'documentUrl': r['documentUrl'],
+        'documentOriginalName': r['documentOriginalName'] ?? fileName,
+        'documentMimeType': r['documentMimeType'] ?? mime,
+        'documentSize': r['documentSize'] ?? size,
+      };
+    } on EhsDocumentError {
+      rethrow;
+    } catch (e) {
+      throw EhsDocumentError(describeEhsError(e));
+    }
+  }
+
   static int? _id(Map<String, dynamic>? r) {
     final v = r?['id'];
     return v is int ? v : int.tryParse('$v');
   }
+}
+
+class EhsDocumentError implements Exception {
+  final String message;
+  const EhsDocumentError(this.message);
+  @override
+  String toString() => message;
 }
 
 /// Short message for a failed EHS call (API errors arrive wrapped in a

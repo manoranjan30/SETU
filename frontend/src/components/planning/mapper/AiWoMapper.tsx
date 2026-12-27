@@ -41,6 +41,7 @@ type Candidate = {
   hasWoLink?: boolean;
 };
 type Source = {
+  reviewOptions?: number[];
   bulkTargetId?: number;
   id: number;
   description: string;
@@ -553,6 +554,8 @@ export default function AiWoMapper({
       window.clearInterval(timer);
     };
   }, [runningRequest, path]);
+  const optionRows = filtered.filter(s => queueById.get(s.id)?.status === "PROPOSED" && !queueById.get(s.id)?.activityId);
+  const [showLocation, setShowLocation] = useState<number | null>(null);
   const openReview = (
     ids: number[],
     bulk: "CONFIDENT" | "RECOMMENDED" | false = false,
@@ -1400,6 +1403,12 @@ export default function AiWoMapper({
           <button onClick={() => setSelected([])} disabled={busy}>
             Clear
           </button>
+          {(queueView === "SCOPE_ONLY" || queueView === "ALL") && (
+            <button className="wam-primary" disabled={busy || !optionRows.length}
+              onClick={() => openReview(optionRows.map(s => s.id))}>
+              <ListTree size={15} /> Review unmatched ({optionRows.length})
+            </button>
+          )}
           {queueView === "RECOMMENDED" && (
             <button className="wam-primary" disabled={busy || !filtered.length}
               onClick={() => openReview(filtered.map(s => s.id), "RECOMMENDED")}>
@@ -1450,7 +1459,7 @@ export default function AiWoMapper({
             <Clock size={15} /> Defer
           </button>
           {queueView === "SCOPE_ONLY" && (
-            <button className="wam-primary" disabled={busy || !tower || !selected.length || runConnectionError || !catalog?.job?.ready}
+            <button disabled={busy || !tower || !selected.length || runConnectionError || !catalog?.job?.ready}
               onClick={() => void startAuto(selected, true)}>
               <Sparkles size={15} /> Find parent activity ({selected.length})
             </button>
@@ -1539,9 +1548,14 @@ export default function AiWoMapper({
                           <small>{target.path}</small>
                         </>
                       ) : q?.status === "PROPOSED" ? (
-                        <span className="wam-warning">
-                          No suitable activity found
-                        </span>
+                        <div>
+                          <small>No AI match</small>
+                          {s.reviewOptions?.length ? (
+                            <button disabled={busy} onClick={() => openReview([s.id])}>
+                              Review {s.reviewOptions.length} possible activities
+                            </button>
+                          ) : <small>No supported alternatives in this location</small>}
+                        </div>
                       ) : (
                         "-"
                       );
@@ -1720,6 +1734,33 @@ export default function AiWoMapper({
                             ? `${a.code} - ${a.name}`
                             : "Choose from schedule tree"}
                         </button>
+                        {!a && (
+                          <div className="wam-options">
+                            <button disabled={busy} onClick={() => setShowLocation(showLocation === s.id ? null : s.id)}>
+                              {showLocation === s.id ? "Show possible matches only" : "List activities at this location"}
+                            </button>
+                            <small>{showLocation === s.id ? "Location only · not AI recommendations" :
+                              s.reviewOptions?.length ? "Possible activities · check scope before linking" : "No supported alternatives"}</small>
+                            {(showLocation === s.id ? candidates.filter(c =>
+                              !!s.location.towerKey && c.location.towerKey === s.location.towerKey &&
+                              (s.location.towerWide || (!!s.location.floorKey && c.location.floorKey === s.location.floorKey &&
+                                (c.location.unitKey || null) === (s.location.unitKey || null))) &&
+                              compatible(s.location, c.location)
+                            ).map(c => c.id) : s.reviewOptions || []).map(id => {
+                              const option = candidateById.get(id);
+                              return option && compatible(s.location, option.location) ? (
+                                <button key={id} disabled={busy} onClick={() => patch(s.id, {
+                                  activityId: id, approved: false, highConfidence: false,
+                                  reviewReason: "", reason: "Selected by reviewer. Verify scope and quantity.",
+                                  origin: "MANUAL",
+                                })}>
+                                  <strong>{option.code} · {option.name}</strong>
+                                  <small>{option.path} · {locationText(option.location)}</small>
+                                </button>
+                              ) : null;
+                            })}
+                          </div>
+                        )}
                         {r.activityId && (
                           <button
                             title="Clear selected activity"
@@ -1773,7 +1814,7 @@ export default function AiWoMapper({
                       </td>
                       <td>
                         <strong>
-                          {!r.activityId ? "No suitable activity found" : r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
+                          {!r.activityId ? "No AI match" : r.reason.startsWith("Parent suggestion:") ? "Parent activity" : r.highConfidence
                             ? "High confidence - learned"
                             : r.origin === "REFERENCE"
                               ? "Reference recommendation"

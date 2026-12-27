@@ -80,6 +80,59 @@ void main() {
     });
   });
 
+  group('documents', () {
+    test('only legal, machinery, vehicles, competency take documents', () {
+      expect(
+          {for (final r in ehsRegisters) if (r.documentType != null) r.id: r.documentType},
+          {'legal': 'legal', 'machinery': 'machinery', 'vehicles': 'vehicle', 'competencies': 'competency'});
+    });
+
+    test('untouched document is not sent (stored file kept)', () {
+      final r = reg('machinery');
+      final v = r.formValues({'equipmentName': 'Crane', 'documentUrl': '/uploads/ehs/machinery/1/a.pdf'});
+      expect(v['documentUrl'], '/uploads/ehs/machinery/1/a.pdf');
+      expect(r.payload(v).containsKey('documentUrl'), isFalse);
+    });
+
+    test('new / replaced document is sent with all four fields', () {
+      final r = reg('vehicles');
+      final v = r.formValues()
+        ..addAll({
+          'documentUrl': '/uploads/ehs/vehicle/1/rc.pdf',
+          'documentOriginalName': 'rc.pdf',
+          'documentMimeType': 'application/pdf',
+          'documentSize': 1234,
+          ehsDocChangedKey: true,
+        });
+      final p = r.payload(v);
+      expect(p['documentUrl'], '/uploads/ehs/vehicle/1/rc.pdf');
+      expect(p['documentOriginalName'], 'rc.pdf');
+      expect(p['documentMimeType'], 'application/pdf');
+      expect(p['documentSize'], 1234);
+      expect(p.keys, isNot(contains(ehsDocChangedKey)));
+    });
+
+    test('removed document is sent as nulls', () {
+      final r = reg('legal');
+      final v = r.formValues({'documentUrl': '/uploads/x.pdf', 'documentOriginalName': 'x.pdf'});
+      for (final k in ehsDocumentKeys) {
+        v[k] = null;
+      }
+      v[ehsDocChangedKey] = true;
+      final p = r.payload(v);
+      expect(p.containsKey('documentUrl'), isTrue);
+      expect(p['documentUrl'], isNull);
+    });
+
+    test('allowed file types match the backend', () {
+      expect(ehsDocumentMime('Cert.PDF'), 'application/pdf');
+      expect(ehsDocumentMime('a.jpeg'), 'image/jpeg');
+      expect(ehsDocumentMime('a.webp'), 'image/webp');
+      expect(ehsDocumentMime('a.docx'), isNull);
+      expect(ehsDocumentMime('a.heic'), isNull);
+    });
+  });
+
   test('manhours calculated like the web app', () {
     final body = ehsComputeManhours(
       {'month': '2026-11-01', 'staffMale': 4, 'staffFemale': 1, 'avgWorkHours': 8.0, 'ltiDeductions': 10.0, 'remarks': null},

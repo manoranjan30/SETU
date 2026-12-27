@@ -49,6 +49,7 @@ import {
   measurementScope,
   compatibleWork,
   parentPackage,
+  hasWorkEvidence,
   storedRecommendedScope,
 } from './wo-ai-mapping.logic';
 import { WoAiReview } from './entities/wo-ai-review.entity';
@@ -864,6 +865,26 @@ export class WoAiMappingService {
         this.getReviews(projectId),
       ]);
     const reverse = new Map<number, number[]>();
+    // Rebuild review options from the live schedule, including older unresolved runs.
+    const unresolvedIds = new Set(queue.filter(q => q.status === 'PROPOSED' && !q.activityId)
+      .map(q => q.workOrderItemId));
+    const byTower = new Map<string, Candidate[]>();
+    for (const c of candidates) {
+      if (!c.location.towerKey) continue;
+      const group = byTower.get(c.location.towerKey) || [];
+      group.push(c);
+      byTower.set(c.location.towerKey, group);
+    }
+    const reviewOptions = new Map<number, number[]>();
+    for (const source of sources) {
+      if (!source.eligible || !unresolvedIds.has(source.id) || !source.location.towerKey ||
+          source.existing.length || source.mapped) continue;
+      const local = (byTower.get(source.location.towerKey) || []).filter(c => parentCandidate(source, c));
+      const choices = shortlist(source, local, limits.maxCandidates, [], true)
+        .filter(c => exactScope(source, c) || parentPackage(source, c) ||
+          (c.score > 3 && hasWorkEvidence(source, c)));
+      reviewOptions.set(source.id, choices.map(c => c.id));
+    }
     const unlinked = candidates.filter(c => !c.hasWoLink);
     for (const source of sources) {
       if (!source.eligible || !source.location.towerKey) continue;
@@ -877,7 +898,7 @@ export class WoAiMappingService {
       }
     }
     return {
-      sources,
+      sources: sources.map(s => ({ ...s, reviewOptions: reviewOptions.get(s.id) })),
       candidates: candidates.map(c => ({ ...c, possibleMeasurements: reverse.get(c.id) })),
       wbsNodes,
       limits,

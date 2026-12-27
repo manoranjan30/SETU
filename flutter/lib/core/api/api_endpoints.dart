@@ -855,6 +855,9 @@ class ApiEndpoints {
       '/ehs/$projectId/$register';
   static String ehsRegisterItem(String register, int id) => '/ehs/$register/$id';
 
+  /// POST /ehs/:projectId/documents (multipart: recordType, file).
+  static String ehsDocuments(int projectId) => '/ehs/$projectId/documents';
+
   /// GET /ehs/:projectId/labor-stats?month=YYYY-MM (manhours calculation).
   static String ehsLaborStats(int projectId) => '/ehs/$projectId/labor-stats';
 

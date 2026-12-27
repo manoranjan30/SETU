@@ -167,6 +167,13 @@ export function parentPackage(s: MappingSource, c: Candidate) {
     !/\b(?:dado|dadoing|vitrified|plastering|skirting|pipe|pipes|fire door|shaft door|balcony railing|painting|putty)\b/.test(target);
 }
 
+export function hasWorkEvidence(s: MappingSource, c: Candidate) {
+  const work = tokens(tradeTerms(measurementScope(s)));
+  const target = tokens(tradeTerms(activityScope(c)));
+  return [...work].some(t => target.has(t) &&
+    !/^(?:\d+\w*|first|second|third|typical|ground|basement|balcony|shaft|kitchen|toilet|lift|wall|internal|external|common|area|civil|finishing|structure|installation|fixing|including|support|works?)$/.test(t));
+}
+
 export function shortlist(
   source: MappingSource,
   candidates: Candidate[],
@@ -191,6 +198,7 @@ export function shortlist(
       ).length;
       const score =
         (packageMatch ? 15 : 0) +
+        (parentSearch && hasWorkEvidence(source, c) ? 6 : 0) +
         (parentSearch ? contextShared * 2 : 0) +
         (related && tradeTerms(`${c.name} ${c.path}`).includes(related) ? 10 : 0) +
         (shared * 5) / Math.max(1, terms.size) +
