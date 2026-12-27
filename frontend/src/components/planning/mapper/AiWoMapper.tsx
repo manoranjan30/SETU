@@ -154,7 +154,7 @@ const queueCategory = (q: QueueItem | undefined, source: Source): Exclude<QueueV
       ? "DEFERRED"
       : q.origin === "LEARNED" && q.activityId && source.bulkTargetId === q.activityId
         ? "CONFIDENT"
-        : q.activityId
+        : q.activityId || q.reason?.startsWith("Parent suggestion:")
           ? "RECOMMENDED"
           : "SCOPE_ONLY";
 const err = (e: unknown) => {
@@ -571,8 +571,7 @@ export default function AiWoMapper({
       const highConfidence = !!activityId && queueCategory(q, source) === "CONFIDENT";
       if (
         bulk &&
-        (!activityId ||
-          (bulk === "CONFIDENT" ? !highConfidence : highConfidence))
+        (bulk === "CONFIDENT" ? !highConfidence : highConfidence)
       )
         return [];
       return [
@@ -976,7 +975,7 @@ export default function AiWoMapper({
                 <strong>{blockRun.highConfidence}</strong>
               </div>
               <div>
-                <small>Recommendations</small>
+                <small>{blockRun.parentSearch ? "For review" : "Recommendations"}</small>
                 <strong>{blockRun.recommendations}</strong>
               </div>
               <div>
@@ -1531,7 +1530,7 @@ export default function AiWoMapper({
                         </>
                       ) : q?.status === "PROPOSED" ? (
                         <span className="wam-warning">
-                          No verified target yet
+                          {q.reason?.startsWith("Parent suggestion:") ? "Choose activity before linking" : "No verified target yet"}
                         </span>
                       ) : (
                         "-"
@@ -1747,6 +1746,7 @@ export default function AiWoMapper({
                         </small>
                         <input
                           aria-label={`Link quantity for ${s.id}`}
+                          placeholder="Enter quantity"
                           type="number"
                           min={0.001}
                           max={s.remaining}
@@ -1805,6 +1805,11 @@ export default function AiWoMapper({
                           />{" "}
                           Verified
                         </label>
+                        {!valid(r) && <small className="wam-warning">
+                          {!a ? "Choose an activity" : !compatible(s.location, a.location) ? "Check activity location" :
+                            !(r.quantity > 0 && r.quantity <= s.remaining) ? `Enter quantity up to ${qty(s.remaining)} ${s.uom}` :
+                            !r.reviewReason.trim() ? "Enter review reference" : "Check existing links"}
+                        </small>}
                       </td>
                     </tr>
                   );

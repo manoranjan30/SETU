@@ -292,6 +292,8 @@ export class WoAiMappingService {
           segments.some(
             (s) =>
               norm(s) === norm(n.name) ||
+              (n.type === 'TOWER' && /^tower\s/.test(norm(s)) &&
+                norm(s).endsWith(' ' + norm(n.name).replace(/^tower\s+/, ''))) ||
               (norm(n.name).length > 2 &&
                 (' ' + norm(s) + ' ').includes(' ' + norm(n.name) + ' ')),
           ),
@@ -342,7 +344,8 @@ export class WoAiMappingService {
           hasWoLink: linkedActivityIds.has(a.id),
           location: {
             ...location(explicit.unitKey ? Number(explicit.unitKey) : tower ? floor?.id || tower.id : null),
-            towerWide: !floor && !explicit.unitKey && !!explicit.towerWide && explicit.towerKey === String(tower?.id),
+            towerWide: !floor && !explicit.unitKey && tower?.type === 'TOWER' &&
+              (!!explicit.towerWide || parts.some(part => /^tower\s/.test(norm(part)))),
             conflict: locationCompatibility(direct, wbsLocation) === 'CONFLICT',
           },
         };
@@ -674,7 +677,7 @@ export class WoAiMappingService {
             if (q.status === 'DEFERRED') run.deferred++;
             else if (q.origin === 'LEARNED' && q.activityId && result.rows.find(r => r.source.id === id)?.source.bulkTargetId === q.activityId)
               run.highConfidence++;
-            else if (q.activityId) run.recommendations++;
+            else if (q.activityId || (run.parentSearch && q.reason?.startsWith('Parent suggestion:'))) run.recommendations++;
             else run.scopeOnly++;
             done.add(id);
           }
@@ -1324,7 +1327,7 @@ export class WoAiMappingService {
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
       const skill = run?.parentSearch ? WO_MAPPING_SKILL + `
-Parent search: no direct match was found. Inspect WBS paths for an executable parent or related package that includes this work. Bore packing may belong to waterproofing only where the scope supports it. Explain what inclusion must be verified. A nearby trade, prerequisite or summary heading alone is insufficient. Return null if none fit.` : WO_MAPPING_SKILL;
+Parent search overrides the direct-match requirement. Each candidate is [activityId, name, WBS path, tower, floor, unit, location status]. A name like 1st floor is a location; the last WBS segments describe the work. Select the best plausible executable package by its numeric activityId even if inclusion needs review. Bore packing may fit waterproofing; PCC may fit foundation. Explain the scope to verify. Do not select an unrelated trade or prerequisite. Return null only when no plausible package exists.` : WO_MAPPING_SKILL;
       let inputChars = skill.length + 2;
       for (const row of promptRows) {
         const size = JSON.stringify(row).length + (sendRows.length ? 1 : 0);
@@ -1484,7 +1487,22 @@ Parent search: no direct match was found. Inspect WBS paths for an executable pa
       }
       if (run?.parentSearch) {
         for (const row of rows) {
-          if (row.activityId) row.reason = 'Parent suggestion: ' + row.reason;
+          if (row.budgetSkipped) continue;
+          if (!row.activityId) {
+            const possible = row.choices.filter(c => allowed.get(row.source.id)?.has(c.id));
+            const best = possible[0];
+            if (best && best.score > 3 && best.score > (possible[1]?.score ?? 0)) {
+              row.activityId = best.id;
+              row.reason = 'Closest WBS match, not confirmed by AI. Verify scope. ' + row.reason;
+            } else {
+              row.reason = possible.length
+                ? 'Choose from the schedule tree. Candidates: ' + possible.slice(0, 3).map(c => c.code + ' ' + c.name + ' / ' + c.path.split('/').pop()?.trim()).join('; ') + '. ' + row.reason
+                : 'No compatible activity at this location. Check the schedule or EPS assignment. ' + row.reason;
+            }
+          }
+          row.recommendation = true;
+          row.reason = 'Parent suggestion: ' + row.reason;
+          log('PARENT', `Measurement ${row.source.id}: ${row.activityId ? 'activity ' + row.activityId : 'manual selection required'}.`);
         }
       }
       log(
