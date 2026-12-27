@@ -2515,6 +2515,36 @@ class SetuApiClient {
     await _dio.delete(ApiEndpoints.ehsRegisterItem(register, id));
   }
 
+  /// Uploads a Legal / Machinery / Vehicle / Competency document
+  /// (`POST /ehs/:projectId/documents`). Returns `{documentUrl,
+  /// documentOriginalName, documentMimeType, documentSize}` to store on the
+  /// record. The backend accepts PDF, JPG, PNG, WEBP up to 10 MB and checks
+  /// the MIME type, so it is sent explicitly. `recordType` must come before
+  /// the file in the multipart body (multer reads it to pick the folder).
+  Future<Map<String, dynamic>> uploadEhsDocument({
+    required int projectId,
+    required String recordType,
+    required String filePath,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final form = FormData()
+      ..fields.add(MapEntry('recordType', recordType))
+      ..files.add(MapEntry(
+        'file',
+        await MultipartFile.fromFile(filePath,
+            filename: fileName, contentType: DioMediaType.parse(mimeType)),
+      ));
+    final response = await _dio.post(ApiEndpoints.ehsDocuments(projectId), data: form);
+    final data = response.data;
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  /// Downloads a stored file (e.g. an EHS document) to [savePath].
+  Future<void> downloadToFile(String url, String savePath) async {
+    await _dio.download(ApiEndpoints.resolveUrl(url), savePath);
+  }
+
   /// `{totalWorkerManDays, workingDays}` from the labour register for a
   /// month (`YYYY-MM`) — input to the manhours calculation.
   Future<Map<String, dynamic>> getEhsLaborStats(int projectId, String month) async {

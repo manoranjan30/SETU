@@ -1,5 +1,9 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:open_file/open_file.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/features/ehs/data/ehs_registers.dart';
 import 'package:setu_mobile/features/ehs/presentation/bloc/ehs_register_cubit.dart';
@@ -191,6 +195,29 @@ class _RecordCard extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(register.subtitleOf(record),
                         style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700)),
+                    if ((record['documentUrl'] as String?)?.isNotEmpty == true)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: InkWell(
+                          onTap: () => openEhsDocument(context, record['documentUrl'] as String,
+                              record['documentOriginalName'] as String?),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.attach_file, size: 14, color: Colors.blue.shade700),
+                            const SizedBox(width: 2),
+                            Flexible(
+                              child: Text(
+                                (record['documentOriginalName'] as String?) ?? 'View document',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: Colors.blue.shade700,
+                                    decoration: TextDecoration.underline),
+                              ),
+                            ),
+                          ]),
+                        ),
+                      ),
                     if (status != null && status.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Container(
@@ -258,6 +285,30 @@ class _Empty extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// Downloads an EHS document to temp storage and opens it in the phone's
+/// PDF / image viewer.
+Future<void> openEhsDocument(BuildContext context, String url, String? name) async {
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.showSnackBar(const SnackBar(
+      content: Text('Opening document…'), duration: Duration(seconds: 2)));
+  try {
+    final dir = await getTemporaryDirectory();
+    final base = (name?.isNotEmpty == true ? name! : url.split('/').last)
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    final path = '${dir.path}/ehs_${DateTime.now().millisecondsSinceEpoch}_$base';
+    await sl<SetuApiClient>().downloadToFile(url, path);
+    final result = await OpenFile.open(path);
+    if (result.type != ResultType.done) {
+      messenger.showSnackBar(SnackBar(content: Text('Could not open: ${result.message}')));
+    }
+  } catch (_) {
+    messenger.showSnackBar(SnackBar(
+      content: const Text('Could not open the document. Check the connection and retry.'),
+      backgroundColor: Colors.red.shade700,
+    ));
   }
 }
 
@@ -342,6 +393,10 @@ class _EhsRecordFormState extends State<EhsRecordForm> {
               _field(f),
               const SizedBox(height: 10),
             ],
+            if (r.documentType != null) ...[
+              _documentSection(),
+              const SizedBox(height: 10),
+            ],
             if (_error != null) ...[
               Text(_error!, style: TextStyle(color: Colors.red.shade700, fontSize: 12.5)),
               const SizedBox(height: 8),
@@ -354,7 +409,7 @@ class _EhsRecordFormState extends State<EhsRecordForm> {
                     child: const Text('Cancel')),
                 const SizedBox(width: 8),
                 FilledButton.icon(
-                  onPressed: saving ? null : _submit,
+                  onPressed: saving || _uploading ? null : _submit,
                   icon: saving
                       ? const SizedBox(
                           width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
@@ -452,6 +507,149 @@ class _EhsRecordFormState extends State<EhsRecordForm> {
             isDense: true,
           ),
         );
+    }
+  }
+
+  // ── Attached document (Legal / Machinery / Vehicles / Competency) ─────────
+
+  bool _uploading = false;
+
+  Widget _documentSection() {
+    final url = _values['documentUrl'] as String?;
+    final name = (_values['documentOriginalName'] as String?) ??
+        (url == null ? null : url.split('/').last);
+    final has = url != null && url.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade400),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Document (PDF / image, max 10 MB)',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+          const SizedBox(height: 6),
+          if (_uploading)
+            const Row(children: [
+              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+              SizedBox(width: 10),
+              Text('Uploading…'),
+            ])
+          else if (has) ...[
+            Row(children: [
+              Icon(_isPdf(name) ? Icons.picture_as_pdf_outlined : Icons.image_outlined,
+                  color: _isPdf(name) ? Colors.red.shade700 : Colors.blue.shade700),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(name ?? 'Document',
+                    maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ]),
+            Wrap(spacing: 4, children: [
+              TextButton.icon(
+                onPressed: () => openEhsDocument(context, url, name),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('View'),
+              ),
+              TextButton.icon(
+                onPressed: _attach,
+                icon: const Icon(Icons.swap_horiz, size: 16),
+                label: const Text('Replace'),
+              ),
+              TextButton.icon(
+                onPressed: () => setState(() {
+                  for (final k in ehsDocumentKeys) {
+                    _values[k] = null;
+                  }
+                  _values[ehsDocChangedKey] = true;
+                }),
+                icon: Icon(Icons.delete_outline, size: 16, color: Colors.red.shade700),
+                label: Text('Remove', style: TextStyle(color: Colors.red.shade700)),
+              ),
+            ]),
+          ] else
+            OutlinedButton.icon(
+              onPressed: _attach,
+              icon: const Icon(Icons.attach_file),
+              label: const Text('Attach document'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static bool _isPdf(String? name) => (name ?? '').toLowerCase().endsWith('.pdf');
+
+  Future<void> _attach() async {
+    final cubit = context.read<EhsRegisterCubit>();
+    final source = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.camera_alt_outlined),
+            title: const Text('Take photo of document'),
+            onTap: () => Navigator.pop(ctx, 'camera'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Choose photo'),
+            onTap: () => Navigator.pop(ctx, 'gallery'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf_outlined),
+            title: const Text('Choose PDF / file'),
+            subtitle: const Text('PDF, JPG, PNG or WEBP'),
+            onTap: () => Navigator.pop(ctx, 'file'),
+          ),
+        ]),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    String? path;
+    String? name;
+    if (source == 'file') {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+        withData: false,
+      );
+      final f = res?.files.isNotEmpty == true ? res!.files.first : null;
+      path = f?.path;
+      name = f?.name;
+    } else {
+      // Certificates must stay readable: keep up to 2560 px at quality 85
+      // (a few hundred KB), well under the 10 MB server limit.
+      final x = await ImagePicker().pickImage(
+        source: source == 'camera' ? ImageSource.camera : ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 2560,
+        maxHeight: 2560,
+      );
+      path = x?.path;
+      name = x?.name;
+    }
+    if (path == null || name == null || !mounted) return;
+
+    setState(() {
+      _uploading = true;
+      _error = null;
+    });
+    try {
+      final doc = await cubit.uploadDocument(path: path, fileName: name);
+      if (!mounted) return;
+      setState(() {
+        _values.addAll(doc);
+        _values[ehsDocChangedKey] = true;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
   }
 

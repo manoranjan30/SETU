@@ -11,6 +11,9 @@
 .wam-root .wam-measurements td:nth-child(2) button {white-space:nowrap}
 .wam-root .wam-measurements td:nth-child(3) {min-width:0}
 .wam-root .wam-review {scroll-margin:24px}
+.wam-options {display:grid;gap:4px;max-height:240px;overflow:auto;margin-top:6px}
+.wam-root .wam-options button {display:block;text-align:left;overflow-wrap:anywhere}
+.wam-root .wam-options button:hover {background:var(--color-surface-base,#f4f6f8)}
 .wam-review > .wam-section-head {position:sticky;top:0;z-index:3;background:var(--color-surface-card,#fff)}
 .wam-review-status {flex-basis:100%;overflow-wrap:anywhere;font-weight:600}
 .wam-auto-body {display:grid;gap:10px;padding:12px;}

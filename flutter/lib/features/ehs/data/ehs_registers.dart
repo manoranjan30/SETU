@@ -79,6 +79,11 @@ class EhsRegister {
 
   /// Performance has no PUT/DELETE: edits are a POST upsert by month.
   final bool editViaCreate;
+
+  /// `recordType` for `POST /ehs/:projectId/documents` when the register
+  /// carries an attached certificate (legal, machinery, vehicle,
+  /// competency); null otherwise.
+  final String? documentType;
   final String Function(Map<String, dynamic>) titleOf;
   final String Function(Map<String, dynamic>) subtitleOf;
   final String? Function(Map<String, dynamic>) statusOf;
@@ -96,6 +101,7 @@ class EhsRegister {
     this.updatePerm,
     this.deletePerm,
     this.editViaCreate = false,
+    this.documentType,
     required this.titleOf,
     required this.subtitleOf,
     this.statusOf = _noStatus,
@@ -141,6 +147,12 @@ class EhsRegister {
         final na = record?[f.notApplicableKey!];
         v[f.notApplicableKey!] = na == true || na == 'true';
       }
+    }
+    if (documentType != null) {
+      for (final k in ehsDocumentKeys) {
+        v[k] = record?[k];
+      }
+      v[ehsDocChangedKey] = false;
     }
     return v;
   }
@@ -188,9 +200,41 @@ class EhsRegister {
       }
       if (f.notApplicableKey != null) out[f.notApplicableKey!] = na;
     }
+    // Document fields are sent only when attached, replaced or removed —
+    // otherwise the stored document is left exactly as it is.
+    if (documentType != null && values[ehsDocChangedKey] == true) {
+      for (final k in ehsDocumentKeys) {
+        out[k] = values[k];
+      }
+    }
     return out;
   }
 }
+
+/// Columns the backend stores for an attached EHS document. Setting them
+/// to null removes the document from the record.
+const ehsDocumentKeys = [
+  'documentUrl',
+  'documentOriginalName',
+  'documentMimeType',
+  'documentSize',
+];
+
+/// Form-only flag: the document was attached, replaced or removed.
+const ehsDocChangedKey = '_documentChanged';
+
+/// MIME type the backend accepts for [fileName], or null if not allowed
+/// (backend: PDF, JPG, PNG, WEBP; max 10 MB).
+String? ehsDocumentMime(String fileName) {
+  final n = fileName.toLowerCase();
+  if (n.endsWith('.pdf')) return 'application/pdf';
+  if (n.endsWith('.jpg') || n.endsWith('.jpeg')) return 'image/jpeg';
+  if (n.endsWith('.png')) return 'image/png';
+  if (n.endsWith('.webp')) return 'image/webp';
+  return null;
+}
+
+const ehsDocumentMaxBytes = 10 * 1024 * 1024;
 
 String? _noStatus(Map<String, dynamic> _) => null;
 
@@ -371,6 +415,7 @@ final ehsRegisters = <EhsRegister>[
     icon: Icons.gavel_outlined,
     color: const Color(0xFF6D28D9),
     path: 'legal',
+    documentType: 'legal',
     readPerms: const ['EHS.LEGAL.READ'],
     createPerm: 'EHS.LEGAL.MANAGE',
     updatePerm: 'EHS.LEGAL.MANAGE',
@@ -398,6 +443,7 @@ final ehsRegisters = <EhsRegister>[
     icon: Icons.construction_outlined,
     color: const Color(0xFF92400E),
     path: 'machinery',
+    documentType: 'machinery',
     readPerms: const ['EHS.MACHINERY.MANAGE'],
     createPerm: 'EHS.MACHINERY.MANAGE',
     updatePerm: 'EHS.MACHINERY.MANAGE',
@@ -448,6 +494,7 @@ final ehsRegisters = <EhsRegister>[
     icon: Icons.local_shipping_outlined,
     color: const Color(0xFF334155),
     path: 'vehicles',
+    documentType: 'vehicle',
     readPerms: const ['EHS.VEHICLE.MANAGE'],
     createPerm: 'EHS.VEHICLE.MANAGE',
     updatePerm: 'EHS.VEHICLE.MANAGE',
@@ -480,6 +527,7 @@ final ehsRegisters = <EhsRegister>[
     icon: Icons.verified_user_outlined,
     color: const Color(0xFF0E7490),
     path: 'competencies',
+    documentType: 'competency',
     readPerms: const ['EHS.COMPETENCY.MANAGE'],
     createPerm: 'EHS.COMPETENCY.MANAGE',
     updatePerm: 'EHS.COMPETENCY.MANAGE',
