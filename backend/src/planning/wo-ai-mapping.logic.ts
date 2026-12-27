@@ -113,7 +113,10 @@ export function shortlist(
   candidates: Candidate[],
   limit: number,
   references: { activity: string }[] = [],
+  parentSearch = false,
 ) {
+  const work = tradeTerms(`${source.description} ${source.boq} ${source.measurement} ${source.path}`);
+  const related = parentSearch && /\bbore\s*packing\b/.test(work) ? 'waterproofing' : '';
   const sourceTokens = tokens(
     tradeTerms(`${source.description} ${source.boq} ${source.measurement} ${source.path}`),
   );
@@ -127,6 +130,8 @@ export function shortlist(
         sourceTokens.has(t),
       ).length;
       const score =
+        (parentSearch ? contextShared * 2 : 0) +
+        (related && tradeTerms(`${c.name} ${c.path}`).includes(related) ? 10 : 0) +
         (shared * 5) / Math.max(1, terms.size) +
         (exactScope(source, c) ? 12 : 0) +
         Math.min(2, contextShared * 0.25) +

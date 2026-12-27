@@ -431,6 +431,24 @@ describe('WO AI review boundary', () => {
       }
       throw new Error(`Run did not reach ${state}`);
     };
+    it('asks the router for a parent using only same-floor candidates', async () => {
+      const { service, context, queue, complete } = setup();
+      context.mockResolvedValue({
+        sources: [{ ...source, location: a, description: 'Bore packing' }],
+        candidates: [
+          { ...candidate, location: a, name: '1st floor', path: 'Waterproofing' },
+          { ...candidate, id: 3, location: { ...a, floorKey: '12' } },
+        ],
+      });
+      queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'Bore packing' });
+      await service.startBlockRun(7, { id: 1 }, { ...scope, retryIds: [1], parentSearch: true });
+      await waitFor(service, 'COMPLETED');
+      const request = complete.mock.calls[0][0];
+      expect(request.systemPrompt).toContain('Parent search');
+      expect(JSON.parse(request.userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
+      expect(queue.get(1).reason).toMatch(/^Parent suggestion:/);
+      expect(queue.get(1).activityId).toBe(2);
+    });
     it('retries only selected unresolved items without clearing their old results on failure', async () => {
       const { service, context, queue, complete } = setup();
       const row = { ...source, location: a, workOrder: 'WO1' };
