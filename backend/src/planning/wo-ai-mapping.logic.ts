@@ -153,6 +153,14 @@ export function shortlist(
 
 // A scope recommendation is not an activity ID. Resolve it only to a unique
 // live, location-compatible target; ties and weak matches remain manual.
+export function resolveParentScope(choices: Candidate[], scope: string) {
+  const key = tradeTerms(scope);
+  if (!key) return null;
+  const matches = choices.filter(c => [c.name, c.code, ...c.path.split('/')]
+    .some(part => tradeTerms(part) === key));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 export function resolveRecommendedScope(
   source: MappingSource,
   candidates: Candidate[],

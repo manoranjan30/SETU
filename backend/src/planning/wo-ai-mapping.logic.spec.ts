@@ -1,5 +1,6 @@
 import {
   locationCompatibility,
+  resolveParentScope,
   shortlist,
   parseSuggestions,
   mappingReasoningEffort,
@@ -34,6 +35,10 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it('does not guess between activities with the same parent scope', () => {
+    const choices = [candidate(1, 'Foundation'), candidate(2, 'Footing')].map(c => ({ ...c, path: 'Structure / Sub Structure Works' }));
+    expect(resolveParentScope(choices, 'Sub Structure Works')).toBeNull();
+  });
   it('does not treat two absent floors or an unspecified apartment as an exact match', () => {
     const tower = { tower: '3D', floor: null };
     expect(locationCompatibility(tower, tower)).toBe('UNKNOWN');

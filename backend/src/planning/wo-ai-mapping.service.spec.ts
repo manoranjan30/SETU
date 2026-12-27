@@ -438,6 +438,23 @@ describe('WO AI review boundary', () => {
       }
       throw new Error(`Run did not reach ${state}`);
     };
+    it('resolves a tower-wide parent by unique WBS scope without crossing towers', async () => {
+      const { service, context, queue, complete } = setup();
+      const tower = { ...a, towerWide: true, floor: null, floorKey: null };
+      const foundation = { ...candidate, name: 'Foundation', path: 'Structure / Sub Structure Works', location: tower };
+      context.mockResolvedValue({
+        sources: [{ ...source, location: tower, description: 'PCC & Plum Concrete' }],
+        candidates: [foundation, { ...foundation, id: 3, location: { ...tower, towerKey: '2' } }],
+      });
+      queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'PCC' });
+      complete.mockResolvedValueOnce({ text: JSON.stringify({ rows: [
+        { id: 1, activityId: null, recommendedScope: 'Sub Structure Works', reason: 'Check foundation scope' },
+      ] }) });
+      await service.startBlockRun(7, { id: 1 }, { ...scope, floorKey: '', retryIds: [1], parentSearch: true });
+      await waitFor(service, 'COMPLETED');
+      expect(JSON.parse(complete.mock.calls[0][0].userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
+      expect(queue.get(1).activityId).toBe(2);
+    });
     it('asks the router for a parent using only same-floor candidates', async () => {
       const { service, context, queue, complete } = setup();
       context.mockResolvedValue({

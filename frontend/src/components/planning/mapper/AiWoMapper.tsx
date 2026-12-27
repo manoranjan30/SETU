@@ -190,7 +190,7 @@ const norm = (s: string) =>
 const compatible = (a: Location, b: Location) =>
   !(
     a.conflict || b.conflict ||
-    (a.towerWide && !b.floorKey) ||
+    (a.towerWide && ((!b.floorKey && !b.towerWide) || !a.towerKey || a.towerKey !== b.towerKey)) ||
     (a.unitKey && b.unitKey && a.unitKey !== b.unitKey) ||
     (a.blockKey && b.blockKey && a.blockKey !== b.blockKey) ||
     (a.towerKey && b.towerKey && a.towerKey !== b.towerKey) ||
@@ -564,7 +564,7 @@ export default function AiWoMapper({
       const target = q?.activityId ? candidateMap.get(q.activityId) : undefined;
       const activityId =
         target &&
-        compatible(source.location, target.location) &&
+        (compatible(source.location, target.location) || source.location.towerWide) &&
         !source.existing.some((e) => e.activityId === target.id)
           ? target.id
           : null;
@@ -1515,7 +1515,7 @@ export default function AiWoMapper({
                       </small>
                     )}
                   </td>
-                  <td>{locationText(s.location)}{s.location.towerWide && <small>Tower total · verified split required</small>}</td>
+                  <td>{locationText(s.location)}{s.location.towerWide && <small>Tower total · verify quantity</small>}</td>
                   <td>
                     {(() => {
                       const q = queueById.get(s.id);
@@ -1731,7 +1731,9 @@ export default function AiWoMapper({
                           <>
                             <small>{a.path}</small>
                             <strong>{locationText(a.location)}</strong>
-                            {!known(s.location, a.location) && (
+                            {!compatible(s.location, a.location) ? (
+                              <small className="wam-warning">Location not verified. Choose a matching floor or tower activity.</small>
+                            ) : !known(s.location, a.location) && !s.location.towerWide && (
                               <small className="wam-warning">
                                 Location uncertain; manual reason required.
                               </small>
@@ -1775,7 +1777,8 @@ export default function AiWoMapper({
                           Defer item
                         </button>
                         {!r.highConfidence && <small>{s.location.towerWide
-                          ? "Enter verified floor quantity and drawing or measurement reference"
+                          ? a?.location.towerWide ? "Enter verified tower quantity and drawing or measurement reference"
+                            : "Enter verified floor quantity and drawing or measurement reference"
                           : "Verify scope and location. Record your reason for this link."}</small>}
                         <textarea
                           rows={2}
