@@ -112,7 +112,7 @@ function parentCandidate(source: Source, target: Candidate) {
 function parentCatalog(source: Source, candidates: Candidate[]) {
   return candidates.filter(c => parentCandidate(source, c) &&
     !source.existing.some(p => p.activityId === c.id))
-    .map(c => ({ ...c, compatibility: locationCompatibility(source.location, c), score: 0 }));
+    .map(c => ({ ...c, compatibility: locationCompatibility(source.location, c.location), score: 0 }));
 }
 type BlockRun = {
   scope: Omit<RunScope, 'retryIds'>;
