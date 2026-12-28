@@ -2,6 +2,7 @@ import {
   locationCompatibility,
   scheduleFloors,
   activityScope,
+  measurementScope,
   resolveParentScope,
   shortlist,
   parseSuggestions,
@@ -37,6 +38,17 @@ const candidate = (id: number, name: string, loc = location): Candidate => ({
   location: loc,
 });
 describe('AI WO candidate safety', () => {
+  it.each(['Sixth Floor', 'Seventh Floor', 'Tenth Floor'])('uses the BOQ trade behind %s', description => {
+    const loc = { ...location, floor: description === 'Sixth Floor' ? '6th' : description === 'Seventh Floor' ? '7th' : '10th' };
+    const item = { ...source, description, path: '3C / MS Staircase Railing Work including Paint / ' + description,
+      boq: '004 / 3C / MS Staircase Railing Work including Paint', location: loc };
+    const railing = { ...candidate(5112, 'Basement to terrace'), path: 'Staircase / Staircase Railing work',
+      location: { ...loc, floor: null, floorKey: null, floorKeys: [loc.floorKey], floorRange: 'Basement to terrace' } };
+    expect(measurementScope(item)).toBe('ms staircase railing work including paint');
+    expect(shortlist(item, [candidate(2, 'Wall painting', loc), railing], 20, [], true).map(c => c.id)).toEqual([5112]);
+    expect(shortlist({ ...item, path: '3C / Acoustic insulation / ' + description, boq: 'Acoustic insulation' },
+      [railing], 20, [], true)).toEqual([]);
+  });
   it('uses the 3C schedule floor labels without treating a range as one floor', () => {
     const floors = ['Basement', 'Ground Floor', '1st', '10th', '11th', 'Terrace']
       .map((name, index) => ({ name, id: index + 9 }));

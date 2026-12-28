@@ -134,10 +134,10 @@ function tradeTerms(text: string) {
     .replace(/\b(tiling|tiles)\b/g, 'tile');
 }
 
-const locationLabel = /^(?:(?:first|second|third|fourth|fifth|ground|basement|terrace|typical|\d+(?:st|nd|rd|th)?)\s*)?(?:floor|level|gf|terrace|basement)(?:\s+\d+)?$/;
+const locationLabel = /^(?:typical\s*)?(?:floor|level|gf|terrace|basement)(?:\s+\d+)?$/;
 function workLabel(value: string, path: string, location: LocationIdentity) {
   const parts = [value, ...path.split('/').reverse()];
-  return parts.map(normalized).find(p => p && !locationLabel.test(p) &&
+  return parts.map(normalized).find(p => p && floorNumber(p) === undefined && !locationLabel.test(p) &&
     !/^(?:\d+(?:st|nd|rd|th)?|basement|ground|gf)(?: floor)? (?:to )?(?:\d+(?:st|nd|rd|th)?|terrace|roof)(?: floor)?$/.test(p) &&
     !/^(?:tower|block|level|basement)\b/.test(p) && !/^floor \d+\b/.test(p) &&
     ![location.floor, location.tower, location.block, location.unit].some(x => x && normalized(x) === p)) || '';
@@ -202,6 +202,8 @@ export function parentPackage(s: MappingSource, c: Candidate) {
       /\b(?:paint|painting|emulsion|coating|finishes|finishing)\b/.test(target) &&
       !/\binternal\b/.test(target)) return true;
   const packages: [RegExp, RegExp][] = [
+    [/\b(?:pcc|plain cement concrete|plum concrete)\b/, /^(?:foundation|sub ?structure)(?: works?)?$/],
+    [/\b(?:bore packing|borepacking)\b/, /\bwaterproofing\b/],
     [/\b(?:kitchen|granite)\b.*\b(?:platform|countertop|counter top)\b/, /\b(?:kitchen platform|kitchen counter|kitchen countertop|kitchen counter top|kitchen slab|kitchen fit out|kitchen fixtures|kitchen installation|countertop installation)\b/],
     [/\b(?:lift|elevator) pit\b/, /\b(?:lift|elevator) pit (?:works|construction|finishing|waterproofing|civil works)\b/],
     [/\b(?:lift|elevator)\b.*\bcladding\b/, /\b(?:lift|elevator) (?:lobby |wall )?(?:stone|granite|cladding|wall finishes|wall finishing)\b/],
@@ -264,8 +266,7 @@ export function shortlist(
       const packageMatch = parentSearch && parentPackage(source, c);
       const related = parentSearch && relatedWork(source, c);
       if (compatibility === 'CONFLICT' || seen.has(c.id) || (!packageMatch && !compatibleWork(source, c))) return [];
-      if (parentSearch && !packageMatch && !exactScope(source, c) &&
-          /\b(?:skirting|anti termite|antitermite|termite treatment)\b/.test(work) &&
+      if (parentSearch && !packageMatch && !related && !exactScope(source, c) &&
           !hasWorkEvidence(source, c)) return [];
       if (parentSearch && /\b(?:external|exterior|facade)\b/.test(work) &&
           /\binternal\b/.test(tradeTerms(activityScope(c)))) return [];
