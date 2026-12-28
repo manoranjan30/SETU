@@ -44,7 +44,6 @@ import {
   buildMappingMemory,
   mappingReferenceHints,
   resolveRecommendedScope,
-  resolveParentScope,
   activityScope,
   measurementScope,
   compatibleWork,
@@ -102,10 +101,18 @@ function unresolved(row?: WoAiReview) {
 }
 function parentCandidate(source: Source, target: Candidate) {
   const a = source.location, b = target.location;
+  if (a.towerWide && b.floorKeys)
+    return !!a.towerKey && a.towerKey === b.towerKey && !a.conflict && !b.conflict &&
+      (!a.blockKey || !b.blockKey || a.blockKey === b.blockKey);
   if (!a.towerKey || a.towerKey !== b.towerKey || locationCompatibility(a, b) === 'CONFLICT') return false;
   if (a.towerWide) return !!b.floorKey || !!b.towerWide;
   if (b.floorKeys) return !!a.floorKey && b.floorKeys.includes(a.floorKey) && !a.unitKey;
   return !!a.floorKey && a.floorKey === b.floorKey && (a.unitKey || null) === (b.unitKey || null);
+}
+function parentCatalog(source: Source, candidates: Candidate[]) {
+  return candidates.filter(c => parentCandidate(source, c) &&
+    !source.existing.some(p => p.activityId === c.id))
+    .map(c => ({ ...c, compatibility: locationCompatibility(source.location, c), score: 0 }));
 }
 type BlockRun = {
   scope: Omit<RunScope, 'retryIds'>;
@@ -1099,6 +1106,68 @@ export class WoAiMappingService {
     return this.suggestBatch(projectId, user, ids, requestId);
   }
 
+  private async searchParents(
+    rows: { id: number; candidates: unknown[] }[],
+    batch: { source: Source; choices: Candidate[] }[],
+    allowed: Map<number, Set<number>>,
+    skill: string,
+    cap: number,
+    request: (prompt: string, instruction: string) => Promise<AiCompletionResponse>,
+    log: (stage: string, message: string) => void,
+  ) {
+    const catalog = new Map<number, Candidate>();
+    for (const row of batch)
+      if (allowed.has(row.source.id)) for (const c of row.choices) catalog.set(c.id, c);
+    let response!: AiCompletionResponse;
+    const parsed: ReturnType<typeof parseSuggestions> = new Map();
+    const compare = async (items: typeof rows, ids: number[]): Promise<void> => {
+      const page = new Set(ids);
+      const options = new Map(items.map(r => [r.id, new Set([...allowed.get(r.id)!].filter(id => page.has(id)))]));
+      const measurements = items.map(r => {
+        const subset = options.get(r.id)!;
+        return { ...r, candidates: subset.size === ids.length ? null : [...subset] };
+      });
+      const activities = ids.map(id => {
+        const c = catalog.get(id)!;
+        return [id, c.name, c.path, c.location.floorRange || c.location.floor, c.location.unit];
+      });
+      const prompt = JSON.stringify({ activities, measurements });
+      if (prompt.length + skill.length > cap) {
+        if (items.length > 1) {
+          const mid = Math.ceil(items.length / 2);
+          for (const part of [items.slice(0, mid), items.slice(mid)]) {
+            const keys = new Set(part.flatMap(r => [...options.get(r.id)!]));
+            await compare(part, [...keys]);
+          }
+          return;
+        }
+        if (ids.length < 2) throw new BadRequestException('Increase WO Mapping input characters to fit a complete WBS path.');
+        const mid = Math.ceil(ids.length / 2);
+        const winners: number[] = [];
+        for (const part of [ids.slice(0, mid), ids.slice(mid)]) {
+          await compare(items, part);
+          const target = parsed.get(items[0].id)?.activityId;
+          if (target) winners.push(target);
+        }
+        if (winners.length === 2 && ids.length === 2)
+          throw new BadRequestException('Increase WO Mapping input characters to compare both WBS paths.');
+        if (winners.length && (winners.length === 2 || !parsed.get(items[0].id)?.activityId))
+          await compare(items, winners);
+        return;
+      }
+      log('CATALOG', `Sending ${ids.length} activities with WBS for ${items.length} measurements.`);
+      response = await request(prompt, skill);
+      const result = parseSuggestions(response.text, options);
+      for (const row of items) {
+        const match = result.get(row.id);
+        if (!match) throw new ServiceUnavailableException('AI omitted a measurement. No mapping was saved.');
+        parsed.set(row.id, match);
+      }
+    };
+    await compare(rows, [...catalog.keys()]);
+    return { parsed, response };
+  }
+
   private async suggestBatch(
     projectId: number,
     user: any,
@@ -1194,12 +1263,12 @@ export class WoAiMappingService {
             throw new BadRequestException(
               'A selected item is not in this project.',
             );
-          const available = candidates.filter(
-            (c) => !source.existing.some((p) => p.activityId === c.id) &&
-              (!run?.parentSearch || parentCandidate(source, c)),
+          const available = run?.parentSearch ? candidates : candidates.filter(
+            (c) => !source.existing.some((p) => p.activityId === c.id),
           );
           const choices = source.eligible
-            ? shortlist(source, available, limits.maxCandidates, [], run?.parentSearch)
+            ? run?.parentSearch ? parentCatalog(source, available)
+              : shortlist(source, available, limits.maxCandidates)
             : [];
           const prior = run?.retry ? undefined : queued.get(id);
           const learned =
@@ -1267,7 +1336,7 @@ export class WoAiMappingService {
               );
           row.references = [...local, ...foreign].slice(0, 3);
           if (row.references.length) {
-            row.choices = shortlist(
+            if (!run?.parentSearch) row.choices = shortlist(
               row.source,
               candidates.filter(
                 (c) => !row.source.existing.some((p) => p.activityId === c.id) &&
@@ -1320,7 +1389,7 @@ export class WoAiMappingService {
               : 'No exact tower/floor candidate; review WBS/EPS context manually.');
         log(
           'SHORTLIST',
-          `Measurement ${r.source.id}: ${count} compatible or uncertain local candidates${count ? '' : `; requesting scope recommendation`}.`,
+          `Measurement ${r.source.id}: ${count} ${run?.parentSearch ? 'in-scope schedule activities' : 'compatible or uncertain local candidates'}${count ? '' : '; requesting scope recommendation'}.`,
         );
       }
       const budgetDeferred = new Set<number>();
@@ -1364,7 +1433,7 @@ export class WoAiMappingService {
           compact(r.scope, 150),
           compact(r.activity, 150),
         ]),
-        candidates: choices
+        candidates: run?.parentSearch ? [] : choices
           .filter((c) => allowed.get(s.id)?.has(c.id))
           .map((c) => [
             c.id,
@@ -1374,15 +1443,12 @@ export class WoAiMappingService {
             c.location.floorRange || c.location.floor,
             c.location.unit,
             c.compatibility,
-            ...(run?.parentSearch ? [exactScope(s, c) ? 'direct scope' :
-              parentPackage(s, c) ? 'possible reporting package' :
-              relatedWork(s, c) ? 'related trade' : 'check WBS scope'] : []),
           ]),
       }));
       // Keep the configured request ceilings without dropping evidence or silently spending on extra calls.
       const sendRows: typeof promptRows = [];
       const skill = run?.parentSearch ? WO_MAPPING_SKILL + `
-Parent search, planning engineer mode. Candidates are [activityId, executable scope, WBS, tower, floor, unit, location status, retrieval hint]. The hint is not a decision. For EACH row:
+Parent search, planning engineer mode. The shared activities catalog contains [activityId, activity name, full WBS, floor or range, unit]. Only consider IDs in each measurement's candidates list. A null candidates list means all catalog IDs. Compare every option. For EACH row:
 1. Reconstruct the deliverable from BOQ, measurement, location and path. Separate location labels from work. Identify element, trade, material, operation, prerequisites and handover stage.
 2. Compare all candidates, including broader packages. Prefer the same deliverable. Otherwise ask which executable activity could reasonably carry the measured work within its reporting scope. Use the WBS and accepted examples as evidence. The activity need not repeat the BOQ wording. Do not reject a plausible package solely because the exact task is absent.
 3. Consider preparatory work, components and finishes of the same assembly. Examples: skirting under matching floor finishes; bore packing under waterproofing at penetrations; lift wall cladding under lift lobby stone or dado; termite treatment under applicable soil treatment; PCC under the correct base or foundation. Apply this reasoning to all trades. Never assume that an adjacent task, shared room, or shared material means inclusion. Do not use internal paint for exterior paint, kerb concrete for flooring PCC or doors for shaft covers.
@@ -1458,11 +1524,12 @@ Parent search, planning engineer mode. Candidates are [activityId, executable sc
           `Complex or missing-location recommendations: ${reasoningEffort ?? 'provider default'}.`,
         );
       }
+      const request = async (prompt: string, instruction: string) => {
       let response;
       if (run) run.providerCalls++;
       try {
         response = await provider.complete({
-          systemPrompt: skill,
+          systemPrompt: instruction,
           userPrompt: prompt,
           maxTokens: outputCap,
           outputTokenCeiling: outputCap,
@@ -1503,10 +1570,21 @@ Parent search, planning engineer mode. Candidates are [activityId, executable sc
             : `AI response truncated at ${outputCap} output tokens. Increase both model Max Tokens and WO Mapping Output Token Cap, or select fewer measurements. No mapping was saved or automatically retried.`,
         );
       }
-      let parsed;
+      return response;
+      };
+      let response: AiCompletionResponse;
+      let parsed: ReturnType<typeof parseSuggestions>;
       try {
-        parsed = parseSuggestions(response.text, allowed);
-      } catch {
+        if (run?.parentSearch) {
+          const result = await this.searchParents(sendRows, batch, allowed, skill, limits.maxInputChars, request, log);
+          parsed = result.parsed;
+          response = result.response;
+        } else {
+          response = await request(prompt, skill);
+          parsed = parseSuggestions(response.text, allowed);
+        }
+      } catch (error) {
+        if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
         throw new ServiceUnavailableException(
           'AI returned invalid mapping JSON. No mapping was saved.',
         );
@@ -1515,11 +1593,9 @@ Parent search, planning engineer mode. Candidates are [activityId, executable sc
         const match = parsed.get(r.source.id);
         if (match) {
           const fallback =
-            !match.activityId && match.recommendedScope &&
+            !run?.parentSearch && !match.activityId && match.recommendedScope &&
             !/\b(?:no (?:suitable|matching|compatible|plausible|equivalent|direct|safe|valid|relevant|exact|such|candidate|match)|different (?:scope|trade|stage|location)|not equivalent|unrelated|incompatible)\b/i.test(match.reason)
-              ? run?.parentSearch
-                ? resolveParentScope(r.choices, match.recommendedScope)
-                : resolveRecommendedScope(
+              ? resolveRecommendedScope(
                   r.source,
                   candidates.filter(
                     (c) =>
@@ -1528,8 +1604,7 @@ Parent search, planning engineer mode. Candidates are [activityId, executable sc
                   match.recommendedScope,
                 )
               : null;
-          r.activityId = match.activityId || (fallback && (compatibleWork(r.source, fallback) ||
-            (run?.parentSearch && parentPackage(r.source, fallback))) &&
+          r.activityId = match.activityId || (fallback && compatibleWork(r.source, fallback) &&
             allowed.get(r.source.id)?.has(fallback.id) ? fallback.id : null);
           r.reason = match.reason;
           r.recommendation = !!r.activityId || !!match.recommendedScope;
@@ -1551,23 +1626,14 @@ Parent search, planning engineer mode. Candidates are [activityId, executable sc
         for (const row of rows) {
           if (row.budgetSkipped) continue;
           row.recommendation = true;
-          const result = parsed.get(row.source.id);
-          const packages = row.choices.filter(c => allowed.get(row.source.id)?.has(c.id) &&
-            (exactScope(row.source, c) || parentPackage(row.source, c)));
-          if (!row.activityId && result && packages.length === 1 &&
-              !/\b(?:different|unrelated|incompatible|not equivalent|wrong|excluded|conflict|no (?:suitable|compatible|plausible|relevant|valid|matching|candidate)|does not (?:cover|include|match))\b/i.test(result.reason)) {
-            const option = packages[0];
-            row.activityId = option.id;
-            row.origin = 'MANUAL';
-            row.reason = `SETU package for review: ${activityScope(option)} may cover ${measurementScope(row.source)}. Verify inclusion; AI did not select this activity.`;
-          } else if (row.activityId) {
+          if (row.activityId) {
             row.reason = 'Parent suggestion: ' + row.reason;
           } else {
             const missing = parsed.get(row.source.id)?.recommendedScope || measurementScope(row.source);
             row.reason = `Suggested scope: ${missing}. ${row.choices.length ? parsed.get(row.source.id)?.reason || 'No supported match.' : 'No compatible work found at this location.'}`;
           }
           log('PARENT', `Measurement ${row.source.id}: ${row.choices.length} candidates; ${row.activityId ? 'activity ' + row.activityId : 'no target'}. ${compact(row.reason, 180)}`);
-          log('OPTIONS', `Measurement ${row.source.id}: ${row.choices.map(c => c.id + ' ' + compact(activityScope(c), 65)).join('; ') || 'none'}`);
+          log('OPTIONS', `Measurement ${row.source.id}: ${row.choices.filter(c => c.id === row.activityId).map(c => c.id + ' ' + compact(activityScope(c), 65)).join('; ') || 'none selected'}`);
         }
       }
       log(

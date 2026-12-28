@@ -448,11 +448,11 @@ describe('WO AI review boundary', () => {
       });
       queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'PCC' });
       complete.mockResolvedValueOnce({ text: JSON.stringify({ rows: [
-        { id: 1, activityId: null, recommendedScope: 'Sub Structure Works', reason: 'Check foundation scope' },
+        { id: 1, activityId: 2, reason: 'Check foundation scope' },
       ] }) });
       await service.startBlockRun(7, { id: 1 }, { ...scope, floorKey: '', retryIds: [1], parentSearch: true });
       await waitFor(service, 'COMPLETED');
-      expect(JSON.parse(complete.mock.calls[0][0].userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
+      expect(JSON.parse(complete.mock.calls[0][0].userPrompt).activities.map(c => c[0])).toEqual([2]);
       expect(queue.get(1).activityId).toBe(2);
     });
     it('keeps rejected parent results unresolved without displaying rejected candidates', async () => {
@@ -498,10 +498,37 @@ describe('WO AI review boundary', () => {
       queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'Missing platform' });
       await service.startBlockRun(7, { id: 1 }, { ...scope, retryIds: [1], parentSearch: true });
       expect(await waitFor(service, 'COMPLETED')).toMatchObject({ recommendations: 1, scopeOnly: 0 });
-      expect(JSON.parse(complete.mock.calls[0][0].userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
+      expect(JSON.parse(complete.mock.calls[0][0].userPrompt).activities.map(c => c[0])).toEqual([2, 3]);
       expect(queue.get(1).activityId).toBe(2);
     });
-    it('labels a unique package for review when the model cannot confirm inclusion', async () => {
+    it('sends every in-scope WBS across requests beyond the normal shortlist cap', async () => {
+      const { service, context, queue, complete } = setup();
+      const candidates = Array.from({ length: 100 }, (_, i) => ({
+        ...candidate, id: i + 2, location: a, name: '1st floor',
+        path: 'Tower A / Internal finishes / ' + 'Detail '.repeat(12) + i,
+      }));
+      context.mockResolvedValue({
+        sources: [{ ...source, location: a, description: 'Specialist installation' }],
+        candidates: [...candidates, { ...candidate, id: 102, location: { ...a, floorKey: '12' } }],
+      });
+      queue.set(1, { workOrderItemId: 1, status: 'PROPOSED', activityId: null, reason: 'Missing' });
+      const seen = new Set<number>();
+      complete.mockImplementation(async ({ userPrompt, systemPrompt }) => {
+        expect(userPrompt.length + systemPrompt.length).toBeLessThanOrEqual(10000);
+        const { activities } = JSON.parse(userPrompt);
+        for (const [id, , path] of activities) {
+          expect(path).toBe(candidates[id - 2].path);
+          seen.add(id);
+        }
+        return { text: JSON.stringify({ rows: [{ id: 1, activityId: activities.at(-1)[0], reason: 'Review assembly' }] }) };
+      });
+      await service.startBlockRun(7, { id: 1 }, { ...scope, retryIds: [1], parentSearch: true });
+      await waitFor(service, 'COMPLETED');
+      expect(seen).toEqual(new Set(candidates.map(c => c.id)));
+      expect(complete.mock.calls.length).toBeGreaterThan(1);
+      expect(queue.get(1)).toMatchObject({ activityId: 101, status: 'PROPOSED' });
+    });
+    it('respects a null model decision even for a unique package', async () => {
       const { service, context, queue, complete } = setup();
       context.mockResolvedValue({
         sources: [{ ...source, location: a, description: 'Skirting' }],
@@ -511,9 +538,8 @@ describe('WO AI review boundary', () => {
       complete.mockResolvedValueOnce({ text: JSON.stringify({ rows: [{ id: 1, activityId: null, reason: 'Scope needs verification' }] }) });
       await service.startBlockRun(7, { id: 1 }, { ...scope, retryIds: [1], parentSearch: true });
       const run = await waitFor(service, 'COMPLETED');
-      expect(run.recommendations).toBe(1);
-      expect(queue.get(1)).toMatchObject({ activityId: 2, origin: 'MANUAL' });
-      expect(queue.get(1).reason).toContain('AI did not select');
+      expect(run.recommendations).toBe(0);
+      expect(queue.get(1)).toMatchObject({ activityId: null, status: 'PROPOSED' });
       expect(complete.mock.calls[0][0].systemPrompt).toContain('planning engineer mode');
     });
     it('asks the router for a parent using only same-floor candidates', async () => {
@@ -530,7 +556,7 @@ describe('WO AI review boundary', () => {
       await waitFor(service, 'COMPLETED');
       const request = complete.mock.calls[0][0];
       expect(request.systemPrompt).toContain('Parent search');
-      expect(JSON.parse(request.userPrompt)[0].candidates.map(c => c[0])).toEqual([2]);
+      expect(JSON.parse(request.userPrompt).activities.map(c => c[0])).toEqual([2]);
       expect(queue.get(1).reason).toMatch(/^Parent suggestion:/);
       expect(queue.get(1).activityId).toBe(2);
     });
