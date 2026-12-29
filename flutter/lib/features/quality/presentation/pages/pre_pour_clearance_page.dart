@@ -18,6 +18,7 @@ import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/clearance_card_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/widgets/card_approval_levels_section.dart';
 import 'package:setu_mobile/features/quality/presentation/widgets/signature_approval_sheet.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// The 7 attachment keys — must match the backend's CLEARANCE_ATTACHMENT_KEYS.
 const _kAttachmentKeys = [
@@ -211,7 +212,7 @@ class _ClearanceViewState extends State<_ClearanceView> {
             ],
           ),
           body: isLoading
-              ? const Center(child: CircularProgressIndicator())
+              ? const LoadingView()
               : card == null
                   ? _ErrorView(
                       inspectionId: widget.inspectionId,

@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 
 // ==================== EVENTS ====================
@@ -265,7 +266,13 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
     try {
       // GET /eps returns a FLAT list of all accessible EPS nodes.
       // Build the hierarchy client-side and surface only PROJECT-type nodes.
-      final response = await _apiClient.getMyProjects();
+      // Slow site network: after 10 s show the saved list (if any) instead
+      // of spinning; with nothing saved, keep waiting for the server.
+      final response = await NetworkPatience.race(
+        _apiClient.getMyProjects(),
+        hasOffline: () async =>
+            (await _database.select(_database.cachedProjects).get()).isNotEmpty,
+      );
       projects = _buildProjectsFromFlatList(response);
       CrashReporter.instance.breadcrumb(
           'Projects: server ok (${response.length} nodes, ${projects.length} projects)');
@@ -328,7 +335,15 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
 
     try {
       // GET /eps returns a flat list — build tree for the selected project.
-      final allNodesResponse = await _apiClient.getMyProjects();
+      final allNodesResponse = await NetworkPatience.race(
+        _apiClient.getMyProjects(),
+        hasOffline: () async =>
+            await (_database.select(_database.cachedProjects)
+                  ..where((t) => t.id.equals(event.projectId))
+                  ..limit(1))
+                .getSingleOrNull() !=
+            null,
+      );
       final allNodes = allNodesResponse.cast<Map<String, dynamic>>();
 
       // Locate the project node.
@@ -436,11 +451,27 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
     // Fetch activities for this EPS node from the backend.
     // GET /planning/:epsNodeId/execution-ready — same endpoint the web app uses.
     try {
-      final response = await _apiClient.getExecutionReadyActivities(currentState.project.id, event.node.id);
+      final response = await NetworkPatience.race(
+        _apiClient.getExecutionReadyActivities(currentState.project.id, event.node.id),
+        hasOffline: () async {
+          if (cachedActivities != null && cachedActivities.isNotEmpty) return true;
+          final rows = await _database.getActivitiesForProject(currentState.project.id);
+          return rows.any((r) {
+            try {
+              final j = jsonDecode(r.rawData) as Map<String, dynamic>;
+              return (j['epsNodeId'] ?? j['eps_node_id']) == event.node.id;
+            } catch (_) {
+              return false;
+            }
+          });
+        },
+      );
       final seen = <int>{};
+      final toCache = <Map<String, dynamic>>[];
       final activities = response
           .map<Activity>((raw) {
             final json = Map<String, dynamic>.from(raw as Map<String, dynamic>);
+            toCache.add(json); // cached with the same epsNodeId as shown
             // The backend now returns epsNodeId for activities that have a BOQ
             // item assigned to a specific EPS node.  Only fall back to injecting
             // the current node's ID when the backend didn't provide one (e.g.
@@ -459,7 +490,7 @@ class ProjectBloc extends Bloc<ProjectEvent, ProjectState> {
       if (activities.isNotEmpty) {
         try {
           await _database.cacheActivities(
-            response.cast<Map<String, dynamic>>(),
+            toCache,
             currentState.project.id,
           );
         } catch (_) {

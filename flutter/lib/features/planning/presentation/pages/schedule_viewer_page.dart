@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/features/planning/data/models/planning_models.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/schedule_viewer_bloc.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class ScheduleViewerPage extends StatefulWidget {
   final Project project;
@@ -36,7 +37,7 @@ class _ScheduleViewerPageState extends State<ScheduleViewerPage> {
       ),
       body: BlocBuilder<ScheduleViewerBloc, ScheduleViewerState>(
         builder: (context, state) {
-          if (state is ScheduleViewerLoading) return const Center(child: CircularProgressIndicator());
+          if (state is ScheduleViewerLoading) return const LoadingView();
           if (state is ScheduleViewerError) {
             return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
               const Icon(Icons.error_outline, size: 48, color: Colors.red),
@@ -67,7 +68,7 @@ class _ScheduleViewerPageState extends State<ScheduleViewerPage> {
           if (state is ScheduleBaseActivitiesLoaded) {
             return _BaseActivitiesView(state: state, projectId: widget.project.id);
           }
-          return const Center(child: CircularProgressIndicator());
+          return const LoadingView();
         },
       ),
     );

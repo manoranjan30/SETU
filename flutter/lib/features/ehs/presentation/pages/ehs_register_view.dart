@@ -9,6 +9,7 @@ import 'package:setu_mobile/features/ehs/data/ehs_registers.dart';
 import 'package:setu_mobile/features/ehs/presentation/bloc/ehs_register_cubit.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/utils/date_picker_util.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// One EHS register (tab body): list, pull-to-refresh, and — depending on
 /// [access] — Add (FAB), Edit (tap a card) and Delete (card menu).
@@ -69,7 +70,7 @@ class _RegisterBodyState extends State<_RegisterBody>
         final cubit = context.read<EhsRegisterCubit>();
         Widget body;
         if (s.loading && s.items.isEmpty) {
-          body = const Center(child: CircularProgressIndicator());
+          body = const LoadingView();
         } else if (s.items.isEmpty) {
           body = _Empty(
             text: s.error ?? 'No ${r.title.toLowerCase()} records yet',

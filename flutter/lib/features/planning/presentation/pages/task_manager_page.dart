@@ -5,6 +5,7 @@ import 'package:setu_mobile/features/planning/data/models/phase2_models.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/planning_phase2_bloc.dart';
 import 'package:setu_mobile/features/planning/presentation/widgets/create_task_sheet.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class TaskManagerPage extends StatefulWidget {
   final Project project;
@@ -72,7 +73,7 @@ class _TaskManagerPageState extends State<TaskManagerPage>
           }
         },
         builder: (ctx, state) {
-          if (state is Phase2Loading) return const Center(child: CircularProgressIndicator());
+          if (state is Phase2Loading) return const LoadingView();
           if (state is Phase2Error) return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Icon(Icons.error_outline, size: 48, color: Colors.red),
             const SizedBox(height: 12), Text(state.message),

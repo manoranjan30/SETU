@@ -32,6 +32,7 @@ import { exportUtils } from "../../utils/export.utils";
 import { resolveRegisteredExportFileName } from "../../utils/export.registry";
 import { useTheme } from "../../context/ThemeContext";
 import "../../theme/workspace-clean.css";
+import "./boq-clean.css";
 
 const getApiErrorMessage = (error: unknown, fallback: string) => {
   if (
@@ -318,13 +319,14 @@ const BoqPage = () => {
   };
 
   return (
-    <div className={`p-6 h-full flex flex-col bg-surface-base${cleanEnabled ? " workspace-clean project-clean" : ""}`}>
+    <div className={`p-6 h-full flex flex-col bg-surface-base${cleanEnabled ? " workspace-clean project-clean boq-clean" : ""}`}>
       {/* Header */}
       <div className="project-clean-toolbar project-clean-sticky sticky top-0 z-20 mb-4 border-b border-border-subtle bg-surface-base/95 py-4 backdrop-blur-sm">
         <div className="project-clean-actions flex justify-between items-center gap-4">
         <div className="flex items-center gap-4">
           <button
             onClick={() => navigate(-1)}
+            aria-label="Back"
             className="p-2 hover:bg-surface-raised rounded-full text-text-secondary"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -332,11 +334,11 @@ const BoqPage = () => {
           <div>
             <h1 className="text-2xl font-bold text-text-primary flex items-center gap-2">
               <FileSpreadsheet className="w-6 h-6 text-primary" />
-              Bill of Quantities (BOQ)
+              {cleanEnabled ? "Bill of Quantities" : "Bill of Quantities (BOQ)"}
             </h1>
-            <p className="text-sm text-text-muted">
+            {!cleanEnabled && <p className="text-sm text-text-muted">
               Manage Project Scope and Budget
-            </p>
+            </p>}
           </div>
         </div>
 
@@ -416,7 +418,7 @@ const BoqPage = () => {
       )}
 
       {activeTab === "BOQ" && (
-        <div className="flex-1 bg-surface-card rounded-lg border border-border-default flex flex-col overflow-hidden">
+        <div className="boq-register flex-1 bg-surface-card rounded-lg border border-border-default flex flex-col overflow-hidden">
           {/* Toolbar */}
           <div className="project-clean-toolbar p-4 border-b border-border-subtle flex justify-between items-center bg-surface-card">
             <div className="project-clean-search relative w-72">
@@ -424,13 +426,14 @@ const BoqPage = () => {
               <input
                 type="text"
                 placeholder="Search items..."
+                aria-label="Search BOQ items"
                 className="pl-9 pr-4 py-2 w-full border border-border-strong rounded-md focus:ring-primary focus:border-primary"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
             </div>
             <div className="text-right">
-              <span className="text-sm text-text-muted">Total Value</span>
+              <span className="text-sm text-text-muted">{cleanEnabled ? "Total BOQ value" : "Total Value"}</span>
               <div className="text-lg font-bold text-text-primary">
                 ₹ {formatIndianNumber(totalBoqValue)}
               </div>
@@ -439,7 +442,7 @@ const BoqPage = () => {
 
           {/* Table */}
           <div className="flex-1 overflow-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="boq-grid w-full text-left border-collapse">
               <thead className="bg-surface-base sticky top-0 z-10 border-b border-border-default">
                 <tr>
                   <th className="px-6 py-3 text-[11px] font-semibold text-text-muted uppercase tracking-[0.16em]">
@@ -475,6 +478,10 @@ const BoqPage = () => {
                       Loading...
                     </td>
                   </tr>
+                ) : cleanEnabled && !filteredItems.length ? (
+                  <tr><td colSpan={7} className="text-center text-text-muted">
+                    {searchTerm.trim() ? "No matching BOQ items" : "No BOQ items"}
+                  </td></tr>
                 ) : (
                   filteredItems.map((item) => (
                     <React.Fragment key={item.id}>
@@ -484,6 +491,7 @@ const BoqPage = () => {
                         <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-text-primary">
                           <button
                             onClick={() => toggleExpand(item.id)}
+                            aria-expanded={expandedItems.includes(item.id)}
                             className="flex items-center gap-2 hover:text-primary"
                           >
                             {expandedItems.includes(item.id) ? (

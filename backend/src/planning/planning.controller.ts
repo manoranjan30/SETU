@@ -26,6 +26,9 @@ import { ImportExportService } from './import-export.service';
 import { LookAheadDto } from './dto/look-ahead.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
+import { createHash } from 'node:crypto';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ProjectContextGuard } from '../projects/guards/project-context.guard';
 import { ProjectAssignmentGuard } from '../projects/guards/project-assignment.guard';
@@ -544,6 +547,37 @@ export class PlanningController {
       projectId,
       wbsNodeId ? parseInt(wbsNodeId) : undefined,
     );
+  }
+
+  @Get(':projectId/execution-ready/by-node')
+  @Permissions('PLANNING.MATRIX.READ')
+  async getExecutionReadyByNode(
+    @Param('projectId', ParseIntPipe) projectId: number,
+    @Query('nodeIds') nodeIds: string | undefined,
+    @Res() res: Response,
+  ) {
+    let ids: number[] | undefined;
+    if (nodeIds !== undefined) {
+      if (typeof nodeIds !== 'string' || !/^\d+(,\d+)*$/.test(nodeIds))
+        throw new BadRequestException('Expected comma-separated node IDs.');
+      ids = [...new Set(nodeIds.split(',').map(Number))];
+      if (ids.some(id => !Number.isSafeInteger(id) || id < 1))
+        throw new BadRequestException('Invalid node ID.');
+    }
+    const nodes = await this.planningService.executionReadyByNode(projectId, ids);
+    // generatedAt describes the download, not the version of its work packages.
+    const content = JSON.stringify({ projectId, nodes });
+    const digest = createHash('sha256').update(content).digest('base64url');
+    res.set('ETag', `W/"${digest}"`).set('Cache-Control', 'private, no-cache');
+    res.vary('Accept-Encoding');
+    if (res.req.fresh) return res.status(304).end();
+    const body = content.slice(0, -1) + `,"generatedAt":"${new Date().toISOString()}"}`;
+    res.type('json');
+    if (body.length >= 1024 && res.req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+      const compressed = await promisify(gzip)(body, { level: 3 });
+      return res.set('Content-Encoding', 'gzip').send(compressed);
+    }
+    return res.send(body);
   }
 
   @Post('distribute')

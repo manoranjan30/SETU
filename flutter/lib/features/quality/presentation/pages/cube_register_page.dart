@@ -7,6 +7,7 @@ import 'package:setu_mobile/features/quality/data/models/cube_register_models.da
 import 'package:setu_mobile/features/quality/presentation/bloc/cube_register_bloc.dart';
 import 'package:setu_mobile/shared/utils/date_picker_util.dart';
 import 'package:setu_mobile/shared/widgets/paginated_list_view.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class CubeRegisterPage extends StatelessWidget {
   final int projectId;
@@ -137,7 +138,7 @@ class _CubeRegisterViewState extends State<_CubeRegisterView> {
             ],
           ),
           body: isLoading && records.isEmpty
-              ? const Center(child: CircularProgressIndicator())
+              ? const LoadingView()
               : Column(
                   children: [
                     if (isLoading)

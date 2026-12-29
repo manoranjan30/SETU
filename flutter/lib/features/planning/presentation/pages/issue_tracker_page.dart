@@ -5,6 +5,7 @@ import 'package:setu_mobile/features/planning/presentation/bloc/issue_tracker_bl
 import 'package:setu_mobile/features/planning/presentation/pages/issue_detail_page.dart';
 import 'package:setu_mobile/features/planning/presentation/widgets/raise_issue_sheet.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class IssueTrackerPage extends StatefulWidget {
   final Project project;
@@ -71,7 +72,7 @@ class _IssueTrackerPageState extends State<IssueTrackerPage>
         },
         builder: (context, state) {
           if (state is IssueTrackerLoading) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
           if (state is IssueTrackerError) {
             return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [

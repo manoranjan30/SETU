@@ -9,6 +9,7 @@ import 'package:setu_mobile/shared/widgets/photo_gallery_strip.dart';
 import 'package:setu_mobile/shared/widgets/sync_status_banner.dart';
 import 'package:setu_mobile/features/projects/presentation/widgets/breadcrumb_widget.dart'
     as widgets;
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// EHS Incidents page — lists all safety incidents for the project.
 /// Shows a scrollable card list with a FAB to report new incidents.
@@ -125,7 +126,7 @@ class _EhsIncidentsPageState extends State<EhsIncidentsPage> {
         builder: (context, state) {
           // Full-page spinner on initial load (not refresh)
           if (state is EhsIncidentLoading && !state.isRefresh) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
           // Full-page error with retry button
           if (state is EhsIncidentError) {

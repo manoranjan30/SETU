@@ -3165,6 +3165,60 @@ export class PlanningService {
     if (targetIds.length === 0)
       console.warn('[PlanningService] Warning: No target IDs found!');
 
+    const { raw, approvedMeasMap, pendingMeasMap } = await this.executionRows(
+      targetIds, [...parents.keys()], [...ancestors], false,
+    );
+    return this.groupExecutionRows(raw, approvedMeasMap, pendingMeasMap);
+  }
+
+  async executionReadyByNode(projectId: number, nodeIds?: number[]) {
+    const nodes = await getWoProjectTree(this.activityRepo.manager, projectId);
+    const parents = new Map(nodes.map(n => [n.id, n.parentId]));
+    const branches = new Set(parents.values());
+    const leaves = nodes.filter(n => !branches.has(n.id)).map(n => n.id);
+    const leafSet = new Set(leaves);
+    const ids = nodeIds ?? leaves;
+    if (ids.some(id => !leafSet.has(id)))
+      throw new BadRequestException('nodeIds must be leaf nodes of this project.');
+    if (!ids.length) return [];
+    const ancestors = new Map<number, Set<number>>();
+    for (const leaf of ids) {
+      const path = new Set<number>();
+      for (let id = leaf; parents.has(id) && !path.has(id); id = parents.get(id)!)
+        path.add(id);
+      ancestors.set(leaf, path);
+    }
+    const { raw, approvedMeasMap, pendingMeasMap } = await this.executionRows(
+      ids, [...parents.keys()], [...parents.keys()], true,
+    );
+    const grouped = new Map<number, any[]>();
+    for (const row of raw) {
+      const locations = new Set([row.activity_projectId, row.plan_executionEpsNodeId,
+        row.boqItem_epsNodeId, row.measurement_location]);
+      for (const leaf of locations) {
+        const path = ancestors.get(leaf);
+        if (!path) continue;
+        if (row.plan_id && row.plan_owner !== row.activity_id) {
+          const allocation = row.plan_executionEpsNodeId ?? row.measurement_location ??
+            row.boqItem_epsNodeId ?? row.master_project;
+          if (row.activity_projectId !== leaf || !path.has(allocation)) continue;
+        }
+        if (!grouped.has(leaf)) grouped.set(leaf, []);
+        grouped.get(leaf)!.push(row);
+      }
+    }
+    return [...grouped.entries()].sort(([a], [b]) => a - b).map(([epsNodeId, rows]) => {
+      const activities = this.groupExecutionRows(rows, approvedMeasMap, pendingMeasMap);
+      activities.sort((a, b) => a.id - b.id);
+      for (const activity of activities) {
+        activity.epsNodeId = epsNodeId;
+        activity.plans.sort((a, b) => a.planId - b.planId);
+      }
+      return { epsNodeId, activities };
+    });
+  }
+
+  private async executionRows(targetIds: number[], projectNodes: number[], ancestors: number[], bulk: boolean) {
     const query = this.activityRepo
       .createQueryBuilder('activity')
       .leftJoin(Activity, 'master', 'master.id = activity.masterActivityId AND master.projectId IN (:...projectNodes)')
@@ -3179,7 +3233,7 @@ export class PlanningService {
              (SELECT b."epsNodeId" FROM boq_item b WHERE b.id = plan.boq_item_id),
              master.projectId) IN (:...ancestors, activity.projectId)
         AND NOT EXISTS (SELECT 1 FROM wo_activity_plan direct WHERE direct.activity_id = activity.id)
-      )`, { projectNodes: [...parents.keys()], ancestors: [...ancestors] })
+      )`, { projectNodes, ancestors })
       .leftJoin('plan.boqItem', 'boqItem')
       .leftJoin('boq_sub_item', 'subItem', 'subItem.id = plan.boqSubItemId')
       .leftJoin('measurement_element', 'meas', 'meas.id = plan.measurement_id')
@@ -3235,6 +3289,9 @@ export class PlanningService {
         'subItem.qty',
       ]);
 
+    if (bulk) query.addSelect('plan.activityId', 'plan_owner')
+      .addSelect('master.projectId', 'master_project')
+      .addSelect('meas.epsNodeId', 'measurement_location');
     const raw = await query.getRawMany();
     console.log(`[PlanningService] Query returned ${raw.length} raw rows.`);
     if (raw.length > 0) {
@@ -3285,8 +3342,11 @@ export class PlanningService {
       }
     }
 
-    const groupedMap = new Map<number, any>();
+    return { raw, approvedMeasMap, pendingMeasMap };
+  }
 
+  private groupExecutionRows(raw: any[], approvedMeasMap: Map<string, number>, pendingMeasMap: Map<string, number>) {
+    const groupedMap = new Map<number, any>();
     for (const r of raw) {
       const activityId = r.activity_id;
 

@@ -6,6 +6,7 @@ import 'package:setu_mobile/features/planning/data/models/phase2_models.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/planning_phase2_bloc.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class FollowupRegisterPage extends StatefulWidget {
   final Project project;
@@ -70,7 +71,7 @@ class _FollowupRegisterPageState extends State<FollowupRegisterPage>
           }
         },
         builder: (ctx, state) {
-          if (state is Phase2Loading) return const Center(child: CircularProgressIndicator());
+          if (state is Phase2Loading) return const LoadingView();
           if (state is! FollowupsLoaded) return const SizedBox.shrink();
 
           final all = state.followups;

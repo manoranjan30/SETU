@@ -37,12 +37,16 @@ Future<SnagActionInput?> showRectifySheet(BuildContext context, {bool photoRequi
 
 /// Close/desnag form: remarks + closure photos, mandatory when the current
 /// process step's `desnagCompletionPhotoRequired` flag ([photoRequired]) is set.
-Future<SnagActionInput?> showCloseSheet(BuildContext context, {bool photoRequired = false}) {
+///
+/// [closingWhat] — e.g. "Snag 1 · Level 2 — QA Engineer" — is shown at the
+/// top so the checker sees which snag stage and level the point closes at.
+Future<SnagActionInput?> showCloseSheet(BuildContext context, {bool photoRequired = false, String? closingWhat}) {
   return showModalBottomSheet<SnagActionInput>(
     context: context,
     isScrollControlled: true,
     builder: (_) => _PhotoNoteSheet(
       title: 'De-snag Confirmed',
+      subtitle: closingWhat,
       notesLabel: 'Closure Remarks',
       confirmLabel: 'Confirm De-snag',
       photosLabel: photoRequired ? 'De-snag Confirmed Photos *' : 'De-snag Confirmed Photos (optional)',
@@ -111,6 +115,7 @@ Future<String?> _showReasonDialog(
 
 class _PhotoNoteSheet extends StatefulWidget {
   final String title;
+  final String? subtitle;
   final String notesLabel;
   final String confirmLabel;
   final String photosLabel;
@@ -118,6 +123,7 @@ class _PhotoNoteSheet extends StatefulWidget {
 
   const _PhotoNoteSheet({
     required this.title,
+    this.subtitle,
     required this.notesLabel,
     required this.confirmLabel,
     required this.photosLabel,
@@ -248,6 +254,20 @@ class _PhotoNoteSheetState extends State<_PhotoNoteSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(widget.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          if (widget.subtitle != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.indigo.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.indigo.shade100),
+              ),
+              child: Text(widget.subtitle!,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.indigo.shade800)),
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _notesCtrl,

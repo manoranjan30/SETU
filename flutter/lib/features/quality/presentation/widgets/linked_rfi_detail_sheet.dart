@@ -7,6 +7,7 @@ import 'package:setu_mobile/core/media/photo_cache_manager.dart';
 import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 import 'package:setu_mobile/features/quality/data/models/rfi_attachment.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// "Peek" view of a linked RFI's full detail — checklist responses,
 /// observations, and attachments — without navigating away from (or
@@ -68,7 +69,7 @@ class _LinkedRfiDetailSheetState extends State<LinkedRfiDetailSheet> {
       return Center(child: Text(_error!, style: TextStyle(color: Colors.red.shade700)));
     }
     if (_inspection == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const LoadingView();
     }
     final insp = _inspection!;
     return SafeArea(

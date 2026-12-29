@@ -11,6 +11,7 @@ import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/pour_card_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/pour_card_entry_detail_page.dart';
 import 'package:setu_mobile/features/quality/presentation/widgets/card_approval_levels_section.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class PourCardPage extends StatelessWidget {
   final int inspectionId;
@@ -182,7 +183,7 @@ class _PourCardViewState extends State<_PourCardView> {
             ],
           ),
           body: isLoading
-              ? const Center(child: CircularProgressIndicator())
+              ? const LoadingView()
               : card == null
                   ? _ErrorView(
                       inspectionId: widget.inspectionId,

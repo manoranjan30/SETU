@@ -10,6 +10,7 @@ import 'package:setu_mobile/features/planning/presentation/bloc/planning_phase2_
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class SiteJournalPage extends StatefulWidget {
   final Project project;
@@ -94,7 +95,7 @@ class _SiteJournalPageState extends State<SiteJournalPage> {
           }
         },
         builder: (ctx, state) {
-          if (state is Phase2Loading) return const Center(child: CircularProgressIndicator());
+          if (state is Phase2Loading) return const LoadingView();
           if (state is! JournalLoaded) return const SizedBox.shrink();
 
           return RefreshIndicator(

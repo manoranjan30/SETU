@@ -6,6 +6,8 @@ import 'package:pretty_dio_logger/pretty_dio_logger.dart';
 import 'package:setu_mobile/core/api/api_endpoints.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/auth/token_manager.dart';
+import 'package:setu_mobile/core/media/photo_compressor.dart';
+import 'package:setu_mobile/core/network/offline_download_http.dart';
 
 /// Central HTTP client for all SETU backend communication.
 ///
@@ -85,7 +87,15 @@ class SetuApiClient {
     // 4. PrettyDioLogger    — only in debug builds; logs to console for developer inspection.
     _dio.interceptors.addAll([
       _UploadTimeoutInterceptor(),
+      // Offline download only: "send it again only if it changed" (ETag).
+      // Must come before the in-memory cache, which it bypasses.
+      ConditionalGetInterceptor(
+        bypassMemoryCache:
+            _cacheOptions.copyWith(policy: CachePolicy.noCache).toExtra(),
+      ),
       DioCacheInterceptor(options: _cacheOptions),
+      // After the memory cache, so only real network waits count as "slow".
+      NetworkWatchInterceptor(),
       _MutationCacheInvalidationInterceptor(),
       _AuthInterceptor(_tokenManager, _dio),
       _ErrorInterceptor(),
@@ -441,6 +451,22 @@ class SetuApiClient {
     return response.data;
   }
 
+  /// All leaf nodes' work packages of a project in one call (see
+  /// [ApiEndpoints.executionReadyByNode]). Throws (DioException) on 404 when
+  /// the server is older than this endpoint.
+  Future<Map<String, dynamic>> getExecutionReadyByNode(int projectId,
+      {List<int>? nodeIds}) async {
+    final response = await _dio.get(
+      ApiEndpoints.executionReadyByNode(projectId),
+      queryParameters: {
+        if (nodeIds != null && nodeIds.isNotEmpty) 'nodeIds': nodeIds.join(','),
+      },
+    );
+    final data = response.data;
+    if (data is Map<String, dynamic>) return data;
+    throw const FormatException('Unexpected execution-ready/by-node response');
+  }
+
   /// @deprecated — the `/planning/projects/:id/activities` endpoint does not
   /// exist on the backend. This method is retained only for reference.
   /// Use [getExecutionReadyActivities] instead.
@@ -688,14 +714,53 @@ class SetuApiClient {
 
   Future<Map<String, dynamic>> uploadJournalPhotos(int projectId, int journalId, List<String> filePaths) async {
     final files = <MultipartFile>[];
-    for (final path in filePaths) {
-      files.add(await MultipartFile.fromFile(path, filename: path.split('/').last));
+    final temps = <String>[];
+    try {
+      for (final path in filePaths) {
+        String? small;
+        try {
+          small = await PhotoCompressor.shrinkForUpload(path);
+        } catch (_) {}
+        if (small != null) temps.add(small);
+        final use = small ?? path;
+        files.add(await MultipartFile.fromFile(use, filename: use.split('/').last));
+      }
+      final response = await _dio.post(
+        '/planning/projects/$projectId/journal/$journalId/photos',
+        data: FormData.fromMap({'files': files}),
+      );
+      return response.data as Map<String, dynamic>;
+    } finally {
+      for (final t in temps) {
+        PhotoCompressor.deleteTempFile(t);
+      }
     }
-    final response = await _dio.post(
-      '/planning/projects/$projectId/journal/$journalId/photos',
-      data: FormData.fromMap({'files': files}),
-    );
-    return response.data as Map<String, dynamic>;
+  }
+
+  /// Runs [send] with a compressed copy of [path] when it is a large or
+  /// non-JPEG photo (see [PhotoCompressor.shrinkForUpload]), else with the
+  /// original. Compression problems never block the upload.
+  Future<T> _withSmallImage<T>(String path, Future<T> Function(String path) send,
+      {int maxPx = 1280}) async {
+    String? small;
+    try {
+      small = await PhotoCompressor.shrinkForUpload(path, maxPx: maxPx);
+    } catch (_) {}
+    try {
+      return await send(small ?? path);
+    } finally {
+      if (small != null) PhotoCompressor.deleteTempFile(small);
+    }
+  }
+
+  /// File name / MIME type to send after [_withSmallImage] swapped in a
+  /// compressed JPEG.
+  static (String, String) _jpegNameIfChanged(
+      String original, String used, String fileName, String mimeType) {
+    if (used == original) return (fileName, mimeType);
+    final dot = fileName.lastIndexOf('.');
+    final base = dot > 0 ? fileName.substring(0, dot) : fileName;
+    return ('$base.jpg', 'image/jpeg');
   }
 
   // ==================== SCHEDULE VIEWER ====================
@@ -798,12 +863,14 @@ class SetuApiClient {
     int? entityId,
   }) async {
     // Build a multipart form; optional metadata fields are only included when provided.
-    final formData = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
-      if (entityType != null) 'entityType': entityType,
-      if (entityId != null) 'entityId': entityId,
+    final response = await _withSmallImage(filePath, (path) async {
+      final formData = FormData.fromMap({
+        'file': await MultipartFile.fromFile(path),
+        if (entityType != null) 'entityType': entityType,
+        if (entityId != null) 'entityId': entityId,
+      });
+      return _dio.post(ApiEndpoints.uploadFile, data: formData);
     });
-    final response = await _dio.post(ApiEndpoints.uploadFile, data: formData);
 
     // Make a mutable copy so we can overwrite the URL fields below.
     final data = Map<String, dynamic>.from(response.data as Map);
@@ -1960,17 +2027,20 @@ class SetuApiClient {
     required String mimeType,
     void Function(int sent, int total)? onProgress,
   }) async {
-    final formData = FormData.fromMap({
-      'lineKey': lineKey,
-      'file': await MultipartFile.fromFile(filePath, filename: fileName),
-    });
-    // Do NOT set a custom Content-Type — Dio sets multipart/form-data with
-    // the correct boundary automatically when data is a FormData object.
-    final response = await _dio.post(
-      ApiEndpoints.clearanceCardAttachments(inspectionId),
-      data: formData,
-      onSendProgress: onProgress,
-    );
+    final response = await _withSmallImage(filePath, (path) async {
+      final (name, _) = _jpegNameIfChanged(filePath, path, fileName, mimeType);
+      final formData = FormData.fromMap({
+        'lineKey': lineKey,
+        'file': await MultipartFile.fromFile(path, filename: name),
+      });
+      // Do NOT set a custom Content-Type — Dio sets multipart/form-data with
+      // the correct boundary automatically when data is a FormData object.
+      return _dio.post(
+        ApiEndpoints.clearanceCardAttachments(inspectionId),
+        data: formData,
+        onSendProgress: onProgress,
+      );
+    }, maxPx: 2048);
     return response.data as Map<String, dynamic>;
   }
 
@@ -2528,14 +2598,18 @@ class SetuApiClient {
     required String fileName,
     required String mimeType,
   }) async {
-    final form = FormData()
-      ..fields.add(MapEntry('recordType', recordType))
-      ..files.add(MapEntry(
-        'file',
-        await MultipartFile.fromFile(filePath,
-            filename: fileName, contentType: DioMediaType.parse(mimeType)),
-      ));
-    final response = await _dio.post(ApiEndpoints.ehsDocuments(projectId), data: form);
+    // Certificates keep 2048 px so their text stays readable.
+    final response = await _withSmallImage(filePath, (path) async {
+      final (name, mime) = _jpegNameIfChanged(filePath, path, fileName, mimeType);
+      final form = FormData()
+        ..fields.add(MapEntry('recordType', recordType))
+        ..files.add(MapEntry(
+          'file',
+          await MultipartFile.fromFile(path,
+              filename: name, contentType: DioMediaType.parse(mime)),
+        ));
+      return _dio.post(ApiEndpoints.ehsDocuments(projectId), data: form);
+    }, maxPx: 2048);
     final data = response.data;
     return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
   }

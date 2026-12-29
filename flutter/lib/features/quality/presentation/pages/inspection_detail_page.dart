@@ -27,6 +27,7 @@ import 'package:setu_mobile/shared/widgets/rectify_sheet.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/cube_register_page.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/pour_card_page.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/pre_pour_clearance_page.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// QC Inspector detail page for a single inspection.
 /// Shows checklist stages (expandable), observations, and approval actions.
@@ -344,7 +345,7 @@ class _InspectionDetailPageState extends State<InspectionDetailPage>
 
           // Full spinner only on initial load (nothing to show yet)
           if (state is QualityApprovalLoading && _lastDetail == null) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
 
           // Prefer the freshest loaded state; fall back to cached last detail

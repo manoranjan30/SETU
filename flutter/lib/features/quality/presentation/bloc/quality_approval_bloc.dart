@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
@@ -492,9 +493,14 @@ class QualityApprovalBloc
       // processes at most 100 inspections rather than every one in the project.
       // The backend caps at 100 per call; for most projects all relevant
       // PENDING/APPROVED records fit within this window (sorted by createdAt DESC).
-      final raw = await _apiClient.getQualityInspections(
-        projectId: event.projectId,
-        limit: 500,
+      final raw = await NetworkPatience.race(
+        _apiClient.getQualityInspections(
+          projectId: event.projectId,
+          limit: 500,
+        ),
+        // Slow network: show the saved list after 10 s.
+        hasOffline: () => OfflineBlobStore.instance
+            .exists(BackgroundDownloadService.qualityInspectionsKey(event.projectId)),
       );
       final all = raw
           .map((e) => QualityInspection.fromJson(e as Map<String, dynamic>))
@@ -552,14 +558,19 @@ class QualityApprovalBloc
     emit(QualityApprovalLoading());
     try {
       // Fire all three data fetches in parallel to minimise latency.
-      final results = await Future.wait([
-        _apiClient.getQualityInspectionDetail(event.inspection.id),
-        _apiClient.getActivityObservations(
-          event.inspection.activityId,
-          inspectionId: event.inspection.id,
-        ),
-        _apiClient.getInspectionWorkflow(event.inspection.id),
-      ]);
+      final results = await NetworkPatience.race(
+        Future.wait([
+          _apiClient.getQualityInspectionDetail(event.inspection.id),
+          _apiClient.getActivityObservations(
+            event.inspection.activityId,
+            inspectionId: event.inspection.id,
+          ),
+          _apiClient.getInspectionWorkflow(event.inspection.id),
+        ]),
+        // Slow network: open the saved checklist after 10 s.
+        hasOffline: () => OfflineBlobStore.instance
+            .exists(BackgroundDownloadService.inspectionDetailKey(event.inspection.id)),
+      );
 
       final detailRaw = results[0] as Map<String, dynamic>;
       final obsRaw = results[1] as List<dynamic>;

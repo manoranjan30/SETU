@@ -3,6 +3,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 
@@ -333,13 +334,21 @@ class QualitySiteObsBloc
     required List<QualitySiteObservation> existing,
   }) async {
     try {
-      final raw = await _api.getQualitySiteObs(
+      final request = _api.getQualitySiteObs(
         projectId: projectId,
         status: statusFilter,
         severity: severityFilter,
         limit: _pageLimit,
         offset: offset,
       );
+      // First page on a slow network: show the saved list after 10 s.
+      final raw = offset > 0
+          ? await request
+          : await NetworkPatience.race(
+              request,
+              hasOffline: () async =>
+                  (await _db.getCachedQualitySiteObs(projectId, statusFilter)).isNotEmpty,
+            );
       final rawList = raw.map((e) => e as Map<String, dynamic>).toList();
 
       // Only cache unfiltered page-0 results to keep offline data comprehensive.

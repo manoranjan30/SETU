@@ -8,6 +8,7 @@ import 'package:setu_mobile/features/design/data/models/design_models.dart';
 import 'package:setu_mobile/features/design/presentation/bloc/design_bloc.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/widgets/paginated_list_view.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class DesignRegisterPage extends StatelessWidget {
   final int projectId;
@@ -151,7 +152,7 @@ class _DesignRegisterViewState extends State<_DesignRegisterView> {
         },
         builder: (context, state) {
           if (state is DesignLoading || state is DesignInitial) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
           if (state is DesignError) {
             return _ErrorView(

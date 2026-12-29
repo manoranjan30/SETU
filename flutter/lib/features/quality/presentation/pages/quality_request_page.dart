@@ -5,6 +5,7 @@ import 'package:setu_mobile/features/quality/presentation/bloc/quality_request_b
 import 'package:setu_mobile/features/quality/presentation/pages/activity_list_detail_page.dart';
 import 'package:setu_mobile/features/projects/presentation/widgets/breadcrumb_widget.dart'
     as widgets;
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// Entry page for the Quality Request (site engineer) flow.
 /// Shows a two-panel layout:
@@ -81,7 +82,7 @@ class _QualityRequestPageState extends State<QualityRequestPage> {
                   (state is QualityRequestLoading &&
                       _selectedNode == null)) &&
               _lastLists == null) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
 
           // Error state — always show a proper error widget instead of a spinner
@@ -129,7 +130,7 @@ class _QualityRequestPageState extends State<QualityRequestPage> {
             return _buildListsPanel(context, _lastLists!);
           }
 
-          return const Center(child: CircularProgressIndicator());
+          return const LoadingView();
         },
       ),
     );

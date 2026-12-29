@@ -7,6 +7,7 @@ import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/quality_approval_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/inspection_detail_page.dart';
 import 'package:setu_mobile/shared/widgets/paginated_list_view.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class QualityApprovalsPage extends StatefulWidget {
   final int projectId;
@@ -201,7 +202,7 @@ class _QualityApprovalsPageState extends State<QualityApprovalsPage>
               _cached(activeFilter).isNotEmpty || _cached('ALL').isNotEmpty;
 
           if (loading && _lastInspections == null && !hasData) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
 
           final isFromCache =
