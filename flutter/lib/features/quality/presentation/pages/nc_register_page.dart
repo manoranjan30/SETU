@@ -4,6 +4,7 @@ import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/features/quality/data/models/ncr_register_item.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/widgets/severity_badge.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// Non-Conformance Report register for a project.
 ///
@@ -98,7 +99,7 @@ class _NcRegisterPageState extends State<NcRegisterPage> {
             child: RefreshIndicator(
               onRefresh: _load,
               child: _items == null && _error == null
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const LoadingView()
                   : _error != null
                       ? Center(
                           child: Padding(

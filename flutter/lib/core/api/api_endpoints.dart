@@ -234,6 +234,13 @@ class ApiEndpoints {
   static String executionReady(int projectId) =>
       '/planning/$projectId/execution-ready';
 
+  /// GET /planning/:projectId/execution-ready/by-node[?nodeIds=1,2]
+  /// Every leaf node's work packages in ONE call:
+  /// `{projectId, generatedAt, nodes: [{epsNodeId, activities: [...]}]}`.
+  /// Older servers answer 404 → fall back to [executionReady] per leaf.
+  static String executionReadyByNode(int projectId) =>
+      '/planning/$projectId/execution-ready/by-node';
+
   /// POST /planning/activities/:id/complete
   /// Marks an activity as fully COMPLETED and sets today as the actual finish date.
   /// Mirrors the web app's "Mark Complete" button on each activity card.

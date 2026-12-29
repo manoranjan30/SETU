@@ -5,6 +5,7 @@ import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/snag_desnag_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/snag_full_final_approved_page.dart';
+import 'package:setu_mobile/features/quality/presentation/pages/snag_status_units_page.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/snag_unit_explorer_page.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/widgets/empty_state_view.dart';
@@ -108,12 +109,20 @@ class _DashboardView extends StatelessWidget {
                   mainAxisSpacing: 10,
                   childAspectRatio: 1.7,
                   children: [
-                    _StatCard(label: 'Total Units', value: counts.total, color: Colors.blueGrey),
-                    _StatCard(label: 'Not Started', value: counts.notStarted, color: Colors.grey),
-                    _StatCard(label: 'Ready for Snagging', value: counts.readyForSnag, color: Colors.purple),
-                    _StatCard(label: 'In Snagging', value: counts.snagging, color: Colors.deepOrange),
-                    _StatCard(label: 'In Desnagging', value: counts.desnagging, color: Colors.blue),
-                    _StatCard(label: 'Released', value: counts.released, color: Colors.teal),
+                    for (final t in <(String, int, MaterialColor, SnagListStatus?)>[
+                      ('Total Units', counts.total, Colors.blueGrey, null),
+                      ('Not Started', counts.notStarted, Colors.grey, SnagListStatus.unready),
+                      ('Ready for Snagging', counts.readyForSnag, Colors.purple, SnagListStatus.readyForSnag),
+                      ('In Snagging', counts.snagging, Colors.deepOrange, SnagListStatus.snagging),
+                      ('In Desnagging', counts.desnagging, Colors.blue, SnagListStatus.desnagging),
+                      ('Released', counts.released, Colors.teal, SnagListStatus.released),
+                    ])
+                      _StatCard(
+                        label: t.$1,
+                        value: t.$2,
+                        color: t.$3,
+                        onTap: () => _openStatusList(overviewContext, overviewState, t.$1, t.$3, t.$4),
+                      ),
                     _StatCard(
                       label: 'Ready for Customer Inspection',
                       value: counts.handoverReady,
@@ -174,6 +183,29 @@ class _DashboardView extends StatelessWidget {
         },
       ),
     );
+  }
+
+  /// A status tile → the flats in that status, Block → Tower → floor grid.
+  /// [status] null means all flats ("Total Units").
+  void _openStatusList(
+    BuildContext context,
+    SnagDesnagOverviewLoaded state,
+    String title,
+    MaterialColor color,
+    SnagListStatus? status,
+  ) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => BlocProvider.value(
+        value: context.read<SnagDesnagBloc>(),
+        child: SnagStatusUnitsPage(
+          projectId: projectId,
+          title: title,
+          color: color.shade700,
+          units: state.units,
+          filter: (u) => status == null || u.overallStatus == status,
+        ),
+      ),
+    ));
   }
 
   void _openFullFinal(BuildContext context, SnagDesnagOverviewLoaded state) {
@@ -412,8 +444,14 @@ class _StatCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text('$value',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: color.shade800)),
+            Row(
+              children: [
+                Text('$value',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: color.shade800)),
+                const Spacer(),
+                if (onTap != null) Icon(Icons.chevron_right, size: 18, color: color.shade400),
+              ],
+            ),
             const SizedBox(height: 2),
             Text(label, style: TextStyle(fontSize: 11, color: color.shade700)),
           ],

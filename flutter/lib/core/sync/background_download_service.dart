@@ -1,14 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:setu_mobile/core/api/api_endpoints.dart';
+import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/media/photo_cache_manager.dart';
+import 'package:setu_mobile/core/media/photo_compressor.dart';
+import 'package:setu_mobile/core/network/offline_download_http.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
+import 'package:setu_mobile/core/sync/download_notification.dart';
 import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/sync/offline_window.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
@@ -61,7 +70,16 @@ void callbackDispatcher() {
 // ---------------------------------------------------------------------------
 
 /// Represents the lifecycle state of a background download operation.
-enum DownloadStatus { idle, starting, downloading, done, capReached, error }
+enum DownloadStatus {
+  idle,
+  starting,
+  downloading,
+  paused,
+  done,
+  stopped,
+  capReached,
+  error,
+}
 
 /// Immutable progress snapshot emitted by [BackgroundDownloadService.progress].
 ///
@@ -73,21 +91,172 @@ class DownloadProgress {
   /// Human-readable label for the current download step (e.g. "Projects…").
   final String? stepLabel;
 
-  /// Cumulative bytes downloaded in this session.
+  /// Bytes received from the server in this run (data + photos).
   final int bytesUsed;
 
   final String? errorMessage;
+
+  /// 0.0–1.0, null before anything is known.
+  final double? percent;
+
+  /// Current download speed (bytes per second, last few seconds).
+  final double bytesPerSecond;
+
+  /// Estimated total for this run (bytes) — known once the photos to fetch
+  /// have been counted; null while still checking the data for changes.
+  final int? totalBytesEstimate;
+
+  /// Estimated time left (photo phase only).
+  final Duration? eta;
+
+  final int photosDone;
+  final int photosTotal;
+
+  /// Lists/records the server reported unchanged (not downloaded again).
+  final int unchangedCount;
 
   const DownloadProgress({
     required this.status,
     this.stepLabel,
     this.bytesUsed = 0,
     this.errorMessage,
+    this.percent,
+    this.bytesPerSecond = 0,
+    this.totalBytesEstimate,
+    this.eta,
+    this.photosDone = 0,
+    this.photosTotal = 0,
+    this.unchangedCount = 0,
   });
 
   /// True when the download has finished (either successfully or due to cap).
   bool get isDone =>
       status == DownloadStatus.done || status == DownloadStatus.capReached;
+
+  /// A run exists (downloading or paused) — show Pause/Resume/Stop.
+  bool get isActive =>
+      status == DownloadStatus.starting ||
+      status == DownloadStatus.downloading ||
+      status == DownloadStatus.paused;
+
+  DownloadProgress copyWith({DownloadStatus? status, String? stepLabel}) =>
+      DownloadProgress(
+        status: status ?? this.status,
+        stepLabel: stepLabel ?? this.stepLabel,
+        bytesUsed: bytesUsed,
+        errorMessage: errorMessage,
+        percent: percent,
+        bytesPerSecond: status == DownloadStatus.downloading ? bytesPerSecond : 0,
+        totalBytesEstimate: totalBytesEstimate,
+        eta: status == DownloadStatus.downloading ? eta : null,
+        photosDone: photosDone,
+        photosTotal: photosTotal,
+        unchangedCount: unchangedCount,
+      );
+}
+
+/// Summary of the last finished (or stopped) run, for the Offline Data page.
+class DownloadSummary {
+  final DateTime finishedAt;
+  final int bytes;
+  final int photos;
+  final int unchanged;
+  final int seconds;
+  final bool stopped;
+
+  const DownloadSummary({
+    required this.finishedAt,
+    required this.bytes,
+    required this.photos,
+    required this.unchanged,
+    required this.seconds,
+    this.stopped = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'at': finishedAt.millisecondsSinceEpoch,
+        'bytes': bytes,
+        'photos': photos,
+        'unchanged': unchanged,
+        'seconds': seconds,
+        'stopped': stopped,
+      };
+
+  static DownloadSummary? fromJson(String? raw) {
+    if (raw == null) return null;
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      return DownloadSummary(
+        finishedAt: DateTime.fromMillisecondsSinceEpoch(m['at'] as int),
+        bytes: m['bytes'] as int? ?? 0,
+        photos: m['photos'] as int? ?? 0,
+        unchanged: m['unchanged'] as int? ?? 0,
+        seconds: m['seconds'] as int? ?? 0,
+        stopped: m['stopped'] as bool? ?? false,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Percent / speed / ETA bookkeeping for one run. Pure (clock injected) so
+/// it can be unit-tested.
+class DownloadMath {
+  DownloadMath({required this.dataShare, DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now;
+
+  /// Part of the bar (0–1) given to checking/downloading data; photos get
+  /// the rest. Fixed at the start of a run so the bar never goes backwards.
+  final double dataShare;
+  final DateTime Function() _clock;
+
+  final List<(DateTime, int)> _samples = [];
+  double _best = 0;
+
+  /// Records the bytes received so far; returns bytes/second over the last
+  /// ~5 seconds.
+  double speed(int bytesSoFar) {
+    final now = _clock();
+    _samples.add((now, bytesSoFar));
+    _samples.removeWhere((s) => now.difference(s.$1) > const Duration(seconds: 6));
+    if (_samples.length < 2) return 0;
+    final first = _samples.first;
+    final secs = now.difference(first.$1).inMilliseconds / 1000;
+    if (secs <= 0) return 0;
+    return ((bytesSoFar - first.$2) / secs).clamp(0, double.infinity).toDouble();
+  }
+
+  /// Overall percent, never lower than a previous answer.
+  double percent({
+    required double dataFraction,
+    int photosDone = 0,
+    int photosTotal = 0,
+    bool photoPhase = false,
+  }) {
+    final double p;
+    if (!photoPhase) {
+      p = dataShare * dataFraction.clamp(0.0, 1.0);
+    } else if (photosTotal == 0) {
+      p = 1.0;
+    } else {
+      p = dataShare + (1 - dataShare) * (photosDone / photosTotal).clamp(0.0, 1.0);
+    }
+    if (p > _best) _best = p;
+    return _best;
+  }
+
+  /// Bytes still to fetch for the remaining photos, from the average size
+  /// of the photos fetched so far (or [fallbackAvg] before the first one).
+  static int remainingPhotoBytes({
+    required int photosDone,
+    required int photosTotal,
+    required int photoBytesSoFar,
+    required int fallbackAvg,
+  }) {
+    final avg = photosDone > 0 ? photoBytesSoFar ~/ photosDone : fallbackAvg;
+    return (photosTotal - photosDone).clamp(0, 1 << 30) * avg;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +345,208 @@ class BackgroundDownloadService {
   final _progressCtrl = StreamController<DownloadProgress>.broadcast();
   Stream<DownloadProgress> get progress => _progressCtrl.stream;
 
+  /// Latest snapshot — lets a screen opened mid-download show the current
+  /// state immediately instead of waiting for the next event.
+  DownloadProgress? get lastProgress => _last;
+  DownloadProgress? _last;
+
+  // ---- Pause / stop -------------------------------------------------------
+
+  /// SharedPreferences key: 'running' while a run is in progress, 'paused'
+  /// when the user paused it. Survives the app being killed, so the run is
+  /// continued (or shown as paused) on the next start.
+  static const prefRunState = 'dl_run_state';
+  static const prefSummary = 'dl_last_summary';
+  static const prefDataBytes = 'dl_last_data_bytes';
+  static const prefPhotoBytes = 'dl_last_photo_bytes';
+  static const prefAvgPhoto = 'dl_avg_photo_bytes';
+
+  bool _paused = false;
+  bool _stopRequested = false;
+  Completer<void>? _resumeSignal;
+
+  bool get isPaused => _paused;
+
+  /// Pauses at the next safe point (the request in flight finishes first).
+  Future<void> pause() async {
+    if (!_isDownloading || _paused) return;
+    _paused = true;
+    _resumeSignal = Completer<void>();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(prefRunState, 'paused');
+    _emitState(DownloadStatus.paused);
+    await DownloadNotification.instance.finish(
+        'Offline download paused', 'Open SETU → Offline Data to resume.');
+  }
+
+  /// Continues a paused run — or, if the app was restarted while paused,
+  /// starts a new run (everything already saved is skipped).
+  Future<void> resume() async {
+    if (!_isDownloading) {
+      await downloadNow();
+      return;
+    }
+    if (!_paused) return;
+    _paused = false;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(prefRunState, 'running');
+    await DownloadNotification.instance.start('Resuming…');
+    _emitState(DownloadStatus.downloading);
+    _resumeSignal?.complete();
+    _resumeSignal = null;
+  }
+
+  /// Stops the run. Everything downloaded so far stays on the phone; the
+  /// next download continues from there.
+  Future<void> stop() async {
+    if (!_isDownloading) {
+      // Paused in an earlier app session — just clear that.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(prefRunState);
+      if (_last?.status == DownloadStatus.paused) {
+        _emit(_last!.copyWith(status: DownloadStatus.stopped));
+      }
+      return;
+    }
+    _stopRequested = true;
+    _emitState(DownloadStatus.stopped, label: 'Stopping…');
+    if (_paused) {
+      _paused = false;
+      _resumeSignal?.complete();
+      _resumeSignal = null;
+    }
+  }
+
+  /// Stops the current run (if any) and starts again from the beginning.
+  /// Data and photos already saved and unchanged are skipped quickly.
+  Future<void> restart() async {
+    if (_isDownloading) {
+      await stop();
+      final done = _runDone;
+      if (done != null) await done.future;
+    }
+    await downloadNow();
+  }
+
+  Completer<void>? _runDone;
+
+  /// Waits while paused; true when the run should stop now.
+  Future<bool> _halt() async {
+    while (_paused && !_stopRequested) {
+      await (_resumeSignal ??= Completer<void>()).future;
+    }
+    return _stopRequested;
+  }
+
+  // Live counters for the progress ticker.
+  DownloadMath? _math;
+  String _stepLabel = '';
+  int _stepIndex = 0;
+  int _stepCount = 1;
+  double _stepSub = 0;
+  bool _photoPhase = false;
+  int _photosDone = 0; // attempted (drives the bar)
+  int _photosFetched = 0; // actually saved
+  int _photosTotal = 0;
+  int _photoBytes = 0;
+  int _skippedUnchanged = 0;
+  int _fallbackAvgPhoto = 300 * 1024;
+  Timer? _ticker;
+
+  /// Progress within the current step (e.g. project 3 of 8).
+  void _sub(int done, int total) {
+    if (total > 0) _stepSub = (done / total).clamp(0.0, 1.0);
+  }
+
+  DownloadProgress _snapshot(DownloadStatus status, {String? label}) {
+    final math = _math;
+    final bytes = DownloadMeter.bytes;
+    final speed = math?.speed(bytes) ?? 0;
+    final percent = math?.percent(
+      dataFraction: (_stepIndex + _stepSub) / _stepCount,
+      photosDone: _photosDone,
+      photosTotal: _photosTotal,
+      photoPhase: _photoPhase,
+    );
+    int? total;
+    Duration? eta;
+    if (_photoPhase) {
+      final remaining = DownloadMath.remainingPhotoBytes(
+        photosDone: _photosDone,
+        photosTotal: _photosTotal,
+        photoBytesSoFar: _photoBytes,
+        fallbackAvg: _fallbackAvgPhoto,
+      );
+      total = bytes + remaining;
+      if (speed > 1024 && remaining > 0) {
+        eta = Duration(seconds: (remaining / speed).ceil());
+      } else if (remaining == 0) {
+        eta = Duration.zero;
+      }
+    }
+    return DownloadProgress(
+      status: status,
+      stepLabel: label ?? _stepLabel,
+      bytesUsed: bytes,
+      percent: percent,
+      bytesPerSecond: speed,
+      totalBytesEstimate: total,
+      eta: eta,
+      photosDone: _photosDone,
+      photosTotal: _photosTotal,
+      unchangedCount: DownloadMeter.unchanged + _skippedUnchanged,
+    );
+  }
+
+  void _emitState(DownloadStatus status, {String? label}) =>
+      _emit(_snapshot(status, label: label));
+
+  void _tick() {
+    if (!_isDownloading || _paused || _stopRequested) return;
+    final p = _snapshot(DownloadStatus.downloading);
+    _emit(p);
+    DownloadNotification.instance.update(
+      p.percent == null
+          ? 'Downloading offline data'
+          : 'Downloading offline data · ${(p.percent! * 100).floor()}%',
+      notificationLine(p),
+      percent: p.percent == null ? null : (p.percent! * 100).floor(),
+    );
+  }
+
+  /// One-line status, shared by the notification and the page.
+  static String notificationLine(DownloadProgress p) {
+    final parts = <String>[];
+    if (p.totalBytesEstimate != null) {
+      parts.add('${formatBytes(p.bytesUsed)} of ~${formatBytes(p.totalBytesEstimate!)}');
+    } else {
+      parts.add('${formatBytes(p.bytesUsed)} · ${p.stepLabel ?? 'Checking for updates…'}');
+    }
+    if (p.bytesPerSecond > 0) parts.add('${formatBytes(p.bytesPerSecond.round())}/s');
+    if (p.eta != null && p.eta! > Duration.zero) parts.add('${formatDuration(p.eta!)} left');
+    return parts.join(' · ');
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  static String formatDuration(Duration d) {
+    if (d.inHours > 0) return '${d.inHours} h ${d.inMinutes.remainder(60)} min';
+    if (d.inMinutes > 0) return '${d.inMinutes} min ${d.inSeconds.remainder(60)} s';
+    return '${d.inSeconds} s';
+  }
+
+  /// Last finished/stopped run, for the Offline Data page.
+  static Future<DownloadSummary?> lastSummary() async {
+    final prefs = await SharedPreferences.getInstance();
+    return DownloadSummary.fromJson(prefs.getString(prefSummary));
+  }
+
   // Use dynamic to be compatible with both connectivity_plus v4 (single result)
   // and v5+ (list of results). The connectivity_plus API changed its emission
   // type between major versions; [_isWifi] normalises both shapes.
@@ -245,6 +616,7 @@ class BackgroundDownloadService {
       final prefs = await SharedPreferences.getInstance();
       final autoEnabled = prefs.getBool(prefAutoDownload) ?? true;
       if (!autoEnabled) return; // Respect the user's setting
+      if (prefs.getString(prefRunState) == 'paused') return; // user paused it
 
       // Enforce the 6-hour minimum gap between downloads to avoid re-downloading
       // the same data every time the user briefly disconnects and reconnects.
@@ -287,6 +659,19 @@ class BackgroundDownloadService {
   /// and resumed again before the first completes.
   Future<void> checkAndRunPendingDownload() async {
     final prefs = await SharedPreferences.getInstance();
+    // A run that was going when the app was closed/killed: continue it.
+    // One the user had paused: show it as paused (Resume button).
+    final runState = prefs.getString(prefRunState);
+    if (runState == 'running' && !_isDownloading) {
+      CrashReporter.instance.breadcrumb('Offline download: continuing interrupted run');
+      await _performDownload(prefs);
+      return;
+    }
+    if (runState == 'paused' && !_isDownloading) {
+      _emit(const DownloadProgress(
+          status: DownloadStatus.paused, stepLabel: 'Paused — tap Resume to continue'));
+      return;
+    }
     final pending = prefs.getBool(prefPendingBgDownload) ?? false;
     if (!pending || _isDownloading) return;
     // Clear the flag before starting so it isn't processed again on the next
@@ -320,6 +705,7 @@ class BackgroundDownloadService {
   }) async {
     if (_isDownloading) return;
     final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(prefRunState) == 'paused') return; // user paused it
     final lastSync = prefs.getInt(prefLastSyncMs) ?? 0;
     final ageMs = DateTime.now().millisecondsSinceEpoch - lastSync;
     if (ageMs < staleAfter.inMilliseconds) return; // still fresh — skip
@@ -330,216 +716,269 @@ class BackgroundDownloadService {
 
   /// Execute the full download sequence and update SharedPreferences state.
   ///
-  /// Downloads are performed in priority order (projects first, then activity
-  /// lists) with a storage cap check between steps. Each step emits a
-  /// [DownloadProgress] event so the UI can show granular progress.
+  /// Phase 1 — data, in priority order (projects first). Each request asks
+  /// the server "changed since last time?" (ETag), so unchanged lists cost
+  /// a few hundred bytes instead of a full download.
+  /// Phase 2 — photos: every photo still missing on the phone is counted
+  /// first (so the page can show "~X MB to download"), then fetched 3 at a
+  /// time and re-compressed for storage.
   ///
-  /// [bytesUsed] is reset to 0 at the start of each run rather than
-  /// accumulated across runs. This is correct because all inserts use
-  /// [InsertMode.insertOrReplace] — a re-download replaces existing rows and
-  /// does not increase the actual on-disk footprint. Accumulating would cause
-  /// the cap to be hit prematurely on subsequent runs.
+  /// Runs inside [OfflineDownloadZone] and as an Android foreground service
+  /// ([DownloadNotification]) so it keeps going when the user leaves the
+  /// screen or the app. Pause/stop take effect at the next safe point.
   Future<void> _performDownload(SharedPreferences prefs) async {
+    if (_isDownloading) return;
     _isDownloading = true;
-    _emit(const DownloadProgress(status: DownloadStatus.starting));
+    _paused = false;
+    _stopRequested = false;
+    _runDone = Completer<void>();
+    DownloadMeter.reset();
+    _skippedUnchanged = 0;
+    _photoPhase = false;
+    _photosDone = 0;
+    _photosFetched = 0;
+    _photosTotal = 0;
+    _photoBytes = 0;
+    _stepIndex = 0;
+    _stepSub = 0;
+    _stepLabel = 'Starting…';
+    final started = DateTime.now();
 
+    // Bar split between data and photos, from the previous run's sizes.
+    final lastData = prefs.getInt(prefDataBytes) ?? 0;
+    final lastPhotos = prefs.getInt(prefPhotoBytes) ?? 0;
+    _fallbackAvgPhoto = prefs.getInt(prefAvgPhoto) ?? 300 * 1024;
+    final dataShare = (lastData + lastPhotos) == 0
+        ? 0.3
+        : (lastData / (lastData + lastPhotos)).clamp(0.15, 0.9).toDouble();
+    _math = DownloadMath(dataShare: dataShare);
+
+    await prefs.setString(prefRunState, 'running');
+    _emitState(DownloadStatus.starting, label: 'Starting…');
+    await DownloadNotification.instance.start('Checking for updates…');
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+
+    var bytesUsed = 0;
+    var capped = false;
     try {
-      // Always start from 0 — each download upserts (replaces) existing cached
-      // data in SQLite, so the footprint of a re-download is the same as the
-      // first download and should NOT be accumulated on top of prior runs.
-      var bytesUsed = 0;
-      // No "previous run was full → skip" guard: photo downloads are a
-      // one-time cost (cached photos are skipped and add 0 bytes next run),
-      // so a run that hit the cap must not block every later refresh —
-      // that froze offline data permanently. The per-run cap below still
-      // bounds each run, and data steps run before photo steps.
+      await OfflineDownloadZone.run(() async {
+        final steps = <(String, Future<int> Function(int used))>[
+          ('Projects', (_) => _downloadProjects()),
+          ('Activity lists', (u) => _downloadActivityLists(prefs, u)),
+          ('Checklist items', _downloadChecklistActivities),
+          ('Quality observations', _downloadQualitySiteObs),
+          ('EHS observations', _downloadEhsSiteObs),
+          ('BOQ items', _downloadBoqItems),
+          ('Tower progress', _downloadTowerProgress),
+          ('Building coordinates', _downloadBuildingCoordinates),
+          ('Work packages', _downloadEpsNodeActivities),
+          ('EHS incidents', _downloadEhsIncidents),
+          ('Quality inspections', _downloadQualityInspections),
+          ('Inspection details', _downloadInspectionDetails),
+          ('Snag lists', _downloadSnagData),
+        ];
+        _stepCount = steps.length;
+        for (var i = 0; i < steps.length; i++) {
+          if (await _halt()) return;
+          if (bytesUsed >= maxStorageBytes) {
+            capped = true;
+            break;
+          }
+          _stepIndex = i;
+          _stepSub = 0;
+          _stepLabel = 'Checking ${steps[i].$1.toLowerCase()}…';
+          _emitState(DownloadStatus.downloading);
+          bytesUsed += await steps[i].$2(bytesUsed);
+        }
+        _stepIndex = steps.length;
+        _stepSub = 0;
+        await prefs.setInt(prefDataBytes, DownloadMeter.bytes);
 
-      // P1: Refresh EPS/project list (~2 MB).
-      // Always downloaded first because every other feature depends on the
-      // project list being current.
+        if (await _halt()) return;
+        if (bytesUsed >= maxStorageBytes) {
+          capped = true;
+          return;
+        }
+        bytesUsed += await _downloadAllPhotos(bytesUsed);
+      });
+
+      final stopped = _stopRequested;
+      if (!stopped) {
+        // Persist the final byte count and completion time (6-hour cooldown).
+        await prefs.setInt(prefTotalBytes, bytesUsed);
+        await prefs.setInt(prefLastSyncMs, DateTime.now().millisecondsSinceEpoch);
+        await prefs.setInt(prefPhotoBytes, _photoBytes);
+        if (_photosDone > 0) {
+          await prefs.setInt(prefAvgPhoto, _photoBytes ~/ _photosDone);
+        }
+      }
+      final summary = DownloadSummary(
+        finishedAt: DateTime.now(),
+        bytes: DownloadMeter.bytes,
+        photos: _photosFetched,
+        unchanged: DownloadMeter.unchanged + _skippedUnchanged,
+        seconds: DateTime.now().difference(started).inSeconds,
+        stopped: stopped,
+      );
+      await prefs.setString(prefSummary, jsonEncode(summary.toJson()));
+      await prefs.remove(prefRunState);
+
+      final status = stopped
+          ? DownloadStatus.stopped
+          : capped
+              ? DownloadStatus.capReached
+              : DownloadStatus.done;
+      _stepLabel = stopped
+          ? 'Stopped — what was downloaded is saved'
+          : capped
+              ? 'Storage limit reached'
+              : DownloadMeter.changed == 0 && _photosDone == 0
+                  ? 'Up to date — nothing new to download'
+                  : 'Download complete';
       _emit(DownloadProgress(
-          status: DownloadStatus.downloading,
-          stepLabel: 'Projects…',
-          bytesUsed: bytesUsed));
-      bytesUsed += await _downloadProjects();
-
-      if (bytesUsed < maxStorageBytes) {
-        // P2: Activity lists for all cached projects.
-        // Only attempted if P1 left room under the cap.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Activity lists…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadActivityLists(prefs, bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P3: Checklist activities within each activity list.
-        // Downloads the individual activity items so the quality request
-        // workflow (raise RFI) works fully offline.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Checklist items…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadChecklistActivities(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P4: Quality site observations for all known projects.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Quality observations…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadQualitySiteObs(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P5: EHS site observations for all known projects.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'EHS observations…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadEhsSiteObs(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P6: BOQ items for all known projects.
-        // Critical for the progress entry workflow — field engineers must be
-        // able to see BOQ items and enter quantities even without signal.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'BOQ items…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadBoqItems(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P7: Tower progress (aggregated floor progress per project).
-        // Used by the 3D Tower Lens feature when offline.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Tower progress…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadTowerProgress(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P8: Building coordinate polygons per project.
-        // Used to render actual building footprints in Tower Lens when offline.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Building coordinates…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadBuildingCoordinates(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P9: EPS node execution activities for all known projects.
-        // Pre-caches activities for every block/tower so the Project Structure
-        // screen shows work packages even if the user has never visited that
-        // node while online. Backend aggregates recursively — one call per
-        // top-level node covers all floors and units beneath it.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Work packages…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadEpsNodeActivities(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P10: EHS incidents for all known projects.
-        // Stored in SharedPreferences (keyed per project) so the EHS Incidents
-        // screen can show recent records when offline.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'EHS incidents…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadEhsIncidents(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P11: Quality inspections (RFIs) for all known projects.
-        // Stored in SharedPreferences so the Quality Approvals screen shows
-        // the inspection list when offline.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Quality inspections…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadQualityInspections(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P12b: Pre-download inspection detail for recently cached inspections.
-        // Allows field engineers to open checklists without a network call.
-        // Limited to 20 inspections per project to keep storage use bounded.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Inspection details…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadInspectionDetails(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P13: Snag / de-snag unit board and unit details (was never
-        // downloaded — snag screens only worked offline for units the user
-        // had already opened while online).
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Snag lists…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadSnagData(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P13b: Snag evidence photos (snagged / rectified / de-snag
-        // confirmed) for every downloaded unit, so the evidence can be
-        // checked offline before rectifying or closing a point.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Snag photos…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _downloadSnagPhotos(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P12: Pre-cache observation photos from recently downloaded obs data.
-        // Field engineers frequently review past observations offline; this
-        // ensures the photo thumbnails are available without a network call.
-        // Limited to 100 photos to stay well within the 150 MB photo cap.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Observation photos…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _preCacheObservationPhotos(bytesUsed);
-      }
-
-      if (bytesUsed < maxStorageBytes) {
-        // P14: Checklist (RFI) evidence — checklist observation photos,
-        // their closure evidence and image attachments — plus EHS incident
-        // photos, from the inspection details / incidents cached above.
-        _emit(DownloadProgress(
-            status: DownloadStatus.downloading,
-            stepLabel: 'Checklist & incident photos…',
-            bytesUsed: bytesUsed));
-        bytesUsed += await _preCacheInspectionAndIncidentPhotos(bytesUsed);
-      }
-
-      // Persist the final byte count so the cap guard works on the next run,
-      // and record the completion timestamp for the 6-hour cooldown checks.
-      await prefs.setInt(prefTotalBytes, bytesUsed);
-      await prefs.setInt(prefLastSyncMs, DateTime.now().millisecondsSinceEpoch);
-
-      _emit(DownloadProgress(status: DownloadStatus.done, bytesUsed: bytesUsed));
-      _log.i('BackgroundDownload: done. Storage: ${_fmt(bytesUsed)}');
+        status: status,
+        stepLabel: _stepLabel,
+        bytesUsed: DownloadMeter.bytes,
+        percent: stopped ? _last?.percent : 1.0,
+        photosDone: _photosDone,
+        photosTotal: _photosTotal,
+        unchangedCount: summary.unchanged,
+      ));
+      await DownloadNotification.instance.finish(
+        stopped ? 'Offline download stopped' : 'Offline data ready',
+        stopped
+            ? '${formatBytes(DownloadMeter.bytes)} saved. Download again to continue.'
+            : '$_stepLabel · ${formatBytes(DownloadMeter.bytes)}'
+                '${_photosFetched > 0 ? ' · $_photosFetched photos' : ''}',
+      );
+      _log.i('BackgroundDownload: $status. Received ${_fmt(DownloadMeter.bytes)}');
     } catch (e, st) {
       _log.e('BackgroundDownload error: $e');
       CrashReporter.instance.recordError(e, st, context: 'offline download');
+      await prefs.remove(prefRunState);
       _emit(DownloadProgress(
-          status: DownloadStatus.error, errorMessage: e.toString()));
+          status: DownloadStatus.error,
+          bytesUsed: DownloadMeter.bytes,
+          errorMessage: e.toString()));
+      await DownloadNotification.instance
+          .finish('Offline download failed', 'Open SETU → Offline Data to retry.');
     } finally {
       // Always clear the downloading flag so future triggers are not blocked.
+      _ticker?.cancel();
+      _ticker = null;
       _isDownloading = false;
+      _paused = false;
+      _stopRequested = false;
+      _resumeSignal = null;
+      _runDone?.complete();
+      _runDone = null;
     }
+  }
+
+  /// Phase 2: every photo the offline screens need (snag evidence first,
+  /// then observation, checklist and incident photos) that is not on the
+  /// phone yet. Counted up front so the page can show how much is left.
+  Future<int> _downloadAllPhotos(int alreadyUsedBytes) async {
+    _stepLabel = 'Counting photos to download…';
+    _emitState(DownloadStatus.downloading);
+
+    // URLs first; the photo cache is opened only if there is anything to
+    // check (it touches storage on creation).
+    final sources = <(List<String>, int)>[];
+    try {
+      sources.add((
+        (await _snagPhotoUrls()).map(ApiEndpoints.resolveUrl).toList(),
+        maxSnagPhotosPerRun
+      ));
+    } catch (_) {}
+    if (await _halt()) return 0;
+    try {
+      sources.add((await _observationPhotoUrls(), maxObservationPhotosPerRun));
+    } catch (_) {}
+    if (await _halt()) return 0;
+    try {
+      sources.add((await _inspectionAndIncidentPhotoUrls(), maxInspectionPhotosPerRun));
+    } catch (_) {}
+    if (sources.every((s) => s.$1.isEmpty)) {
+      _photoPhase = true;
+      _stepLabel = 'No photos to download';
+      return 0;
+    }
+    final cacheManager = SetuPhotoCacheManager();
+
+    Future<List<String>> missing(List<String> urls, int cap) async {
+      final out = <String>[];
+      for (final url in urls) {
+        if (out.length >= cap) break;
+        try {
+          if (await cacheManager.getFileFromCache(url) != null) continue;
+        } catch (_) {}
+        out.add(url);
+      }
+      return out;
+    }
+
+    final queue = <String>[];
+    final seen = <String>{};
+    void addAll(List<String> urls) {
+      for (final u in urls) {
+        if (seen.add(u)) queue.add(u);
+      }
+    }
+
+    for (final (urls, cap) in sources) {
+      if (await _halt()) return 0;
+      try {
+        addAll(await missing(urls, cap));
+      } catch (_) {}
+    }
+
+    _photosTotal = queue.length;
+    _photoPhase = true;
+    _stepLabel = queue.isEmpty
+        ? 'All photos already on this phone'
+        : 'Downloading ${queue.length} photos…';
+    _emitState(DownloadStatus.downloading);
+    if (queue.isEmpty) return 0;
+
+    var next = 0;
+    var totalBytes = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (await _halt()) return;
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return;
+        if (next >= queue.length) return;
+        final url = queue[next++];
+        try {
+          final info = await cacheManager.downloadFile(url);
+          final size = await info.file.length();
+          DownloadMeter.bytes += size;
+          _photoBytes += size;
+          var stored = size;
+          // Keep a smaller copy on the phone (same quality on screen).
+          try {
+            final small = await PhotoCompressor.shrinkDownloaded(info.file.path);
+            if (small != null) {
+              await cacheManager.putFile(url, Uint8List.fromList(small),
+                  fileExtension: 'jpg');
+              stored = small.length;
+            }
+          } catch (_) {}
+          totalBytes += stored;
+          _photosFetched++;
+        } catch (_) {
+          // Missing/unreachable file — try again next run.
+        }
+        _photosDone++;
+        _stepLabel = 'Photos $_photosDone of $_photosTotal';
+      }
+    }
+
+    // 3 at a time: much faster on high-latency mobile networks, still
+    // gentle on the server.
+    await Future.wait([worker(), worker(), worker()]);
+    _log.i('BackgroundDownload: photos — $_photosDone of $_photosTotal');
+    return totalBytes;
   }
 
   /// Download the projects list and cache it locally.
@@ -578,6 +1017,8 @@ class BackgroundDownloadService {
       int totalBytes = 0;
 
       for (final projectId in rows) {
+        if (await _halt()) return totalBytes;
+        _sub(rows.indexOf(projectId), rows.length);
         final raw = await _apiClient.getQualityActivityLists(
             projectId: projectId);
         // Upsert into local cache — existing rows for this project are replaced
@@ -608,11 +1049,17 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final lists = await _database.getCachedActivityLists(projectId, null);
         for (final list in lists) {
+          if (await _halt()) return totalBytes;
           // Smart: one call per checklist list — skip when the list's own
           // server record (rawData, just refreshed in P2) is unchanged.
-          if (_unchanged(prefs, 'qlist_${list.id}', list.rawData)) continue;
+          if (_unchanged(prefs, 'qlist_${list.id}', list.rawData)) {
+            _skippedUnchanged++;
+            continue;
+          }
           final raw = await _apiClient.getQualityListActivities(list.id);
           await _database.cacheQualityActivities(
             raw.cast<Map<String, dynamic>>(),
@@ -637,6 +1084,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         // Fetch with a high limit to get all records in one call.
         final raw = await _apiClient.getQualitySiteObs(
             projectId: projectId, limit: 200);
@@ -657,6 +1106,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final raw = await _apiClient.getEhsSiteObs(
             projectId: projectId, limit: 200);
         await _database.cacheEhsSiteObs(
@@ -684,6 +1135,8 @@ class BackgroundDownloadService {
       int totalBytes = 0;
 
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         // Fetch the list of BOQ documents for this project.
         final boqDocs = await _apiClient.getProjectBoq(projectId);
         if (boqDocs.isEmpty) continue;
@@ -727,6 +1180,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final raw = await _apiClient.getTowerProgress(projectId);
         if (raw != null) {
           final encoded = jsonEncode(raw);
@@ -751,6 +1206,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final raw = await _apiClient.getBuildingLineCoordinates(projectId);
         if (raw != null) {
           final encoded = jsonEncode(raw);
@@ -765,74 +1222,177 @@ class BackgroundDownloadService {
     }
   }
 
-  /// Download execution-ready activities for all EPS nodes in all projects.
+  /// Download the work packages (execution-ready activities) of every leaf
+  /// EPS node (floor/zone) in every cached project, so the Project
+  /// Structure screen never shows "No work packages defined" offline.
   ///
-  /// Uses the already-cached EPS node tree (written by [ProjectBloc] when the
-  /// user first opens a project) rather than an additional API call. Root nodes
-  /// (parentId == null) are used as entry points because the backend
-  /// `getExecutionReadyActivities` endpoint aggregates recursively — one call
-  /// per root node returns ALL activities under every floor and unit beneath it.
+  /// Preferred: ONE call per project — `execution-ready/by-node`. The
+  /// response is ETag-cached by [ConditionalGetInterceptor] (URL incl. node
+  /// set), so an unchanged project costs one 304, and its DB rows are not
+  /// rewritten (fingerprint on `generatedAt`).
   ///
-  /// This ensures the Project Structure screen never shows "No work packages
-  /// defined" even for nodes the user has not yet visited while online.
+  /// Fallback for servers without that endpoint (404): one call per leaf,
+  /// [_workPackageParallel] at a time.
+  ///
+  /// Activities are stored per (activity, project, floor) — the same
+  /// activity can sit under several floors with different plans. A floor
+  /// the server no longer lists is cleared. Unsynced user entries live in
+  /// other tables and are never touched.
+  static const _workPackageParallel = 6;
+
   Future<int> _downloadEpsNodeActivities(int alreadyUsedBytes) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
       final projectIds = await _database.selectOnlyDistinctProjectIds();
-      int totalBytes = 0;
-      for (final projectId in projectIds) {
+      var totalBytes = 0;
+      final fallbackJobs = <(int, int)>[];
+
+      for (var pi = 0; pi < projectIds.length; pi++) {
+        if (await _halt()) return totalBytes;
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
+        final projectId = projectIds[pi];
+        _sub(pi, projectIds.length);
+        _stepLabel = projectIds.length > 1
+            ? 'Checking work packages… project ${pi + 1} of ${projectIds.length}'
+            : 'Checking work packages…';
+
         // EPS nodes are cached by ProjectBloc when the user opens a project.
         final cachedNodes = await _database.getEpsNodesForProject(projectId);
-        if (cachedNodes.isEmpty) continue;
+        final leaves = _workPackageEntryNodes(cachedNodes);
 
-        // Use LEAF nodes as entry points — leaf nodes are floor/zone-level nodes
-        // that have no children. The backend's execution-ready endpoint returns
-        // only activities that belong directly to the requested node when it is a
-        // leaf, so injecting epsNodeId = leafNode.id is always correct.
-        //
-        // This avoids the ambiguity of aggregate calls on block/tower nodes where
-        // the response spans multiple floors with different epsNodeIds.
-        final parentIds = cachedNodes
-            .where((n) => n.parentId != null)
-            .map((n) => n.parentId!)
-            .toSet();
-        final leafNodes =
-            cachedNodes.where((n) => !parentIds.contains(n.id)).toList();
-
-        // Fallback: if we somehow have no leaf nodes, use all cached nodes.
-        final entryNodes = leafNodes.isNotEmpty ? leafNodes : cachedNodes;
-
-        for (final node in entryNodes) {
-          try {
-            final rawActivities = await _apiClient
-                .getExecutionReadyActivities(projectId, node.id);
-            if (rawActivities.isEmpty) continue;
-
-            // Mirror the online path: inject epsNodeId = node.id for activities
-            // that the server returns without an explicit epsNodeId field.
-            // Without this, Activity.fromJson falls back to projectId and all
-            // activities appear under the project root → "No work packages".
-            final activities = rawActivities.map((raw) {
-              final map = Map<String, dynamic>.from(raw as Map<String, dynamic>);
-              if (map['epsNodeId'] == null && map['eps_node_id'] == null) {
-                map['epsNodeId'] = node.id;
-              }
-              return map;
-            }).toList();
-
-            await _database.cacheActivities(activities, projectId);
-            totalBytes += jsonEncode(activities).length;
-          } catch (_) {
-            // Per-node failure is non-fatal — continue with the next node.
+        final Map<String, dynamic> body;
+        try {
+          body = await _fetchWorkPackagesByNode(projectId);
+        } catch (e) {
+          if (_statusOf(e) == 404) {
+            // Older server — per-leaf calls below.
+            fallbackJobs.addAll(leaves.map((id) => (projectId, id)));
           }
-          if (alreadyUsedBytes + totalBytes >= maxStorageBytes) {
-            return totalBytes;
-          }
+          // Network / server error: keep what is cached, try next run.
+          continue;
         }
+
+        final byNode = <int, List<Map<String, dynamic>>>{};
+        for (final n in (body['nodes'] as List? ?? const [])) {
+          if (n is! Map) continue;
+          final id = n['epsNodeId'];
+          final nodeId = id is int ? id : int.tryParse('$id');
+          if (nodeId == null) continue;
+          byNode[nodeId] = [
+            for (final a in (n['activities'] as List? ?? const []))
+              if (a is Map) Map<String, dynamic>.from(a),
+          ];
+        }
+
+        // A 304 hands back the saved body — same generatedAt → nothing to do.
+        final fp = '${body['generatedAt']}|${byNode.length}|'
+            '${byNode.values.fold<int>(0, (s, l) => s + l.length)}';
+        final fpKey = 'wpn_$projectId';
+        if (_unchanged(prefs, fpKey, fp, maxAge: const Duration(days: 7))) {
+          _skippedUnchanged++;
+          continue;
+        }
+        // Full download: every known leaf the server omitted becomes empty.
+        await _database.replaceActivitiesForNodes(
+            projectId, leaves.toSet(), byNode);
+        await _remember(prefs, fpKey, fp);
+        totalBytes += jsonEncode(body['nodes']).length;
+      }
+
+      if (fallbackJobs.isNotEmpty) {
+        totalBytes += await _downloadWorkPackagesPerLeaf(
+            prefs, fallbackJobs, alreadyUsedBytes + totalBytes);
       }
       return totalBytes;
     } catch (_) {
       return 0;
     }
+  }
+
+  /// One by-node call. If the saved copy behind an ETag vanished the
+  /// interceptor forgets the ETag and fails — retry once without it.
+  Future<Map<String, dynamic>> _fetchWorkPackagesByNode(int projectId) async {
+    try {
+      return await _apiClient.getExecutionReadyByNode(projectId);
+    } on DioException catch (e) {
+      if (e.message == 'Saved copy missing') {
+        return _apiClient.getExecutionReadyByNode(projectId);
+      }
+      rethrow;
+    }
+  }
+
+  /// HTTP status of an API error (errors arrive as DioException with the
+  /// mapped ApiException in `.error`).
+  static int? _statusOf(Object e) {
+    if (e is DioException) {
+      final inner = e.error;
+      if (inner is ApiException && inner.statusCode != null) {
+        return inner.statusCode;
+      }
+      return e.response?.statusCode;
+    }
+    if (e is ApiException) return e.statusCode;
+    return null;
+  }
+
+  /// Fallback for older servers: one `execution-ready?wbsNodeId=` call per
+  /// leaf, [_workPackageParallel] at a time; an unchanged leaf is skipped.
+  Future<int> _downloadWorkPackagesPerLeaf(SharedPreferences prefs,
+      List<(int, int)> jobs, int alreadyUsedBytes) async {
+    var totalBytes = 0;
+    var done = 0;
+    var next = 0;
+    var capped = false;
+
+    Future<void> worker() async {
+      while (true) {
+        if (capped || await _halt()) return;
+        if (next >= jobs.length) return;
+        final (projectId, nodeId) = jobs[next++];
+        try {
+          final rawActivities =
+              await _apiClient.getExecutionReadyActivities(projectId, nodeId);
+          final encoded = jsonEncode(rawActivities);
+          final fpKey = 'wp_${projectId}_$nodeId';
+          if (_unchanged(prefs, fpKey, encoded,
+              maxAge: const Duration(days: 7))) {
+            _skippedUnchanged++;
+          } else {
+            await _database.replaceActivitiesForNodes(projectId, {nodeId}, {
+              nodeId: [
+                for (final a in rawActivities)
+                  if (a is Map) Map<String, dynamic>.from(a),
+              ],
+            });
+            await _remember(prefs, fpKey, encoded);
+            totalBytes += encoded.length;
+          }
+        } catch (_) {
+          // Per-node failure is non-fatal — continue with the next node.
+        }
+        done++;
+        _sub(done, jobs.length);
+        _stepLabel = 'Checking work packages… $done of ${jobs.length} floors';
+        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) capped = true;
+      }
+    }
+
+    await Future.wait(List.generate(
+        _workPackageParallel.clamp(1, jobs.length), (_) => worker()));
+    return totalBytes;
+  }
+
+  /// Floor/zone nodes the work-package step asks the server about.
+  static List<int> _workPackageEntryNodes(List<CachedEpsNode> cachedNodes) {
+    final parentIds = cachedNodes
+        .where((n) => n.parentId != null)
+        .map((n) => n.parentId!)
+        .toSet();
+    final leaves = cachedNodes.where((n) => !parentIds.contains(n.id)).toList();
+    return (leaves.isNotEmpty ? leaves : cachedNodes)
+        .map((n) => n.id)
+        .toList();
   }
 
   /// Download EHS incidents for all known projects and store in SharedPrefs.
@@ -844,6 +1404,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final raw = await _apiClient.getEhsIncidents(projectId);
         final encoded = jsonEncode(raw);
         await _blobs.write(ehsIncidentsKey(projectId), encoded);
@@ -865,6 +1427,8 @@ class BackgroundDownloadService {
       final projectIds = await _database.selectOnlyDistinctProjectIds();
       int totalBytes = 0;
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final raw = await _apiClient.getQualityInspections(
             projectId: projectId);
         final encoded = jsonEncode(raw);
@@ -897,6 +1461,8 @@ class BackgroundDownloadService {
       final keep = <String>{};
 
       for (final projectId in projectIds) {
+        if (await _halt()) return totalBytes;
+        _sub(projectIds.indexOf(projectId), projectIds.length);
         final cachedJson = await _blobs.read(qualityInspectionsKey(projectId));
         if (cachedJson == null) continue;
 
@@ -909,6 +1475,7 @@ class BackgroundDownloadService {
         }
 
         for (final inspection in toFetch) {
+          if (await _halt()) return totalBytes;
           if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return totalBytes;
           try {
             final inspectionId = inspection['id'] as int;
@@ -919,6 +1486,7 @@ class BackgroundDownloadService {
             final summary = jsonEncode(inspection);
             if (await _blobs.exists(inspectionDetailKey(inspectionId)) &&
                 _unchanged(prefs, 'insp_$inspectionId', summary)) {
+              _skippedUnchanged++;
               continue;
             }
 
@@ -955,103 +1523,46 @@ class BackgroundDownloadService {
     }
   }
 
-  /// Pre-cache observation photo thumbnails using [SetuPhotoCacheManager].
-  ///
-  /// Iterates the cached quality and EHS site observations, extracts photo
-  /// URLs from the [rawData] JSON, and downloads each image into the local
-  /// flutter_cache_manager store so they are available offline.
-  ///
-  /// Capped at 100 photos per run to stay within the 150 MB photo store limit
-  /// enforced by [MediaCleanupService].
-  Future<int> _preCacheObservationPhotos(int alreadyUsedBytes) async {
-    try {
-      final cacheManager = SetuPhotoCacheManager();
-      final projectIds = await _database.selectOnlyDistinctProjectIds();
-      final allRaw = <String>[];
-      for (final projectId in projectIds) {
-        final qualityObs =
-            await _database.getCachedQualitySiteObs(projectId, null);
-        final ehsObs = await _database.getCachedEhsSiteObs(projectId, null);
-        allRaw
-          ..addAll(qualityObs.map((o) => o.rawData))
-          ..addAll(ehsObs.map((o) => o.rawData));
-      }
-      final urls = observationPhotoUrls(allRaw);
-
-      int totalBytes = 0;
-      int fetched = 0;
-      for (final url in urls) {
-        if (fetched >= maxObservationPhotosPerRun) break;
-        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
-        // Smart: photos never change once uploaded — skip cached ones.
-        try {
-          if (await cacheManager.getFileFromCache(url) != null) continue;
-        } catch (_) {}
-        try {
-          final file = await cacheManager.downloadFile(url);
-          totalBytes += await file.file.length();
-          fetched++;
-        } catch (_) {
-          // Missing/unreachable file — try again next run.
-        }
-      }
-      _log.i('BackgroundDownload: observation photos — $fetched new of ${urls.length}');
-      return totalBytes;
-    } catch (_) {
-      return 0;
+  /// Resolved URLs of the raised + rectification photos of every cached
+  /// quality and EHS site observation.
+  Future<List<String>> _observationPhotoUrls() async {
+    final projectIds = await _database.selectOnlyDistinctProjectIds();
+    final allRaw = <String>[];
+    for (final projectId in projectIds) {
+      final qualityObs = await _database.getCachedQualitySiteObs(projectId, null);
+      final ehsObs = await _database.getCachedEhsSiteObs(projectId, null);
+      allRaw
+        ..addAll(qualityObs.map((o) => o.rawData))
+        ..addAll(ehsObs.map((o) => o.rawData));
     }
+    return observationPhotoUrls(allRaw);
   }
-
   static const maxObservationPhotosPerRun = 600;
   static const maxInspectionPhotosPerRun = 600;
 
-  /// Downloads checklist evidence + incident photos into the shared photo
-  /// cache. URLs come from what was cached in P10/P12b.
-  Future<int> _preCacheInspectionAndIncidentPhotos(int alreadyUsedBytes) async {
-    try {
-      final projectIds = await _database.selectOnlyDistinctProjectIds();
-      // URLs are extracted one cached file at a time — never hold every
-      // inspection detail in memory together.
-      final urlSet = <String>{};
-      for (final projectId in projectIds) {
-        final list = await _blobs.read(qualityInspectionsKey(projectId));
-        if (list != null) {
-          try {
-            for (final i in (jsonDecode(list) as List<dynamic>)
-                .whereType<Map<String, dynamic>>()) {
-              final id = i['id'];
-              final d = id is int ? await _blobs.read(inspectionDetailKey(id)) : null;
-              if (d != null) urlSet.addAll(inspectionPhotoUrls([d]));
-            }
-          } catch (_) {}
-        }
-        final inc = await _blobs.read(ehsIncidentsKey(projectId));
-        if (inc != null) urlSet.addAll(incidentPhotoUrls([inc]));
-      }
-      final urls = urlSet.toList();
-
-      final cacheManager = SetuPhotoCacheManager();
-      int totalBytes = 0;
-      int fetched = 0;
-      for (final url in urls) {
-        if (fetched >= maxInspectionPhotosPerRun) break;
-        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
+  /// Checklist evidence + incident photo URLs, from what was cached in the
+  /// incidents / inspection-detail steps. Read one cached file at a time —
+  /// never every inspection detail in memory together.
+  Future<List<String>> _inspectionAndIncidentPhotoUrls() async {
+    final projectIds = await _database.selectOnlyDistinctProjectIds();
+    final urlSet = <String>{};
+    for (final projectId in projectIds) {
+      final list = await _blobs.read(qualityInspectionsKey(projectId));
+      if (list != null) {
         try {
-          if (await cacheManager.getFileFromCache(url) != null) continue;
-        } catch (_) {}
-        try {
-          final file = await cacheManager.downloadFile(url);
-          totalBytes += await file.file.length();
-          fetched++;
+          for (final i in (jsonDecode(list) as List<dynamic>)
+              .whereType<Map<String, dynamic>>()) {
+            final id = i['id'];
+            final d = id is int ? await _blobs.read(inspectionDetailKey(id)) : null;
+            if (d != null) urlSet.addAll(inspectionPhotoUrls([d]));
+          }
         } catch (_) {}
       }
-      _log.i('BackgroundDownload: checklist/incident photos — $fetched new of ${urls.length}');
-      return totalBytes;
-    } catch (_) {
-      return 0;
+      final inc = await _blobs.read(ehsIncidentsKey(projectId));
+      if (inc != null) urlSet.addAll(incidentPhotoUrls([inc]));
     }
+    return urlSet.toList();
   }
-
   static String? _serverUrl(dynamic v) {
     if (v is! String || v.isEmpty || v.startsWith('file://')) return null;
     return ApiEndpoints.resolveUrl(v);
@@ -1198,6 +1709,8 @@ class BackgroundDownloadService {
     final projectIds = await _database.selectOnlyDistinctProjectIds();
     int totalBytes = 0;
     for (final projectId in projectIds) {
+      if (await _halt()) return totalBytes;
+      _sub(projectIds.indexOf(projectId), projectIds.length);
       List<dynamic> steps;
       List<dynamic> units;
       try {
@@ -1219,12 +1732,14 @@ class BackgroundDownloadService {
       } catch (_) {}
 
       for (final u in units.whereType<Map<String, dynamic>>()) {
+        if (await _halt()) return totalBytes;
         final listId = u['snagListId'];
         if (listId is! int) continue; // unit not started — nothing to fetch
         final summary = jsonEncode(u);
         if (await cache.hasListDetail(listId) &&
             _unchanged(prefs, 'snag_list_$listId', summary,
                 maxAge: const Duration(hours: 6))) {
+          _skippedUnchanged++;
           continue;
         }
         try {
@@ -1311,65 +1826,30 @@ class BackgroundDownloadService {
     }
   }
 
-  /// Downloads snag evidence photos into the shared photo cache — the same
-  /// cache the snag evidence viewer reads, so they show offline.
-  /// Smart: photos never change once uploaded, so any already cached are
-  /// skipped; only new evidence is fetched on later runs.
-  Future<int> _downloadSnagPhotos(int alreadyUsedBytes) async {
-    if (!await _userHasSnagAccess()) return 0;
-    try {
-      final projectIds = (await _database.selectOnlyDistinctProjectIds()).toSet();
-      final cache = await SnagOfflineCache.create();
-      final tiers = <List<String>>[[], [], []];
-      final seen = <String>{};
-      await cache.forEachListDetail((l) {
-        final pid = l['projectId'];
-        if (pid is! int || projectIds.contains(pid)) {
-          collectSnagPhotoUrls(l, tiers, seen);
-        }
-      });
-      final urls = [...tiers[0], ...tiers[1], ...tiers[2]];
-      if (urls.isEmpty) return 0;
-
-      final cacheManager = SetuPhotoCacheManager();
-      int totalBytes = 0;
-      int fetched = 0;
-      for (var i = 0; i < urls.length; i++) {
-        if (fetched >= maxSnagPhotosPerRun) break;
-        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) break;
-        final url = ApiEndpoints.resolveUrl(urls[i]);
-        try {
-          if (await cacheManager.getFileFromCache(url) != null) continue;
-        } catch (_) {}
-        try {
-          final file = await cacheManager.downloadFile(url);
-          totalBytes += await file.file.length();
-          fetched++;
-        } catch (_) {
-          // Missing/unreachable file — skip it, try again next run.
-        }
-        if (fetched % 20 == 0 && fetched > 0) {
-          _emit(DownloadProgress(
-              status: DownloadStatus.downloading,
-              stepLabel: 'Snag photos ${i + 1}/${urls.length}…',
-              bytesUsed: alreadyUsedBytes + totalBytes));
-        }
+  /// Snag evidence photo URLs (most useful first, see [snagPhotoUrls]) of
+  /// every downloaded unit — for users with snag access only.
+  Future<List<String>> _snagPhotoUrls() async {
+    if (!await _userHasSnagAccess()) return const [];
+    final projectIds = (await _database.selectOnlyDistinctProjectIds()).toSet();
+    final cache = await SnagOfflineCache.create();
+    final tiers = <List<String>>[[], [], []];
+    final seen = <String>{};
+    await cache.forEachListDetail((l) {
+      final pid = l['projectId'];
+      if (pid is! int || projectIds.contains(pid)) {
+        collectSnagPhotoUrls(l, tiers, seen);
       }
-      _log.i('BackgroundDownload: snag photos — $fetched new of ${urls.length}');
-      return totalBytes;
-    } catch (e) {
-      _log.w('BackgroundDownload: snag photos failed: $e');
-      return 0;
-    }
+    });
+    return [...tiers[0], ...tiers[1], ...tiers[2]];
   }
-
   /// Emit a [DownloadProgress] event to all current stream listeners.
   ///
   /// The `isClosed` guard prevents a `Bad state: Cannot add event after close`
   /// error if `dispose()` is called while a download is still in progress.
   void _emit(DownloadProgress p) {
+    _last = p;
     // Trail for crash reports — one line per step (not per photo).
-    final label = p.stepLabel?.replaceAll(RegExp(r' \d+/\d+…$'), '');
+    final label = p.stepLabel?.replaceAll(RegExp(r'\d+'), '#');
     final crumb = '${p.status.name}${label != null ? ': $label' : ''}';
     if (crumb != _lastCrumb) {
       _lastCrumb = crumb;
@@ -1433,9 +1913,45 @@ class BackgroundDownloadService {
   /// Return the byte count cached during the last completed download run.
   ///
   /// Used by the Settings screen to display "Cache size: X MB".
+  ///
+  /// Measures what is really on the phone (offline database, saved lists,
+  /// saved server answers and the photo cache) — NOT what the last run
+  /// fetched. A refresh only downloads changes and adds them to what is
+  /// already there, so the last run's size (e.g. 123 KB) is not the
+  /// storage used. Falls back to the last run's total if measuring fails.
   static Future<int> cachedStorageBytes() async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final support = await getApplicationSupportDirectory();
+      final cache = await getApplicationCacheDirectory();
+      var total = 0;
+      for (final name in const [
+        'setu_mobile.db',
+        'setu_mobile.db-wal',
+        'setu_mobile.db-shm',
+      ]) {
+        final f = File(p.join(docs.path, name));
+        if (await f.exists()) total += await f.length();
+      }
+      total += await OfflineBlobStore.instance.sizeBytes();
+      total += await _dirSize(Directory(p.join(support.path, 'offline_http')));
+      total += await _dirSize(
+          Directory(p.join(cache.path, 'libCachedImageData', 'setu_photos')));
+      if (total > 0) return total;
+    } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt(prefTotalBytes) ?? 0;
+  }
+
+  static Future<int> _dirSize(Directory dir) async {
+    var total = 0;
+    try {
+      if (!await dir.exists()) return 0;
+      await for (final e in dir.list(recursive: true, followLinks: false)) {
+        if (e is File) total += await e.length();
+      }
+    } catch (_) {}
+    return total;
   }
 
   /// Reset the storage counter and last-sync timestamp.
@@ -1453,5 +1969,8 @@ class BackgroundDownloadService {
     }
     // Large offline caches live in files now — clear them with the rest.
     await OfflineBlobStore.instance.clear();
+    // …and the saved server answers used for "unchanged since last time".
+    await ConditionalGetStore.instance.clear();
+    await prefs.remove(prefSummary);
   }
 }

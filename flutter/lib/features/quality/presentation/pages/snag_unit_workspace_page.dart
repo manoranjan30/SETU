@@ -403,12 +403,12 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
                           gates: _computeItemGates(item, ps, round),
                           onView: () => _showItemEvidence(context, item),
                           onRectify: () => _performItemAction(context, item, step, 'rectify'),
-                          onConfirm: () => _performItemAction(context, item, step, 'close'),
+                          onConfirm: () => _performItemAction(context, item, step, 'close', round: round),
                           onReject: () => _performItemAction(context, item, step, 'reject'),
                         ),
                     if (round != null && !round.isSkipped) ...[
                       const SizedBox(height: 16),
-                      _VerifierLevelSection(round: round, canApprove: ps.canApproveSnag),
+                      _VerifierLevelSection(round: round, canApprove: ps.canApproveSnag, stepName: step?.name),
                     ],
                   ],
                 ),
@@ -610,14 +610,14 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
       ),
     );
     if (action == null || !context.mounted) return;
-    await _performItemAction(context, item, step, action);
+    await _performItemAction(context, item, step, action, round: round);
   }
 
   /// The actual per-action logic (photo/notes sheet, then bloc dispatch) —
   /// shared by [_showItemActions]'s bottom sheet and the inline action icons
   /// on [_SnagItemTile], so both entry points behave identically.
   Future<void> _performItemAction(
-    BuildContext context, SnagItem item, SnagProcessStep? step, String action,
+    BuildContext context, SnagItem item, SnagProcessStep? step, String action, {SnagRound? round}
   ) async {
     switch (action) {
       case 'view':
@@ -632,7 +632,11 @@ class _WorkspaceViewState extends State<_WorkspaceView> {
               ));
         }
       case 'close':
-        final input = await showCloseSheet(context, photoRequired: step?.desnagCompletionPhotoRequired ?? false);
+        final input = await showCloseSheet(
+          context,
+          photoRequired: step?.desnagCompletionPhotoRequired ?? false,
+          closingWhat: '${snagClosingLabel(round, item.verifierLevelOrder, step?.name)}\n${item.defectTitle}',
+        );
         if (input != null && context.mounted) {
           context.read<SnagDesnagBloc>().add(CloseSnagItemEvent(
                 item.id,
@@ -835,7 +839,12 @@ class _BulkActionBar extends StatelessWidget {
           else if (allRectified && canApprove && round.canConfirmDesnag)
             FilledButton.icon(
               onPressed: () async {
-                final input = await showCloseSheet(context, photoRequired: step?.desnagCompletionPhotoRequired ?? false);
+                final input = await showCloseSheet(
+                  context,
+                  photoRequired: step?.desnagCompletionPhotoRequired ?? false,
+                  closingWhat: '${snagClosingLabel(round, activeLevelOrder, step?.name)}\n'
+                      '$selectedCount ${selectedCount == 1 ? 'point' : 'points'}',
+                );
                 if (input != null && context.mounted) {
                   context.read<SnagDesnagBloc>().add(BulkCloseSnagItemsEvent(
                         round.roundNumber,
@@ -868,7 +877,8 @@ class _BulkActionBar extends StatelessWidget {
 class _VerifierLevelSection extends StatelessWidget {
   final SnagRound round;
   final bool canApprove;
-  const _VerifierLevelSection({required this.round, required this.canApprove});
+  final String? stepName;
+  const _VerifierLevelSection({required this.round, required this.canApprove, this.stepName});
 
   @override
   Widget build(BuildContext context) {
@@ -977,9 +987,13 @@ class _VerifierLevelSection extends StatelessWidget {
         : isFinal
             ? 'Final Closure of Snag Stage ${round.roundNumber}'
             : 'Close Level $levelOrder';
+    final nextLevel = round.verifierLevels
+        .where((l) => l.levelOrder > levelOrder)
+        .fold<SnagVerifierLevel?>(null, (a, l) => a == null || l.levelOrder < a.levelOrder ? l : a);
     final nextStep = isFinal
         ? 'The unit will be marked as de-snagged and moved to the next step.'
         : 'This closes $levelName and opens the next verifier level for raising.';
+    final totalLevels = round.verifierLevels.isEmpty ? levelOrder : round.verifierLevels.length;
 
     final remarksCtrl = TextEditingController();
     final proceed = await showDialog<bool>(
@@ -990,7 +1004,20 @@ class _VerifierLevelSection extends StatelessWidget {
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // Which snag stage / verifier level this closes — shown
+            // prominently so the checker can't close the wrong level.
+            _ClosingLevelBox(
+              stage: 'Snag ${round.roundNumber}${stepName != null && stepName!.isNotEmpty ? ' · $stepName' : ''}',
+              level: 'Level $levelOrder of $totalLevels — $levelName',
+              after: isFinal
+                  ? 'Last level: Snag ${round.roundNumber} closes after this'
+                  : 'Next: Level ${nextLevel?.levelOrder ?? levelOrder + 1}'
+                      '${nextLevel != null ? ' — ${nextLevel.levelName}' : ''} opens',
+              color: withoutPoints ? Colors.teal : Colors.indigo,
+            ),
+            const SizedBox(height: 12),
             Text(
               withoutPoints
                   ? 'No snag points have been raised at $levelName.\n\n'
@@ -1023,7 +1050,8 @@ class _VerifierLevelSection extends StatelessWidget {
 
     final signed = await SignatureApprovalSheet.showForSignoff(
       context,
-      department: withoutPoints ? '$levelName (no snag points)' : title,
+      department: 'Snag ${round.roundNumber} · L$levelOrder $levelName'
+          '${withoutPoints ? ' (no snag points)' : isFinal ? ' (final)' : ''}',
     );
     if (signed == null || !context.mounted) return;
 
@@ -1035,6 +1063,60 @@ class _VerifierLevelSection extends StatelessWidget {
           signatureData: signed.$1,
           withoutPoints: withoutPoints,
         ));
+  }
+}
+
+/// "Snag 1 · Painting — Level 2 of 3: QA Engineer" — which snag stage and
+/// verifier level a de-snag confirmation closes at.
+String snagClosingLabel(SnagRound? round, int levelOrder, String? stepName) {
+  final stage = round == null ? 'Snag' : 'Snag ${round.roundNumber}';
+  final step = stepName != null && stepName.trim().isNotEmpty ? ' · ${stepName.trim()}' : '';
+  final levels = round?.verifierLevels ?? const <SnagVerifierLevel>[];
+  final level = levels.where((l) => l.levelOrder == levelOrder).firstOrNull;
+  final of = levels.isEmpty ? '' : ' of ${levels.length}';
+  final name = level != null && level.levelName.isNotEmpty ? ': ${level.levelName}' : '';
+  return '$stage$step — Level $levelOrder$of$name';
+}
+
+/// "You are closing: Snag 1 · Level 2 of 3 — QA Engineer" box at the top of
+/// the close-level confirmation.
+class _ClosingLevelBox extends StatelessWidget {
+  final String stage;
+  final String level;
+  final String after;
+  final MaterialColor color;
+
+  const _ClosingLevelBox({required this.stage, required this.level, required this.after, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('YOU ARE CLOSING',
+              style: TextStyle(fontSize: 10, letterSpacing: 0.8, fontWeight: FontWeight.w700, color: color.shade400)),
+          const SizedBox(height: 4),
+          Text(stage, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color.shade700)),
+          const SizedBox(height: 2),
+          Text(level, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: color.shade900)),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Icon(Icons.arrow_forward, size: 14, color: Colors.grey.shade700),
+              const SizedBox(width: 4),
+              Expanded(child: Text(after, style: TextStyle(fontSize: 11.5, color: Colors.grey.shade800))),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 

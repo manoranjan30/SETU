@@ -2780,7 +2780,7 @@ class $CachedActivitiesTable extends CachedActivities
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
       'id', aliasedName, false,
-      type: DriftSqlType.int, requiredDuringInsert: false);
+      type: DriftSqlType.int, requiredDuringInsert: true);
   static const VerificationMeta _projectIdMeta =
       const VerificationMeta('projectId');
   @override
@@ -2791,8 +2791,10 @@ class $CachedActivitiesTable extends CachedActivities
       const VerificationMeta('epsNodeId');
   @override
   late final GeneratedColumn<int> epsNodeId = GeneratedColumn<int>(
-      'eps_node_id', aliasedName, true,
-      type: DriftSqlType.int, requiredDuringInsert: false);
+      'eps_node_id', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
   static const VerificationMeta _nameMeta = const VerificationMeta('name');
   @override
   late final GeneratedColumn<String> name = GeneratedColumn<String>(
@@ -2862,6 +2864,8 @@ class $CachedActivitiesTable extends CachedActivities
     final data = instance.toColumns(true);
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
     }
     if (data.containsKey('project_id')) {
       context.handle(_projectIdMeta,
@@ -2911,7 +2915,7 @@ class $CachedActivitiesTable extends CachedActivities
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {id};
+  Set<GeneratedColumn> get $primaryKey => {id, projectId, epsNodeId};
   @override
   CachedActivity map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -2921,7 +2925,7 @@ class $CachedActivitiesTable extends CachedActivities
       projectId: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}project_id'])!,
       epsNodeId: attachedDatabase.typeMapping
-          .read(DriftSqlType.int, data['${effectivePrefix}eps_node_id']),
+          .read(DriftSqlType.int, data['${effectivePrefix}eps_node_id'])!,
       name: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}name'])!,
       status: attachedDatabase.typeMapping
@@ -2948,7 +2952,11 @@ class $CachedActivitiesTable extends CachedActivities
 class CachedActivity extends DataClass implements Insertable<CachedActivity> {
   final int id;
   final int projectId;
-  final int? epsNodeId;
+
+  /// Leaf EPS node (floor/zone) this copy belongs to; 0 = unknown. Part of
+  /// the key: one activity can sit under several floors with different
+  /// plans (see `execution-ready/by-node`).
+  final int epsNodeId;
   final String name;
   final String? status;
   final String? startDate;
@@ -2959,7 +2967,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
   const CachedActivity(
       {required this.id,
       required this.projectId,
-      this.epsNodeId,
+      required this.epsNodeId,
       required this.name,
       this.status,
       this.startDate,
@@ -2972,9 +2980,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
     map['project_id'] = Variable<int>(projectId);
-    if (!nullToAbsent || epsNodeId != null) {
-      map['eps_node_id'] = Variable<int>(epsNodeId);
-    }
+    map['eps_node_id'] = Variable<int>(epsNodeId);
     map['name'] = Variable<String>(name);
     if (!nullToAbsent || status != null) {
       map['status'] = Variable<String>(status);
@@ -2995,9 +3001,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
     return CachedActivitiesCompanion(
       id: Value(id),
       projectId: Value(projectId),
-      epsNodeId: epsNodeId == null && nullToAbsent
-          ? const Value.absent()
-          : Value(epsNodeId),
+      epsNodeId: Value(epsNodeId),
       name: Value(name),
       status:
           status == null && nullToAbsent ? const Value.absent() : Value(status),
@@ -3019,7 +3023,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
     return CachedActivity(
       id: serializer.fromJson<int>(json['id']),
       projectId: serializer.fromJson<int>(json['projectId']),
-      epsNodeId: serializer.fromJson<int?>(json['epsNodeId']),
+      epsNodeId: serializer.fromJson<int>(json['epsNodeId']),
       name: serializer.fromJson<String>(json['name']),
       status: serializer.fromJson<String?>(json['status']),
       startDate: serializer.fromJson<String?>(json['startDate']),
@@ -3035,7 +3039,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
       'projectId': serializer.toJson<int>(projectId),
-      'epsNodeId': serializer.toJson<int?>(epsNodeId),
+      'epsNodeId': serializer.toJson<int>(epsNodeId),
       'name': serializer.toJson<String>(name),
       'status': serializer.toJson<String?>(status),
       'startDate': serializer.toJson<String?>(startDate),
@@ -3049,7 +3053,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
   CachedActivity copyWith(
           {int? id,
           int? projectId,
-          Value<int?> epsNodeId = const Value.absent(),
+          int? epsNodeId,
           String? name,
           Value<String?> status = const Value.absent(),
           Value<String?> startDate = const Value.absent(),
@@ -3060,7 +3064,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
       CachedActivity(
         id: id ?? this.id,
         projectId: projectId ?? this.projectId,
-        epsNodeId: epsNodeId.present ? epsNodeId.value : this.epsNodeId,
+        epsNodeId: epsNodeId ?? this.epsNodeId,
         name: name ?? this.name,
         status: status.present ? status.value : this.status,
         startDate: startDate.present ? startDate.value : this.startDate,
@@ -3123,7 +3127,7 @@ class CachedActivity extends DataClass implements Insertable<CachedActivity> {
 class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
   final Value<int> id;
   final Value<int> projectId;
-  final Value<int?> epsNodeId;
+  final Value<int> epsNodeId;
   final Value<String> name;
   final Value<String?> status;
   final Value<String?> startDate;
@@ -3131,6 +3135,7 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
   final Value<double> progress;
   final Value<String> rawData;
   final Value<DateTime> cachedAt;
+  final Value<int> rowid;
   const CachedActivitiesCompanion({
     this.id = const Value.absent(),
     this.projectId = const Value.absent(),
@@ -3142,9 +3147,10 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
     this.progress = const Value.absent(),
     this.rawData = const Value.absent(),
     this.cachedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
   });
   CachedActivitiesCompanion.insert({
-    this.id = const Value.absent(),
+    required int id,
     required int projectId,
     this.epsNodeId = const Value.absent(),
     required String name,
@@ -3154,7 +3160,9 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
     this.progress = const Value.absent(),
     required String rawData,
     this.cachedAt = const Value.absent(),
-  })  : projectId = Value(projectId),
+    this.rowid = const Value.absent(),
+  })  : id = Value(id),
+        projectId = Value(projectId),
         name = Value(name),
         rawData = Value(rawData);
   static Insertable<CachedActivity> custom({
@@ -3168,6 +3176,7 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
     Expression<double>? progress,
     Expression<String>? rawData,
     Expression<DateTime>? cachedAt,
+    Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -3180,20 +3189,22 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
       if (progress != null) 'progress': progress,
       if (rawData != null) 'raw_data': rawData,
       if (cachedAt != null) 'cached_at': cachedAt,
+      if (rowid != null) 'rowid': rowid,
     });
   }
 
   CachedActivitiesCompanion copyWith(
       {Value<int>? id,
       Value<int>? projectId,
-      Value<int?>? epsNodeId,
+      Value<int>? epsNodeId,
       Value<String>? name,
       Value<String?>? status,
       Value<String?>? startDate,
       Value<String?>? endDate,
       Value<double>? progress,
       Value<String>? rawData,
-      Value<DateTime>? cachedAt}) {
+      Value<DateTime>? cachedAt,
+      Value<int>? rowid}) {
     return CachedActivitiesCompanion(
       id: id ?? this.id,
       projectId: projectId ?? this.projectId,
@@ -3205,6 +3216,7 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
       progress: progress ?? this.progress,
       rawData: rawData ?? this.rawData,
       cachedAt: cachedAt ?? this.cachedAt,
+      rowid: rowid ?? this.rowid,
     );
   }
 
@@ -3241,6 +3253,9 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
     if (cachedAt.present) {
       map['cached_at'] = Variable<DateTime>(cachedAt.value);
     }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
     return map;
   }
 
@@ -3256,7 +3271,8 @@ class CachedActivitiesCompanion extends UpdateCompanion<CachedActivity> {
           ..write('endDate: $endDate, ')
           ..write('progress: $progress, ')
           ..write('rawData: $rawData, ')
-          ..write('cachedAt: $cachedAt')
+          ..write('cachedAt: $cachedAt, ')
+          ..write('rowid: $rowid')
           ..write(')'))
         .toString();
   }
@@ -7056,9 +7072,9 @@ typedef $$CachedProjectsTableProcessedTableManager = ProcessedTableManager<
     PrefetchHooks Function()>;
 typedef $$CachedActivitiesTableCreateCompanionBuilder
     = CachedActivitiesCompanion Function({
-  Value<int> id,
+  required int id,
   required int projectId,
-  Value<int?> epsNodeId,
+  Value<int> epsNodeId,
   required String name,
   Value<String?> status,
   Value<String?> startDate,
@@ -7066,12 +7082,13 @@ typedef $$CachedActivitiesTableCreateCompanionBuilder
   Value<double> progress,
   required String rawData,
   Value<DateTime> cachedAt,
+  Value<int> rowid,
 });
 typedef $$CachedActivitiesTableUpdateCompanionBuilder
     = CachedActivitiesCompanion Function({
   Value<int> id,
   Value<int> projectId,
-  Value<int?> epsNodeId,
+  Value<int> epsNodeId,
   Value<String> name,
   Value<String?> status,
   Value<String?> startDate,
@@ -7079,6 +7096,7 @@ typedef $$CachedActivitiesTableUpdateCompanionBuilder
   Value<double> progress,
   Value<String> rawData,
   Value<DateTime> cachedAt,
+  Value<int> rowid,
 });
 
 class $$CachedActivitiesTableFilterComposer
@@ -7230,7 +7248,7 @@ class $$CachedActivitiesTableTableManager extends RootTableManager<
           updateCompanionCallback: ({
             Value<int> id = const Value.absent(),
             Value<int> projectId = const Value.absent(),
-            Value<int?> epsNodeId = const Value.absent(),
+            Value<int> epsNodeId = const Value.absent(),
             Value<String> name = const Value.absent(),
             Value<String?> status = const Value.absent(),
             Value<String?> startDate = const Value.absent(),
@@ -7238,6 +7256,7 @@ class $$CachedActivitiesTableTableManager extends RootTableManager<
             Value<double> progress = const Value.absent(),
             Value<String> rawData = const Value.absent(),
             Value<DateTime> cachedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
           }) =>
               CachedActivitiesCompanion(
             id: id,
@@ -7250,11 +7269,12 @@ class $$CachedActivitiesTableTableManager extends RootTableManager<
             progress: progress,
             rawData: rawData,
             cachedAt: cachedAt,
+            rowid: rowid,
           ),
           createCompanionCallback: ({
-            Value<int> id = const Value.absent(),
+            required int id,
             required int projectId,
-            Value<int?> epsNodeId = const Value.absent(),
+            Value<int> epsNodeId = const Value.absent(),
             required String name,
             Value<String?> status = const Value.absent(),
             Value<String?> startDate = const Value.absent(),
@@ -7262,6 +7282,7 @@ class $$CachedActivitiesTableTableManager extends RootTableManager<
             Value<double> progress = const Value.absent(),
             required String rawData,
             Value<DateTime> cachedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
           }) =>
               CachedActivitiesCompanion.insert(
             id: id,
@@ -7274,6 +7295,7 @@ class $$CachedActivitiesTableTableManager extends RootTableManager<
             progress: progress,
             rawData: rawData,
             cachedAt: cachedAt,
+            rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))

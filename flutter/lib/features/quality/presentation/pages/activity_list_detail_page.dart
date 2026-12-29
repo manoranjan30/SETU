@@ -25,6 +25,7 @@ import 'package:setu_mobile/features/quality/presentation/widgets/observation_ca
 import 'package:setu_mobile/features/quality/presentation/widgets/rfi_attachment_picker.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/widgets/paginated_list_view.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// Shows the activities inside a selected checklist, allowing the site engineer
 /// to raise RFIs and submit rectifications for pending observations.
@@ -135,7 +136,7 @@ class _ActivityListDetailPageState extends State<ActivityListDetailPage> {
                 if (state is QualityRequestLoading &&
                     state.source == QrLoadingSource.listLoad &&
                     _lastActivities == null) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const LoadingView();
                 }
 
                 // Prefer the fresh state; fall back to the cached snapshot
@@ -169,7 +170,7 @@ class _ActivityListDetailPageState extends State<ActivityListDetailPage> {
                 }
 
                 // Fallback while waiting for state to arrive
-                return const Center(child: CircularProgressIndicator());
+                return const LoadingView();
               },
             ),
           ),

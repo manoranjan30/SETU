@@ -5,6 +5,7 @@ import 'package:setu_mobile/features/planning/presentation/bloc/micro_schedule_b
 import 'package:setu_mobile/features/planning/presentation/widgets/daily_log_sheet.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 import 'package:intl/intl.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class MicroSchedulePage extends StatefulWidget {
   final Project project;
@@ -48,7 +49,7 @@ class _MicroSchedulePageState extends State<MicroSchedulePage> {
           }
         },
         builder: (ctx, state) {
-          if (state is MicroScheduleLoading) return const Center(child: CircularProgressIndicator());
+          if (state is MicroScheduleLoading) return const LoadingView();
 
           if (state is MicroScheduleError) {
             return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [

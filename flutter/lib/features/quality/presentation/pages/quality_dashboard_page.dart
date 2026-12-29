@@ -4,6 +4,7 @@ import 'package:setu_mobile/features/quality/data/models/dashboard_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/quality_dashboard_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/block_floors_page.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/block_towers_page.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// Project-level checklist approval progress summary.
 /// Shows aggregate stats and a card per Block for drill-down navigation.
@@ -87,7 +88,7 @@ class _QualityDashboardPageState extends State<QualityDashboardPage> {
       body: BlocBuilder<QualityDashboardBloc, QualityDashboardState>(
         builder: (context, state) {
           if (state is DashboardLoading) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
           if (state is DashboardError) {
             return _ErrorView(

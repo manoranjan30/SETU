@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
 import 'package:setu_mobile/features/quality/data/models/quality_models.dart';
 
@@ -486,18 +487,22 @@ class QualityRequestBloc
   }) async {
     try {
       // Fetch activities + inspections in parallel.
-      // 10-second timeout — construction-site Wi-Fi can be slow but valid;
-      // the previous 5-second limit caused unnecessarily frequent cache
-      // fallbacks on connections that just needed a few more seconds.
-      final results = await Future.wait([
-        _apiClient.getQualityListActivities(list.id),
-        _apiClient.getQualityInspections(
-          projectId: projectId,
-          epsNodeId: epsNodeId,
-          listId: list.id,
-          limit: 1000,
-        ),
-      ]).timeout(const Duration(seconds: 10));
+      // After 10 s on a slow network, fall back to the saved checklist —
+      // but only if one is saved; otherwise keep waiting for the server
+      // (a plain timeout used to show "not available offline" instead).
+      final results = await NetworkPatience.race(
+        Future.wait([
+          _apiClient.getQualityListActivities(list.id),
+          _apiClient.getQualityInspections(
+            projectId: projectId,
+            epsNodeId: epsNodeId,
+            listId: list.id,
+            limit: 1000,
+          ),
+        ]),
+        hasOffline: () async =>
+            (await _database.getCachedQualityActivities(list.id)).isNotEmpty,
+      );
 
       final activitiesRaw = results[0];
       final inspectionsRaw = results[1];

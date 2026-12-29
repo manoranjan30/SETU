@@ -5,10 +5,13 @@ import 'package:setu_mobile/core/utils/natural_sort.dart';
 import 'package:setu_mobile/features/quality/data/models/snag_desnag_models.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/snag_desnag_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/snag_unit_workspace_page.dart';
+import 'package:setu_mobile/features/quality/presentation/widgets/snag_floor_grid.dart';
 import 'package:setu_mobile/injection_container.dart';
 
-/// Process-step-first Block > Tower > Floor > Unit drilldown over the flat
-/// unit list from `GET /snag/:projectId/units`.
+/// Process-step-first Block > Tower > floor-wise grid of flats over the flat
+/// unit list from `GET /snag/:projectId/units`. After a tower is picked,
+/// every floor is shown at once as a row of flat tiles (top floor first),
+/// so a flat is one tap away instead of floor list → flat list.
 ///
 /// Per the mobile handoff's "Required Mobile Workflow Hierarchy": the
 /// configured process steps are the *primary* navigation, not an optional
@@ -38,7 +41,7 @@ class SnagUnitExplorerPage extends StatefulWidget {
   State<SnagUnitExplorerPage> createState() => _SnagUnitExplorerPageState();
 }
 
-enum _Level { block, tower, floor, unit }
+enum _Level { block, tower, floorGrid }
 
 class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
   late int? _selectedStepSerial = widget.processSteps.isEmpty
@@ -48,8 +51,6 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
   String? _selectedBlockLabel;
   int? _selectedTowerId;
   String? _selectedTowerLabel;
-  int? _selectedFloorId;
-  String? _selectedFloorLabel;
 
   // A local, refreshable copy of widget.units rather than reading
   // widget.units directly — the dashboard only fetches the units list once
@@ -66,15 +67,13 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
   _Level get _level {
     if (_hasBlocks && _selectedBlockId == null) return _Level.block;
     if (_selectedTowerId == null) return _Level.tower;
-    if (_selectedFloorId == null) return _Level.floor;
-    return _Level.unit;
+    return _Level.floorGrid;
   }
 
   void _reset() {
     setState(() {
       _selectedBlockId = null;
       _selectedTowerId = null;
-      _selectedFloorId = null;
     });
   }
 
@@ -93,15 +92,10 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
             onSelected: (serial) => setState(() => _selectedStepSerial = serial),
           ),
           _Breadcrumb(
-            blockLabel: _selectedBlockLabel,
-            towerLabel: _selectedTowerLabel,
-            floorLabel: _selectedFloorLabel,
+            blockLabel: _selectedBlockId == null ? null : _selectedBlockLabel,
+            towerLabel: _selectedTowerId == null ? null : _selectedTowerLabel,
             onHome: _reset,
-            onBlock: () => setState(() {
-              _selectedTowerId = null;
-              _selectedFloorId = null;
-            }),
-            onTower: () => setState(() => _selectedFloorId = null),
+            onBlock: () => setState(() => _selectedTowerId = null),
           ),
           const Divider(height: 1),
           Expanded(child: _selectedStepSerial == null ? _buildNoSteps() : _buildLevel(context, _selectedStepSerial!)),
@@ -149,45 +143,38 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
           }),
         );
 
-      case _Level.floor:
-        final scoped = _units.where((u) => u.towerId == _selectedTowerId);
-        final floors = <int, String>{};
-        for (final u in scoped) {
-          floors[u.floorId] = u.floorLabel;
-        }
-        return _EntryList(
-          entries: floors.entries.map((e) => (id: e.key, label: e.value)).toList(),
-          icon: Icons.layers_outlined,
-          emptyMessage: 'No floors found.',
-          compare: compareFloorLabels,
-          onTap: (id, label) => setState(() {
-            _selectedFloorId = id;
-            _selectedFloorLabel = label;
-          }),
-        );
-
-      case _Level.unit:
-        final scoped = _units.where((u) => u.floorId == _selectedFloorId).toList()
-          ..sort((a, b) => naturalCompare(a.unitLabel, b.unitLabel));
+      case _Level.floorGrid:
+        // Every floor of the tower at once, each a row of flat tiles —
+        // one tap to open a flat instead of floor list → flat list.
+        final scoped = _units.where((u) => u.towerId == _selectedTowerId).toList();
         if (scoped.isEmpty) {
-          return const Center(child: Text('No units on this floor.', style: TextStyle(color: Colors.grey)));
+          return const Center(child: Text('No units in this tower.', style: TextStyle(color: Colors.grey)));
         }
-        return ListView.builder(
+        return ListView(
           padding: const EdgeInsets.all(12),
-          itemCount: scoped.length,
-          itemBuilder: (_, i) {
-            final unit = scoped[i];
-            final status = computeSnagStepUnitStatus(unit, selectedStep);
-            return _UnitCard(
-              unit: unit,
-              status: status,
-              selectedStep: selectedStep,
-              onTap: status.isLocked ? null : () => _openUnit(context, unit),
-            );
-          },
+          children: snagFloorGridRows(
+            units: scoped,
+            look: (u) {
+              final status = computeSnagStepUnitStatus(u, selectedStep);
+              return (status: status.label(selectedStep), color: _statusColor(status), enabled: !status.isLocked);
+            },
+            onOpen: (u) => _openUnit(context, u),
+          ),
         );
     }
   }
+
+  static Color _statusColor(SnagStepUnitStatus status) => switch (status) {
+    SnagStepUnitStatus.notReady => Colors.grey.shade600,
+    SnagStepUnitStatus.locked => const Color(0xFF9CA3AF),
+    SnagStepUnitStatus.readyForStep => Colors.purple,
+    SnagStepUnitStatus.open => Colors.deepOrange,
+    SnagStepUnitStatus.desnagActive => Colors.blue,
+    SnagStepUnitStatus.closedNextPending => Colors.teal,
+    SnagStepUnitStatus.readyRequestPending => Colors.amber.shade800,
+    SnagStepUnitStatus.stepCompleted => Colors.green,
+    SnagStepUnitStatus.customerInspectionReady => const Color(0xFF15803D),
+  };
 
   Future<void> _openUnit(BuildContext context, SnagUnitSummary unit) async {
     await Navigator.of(context).push(MaterialPageRoute(
@@ -333,18 +320,14 @@ class _StepChip extends StatelessWidget {
 class _Breadcrumb extends StatelessWidget {
   final String? blockLabel;
   final String? towerLabel;
-  final String? floorLabel;
   final VoidCallback onHome;
   final VoidCallback onBlock;
-  final VoidCallback onTower;
 
   const _Breadcrumb({
     required this.blockLabel,
     required this.towerLabel,
-    required this.floorLabel,
     required this.onHome,
     required this.onBlock,
-    required this.onTower,
   });
 
   @override
@@ -359,11 +342,7 @@ class _Breadcrumb extends StatelessWidget {
     }
     if (towerLabel != null) {
       crumbs.add(const Icon(Icons.chevron_right, size: 14, color: Colors.grey));
-      crumbs.add(InkWell(onTap: onTower, child: Text(towerLabel!, style: const TextStyle(fontSize: 12))));
-    }
-    if (floorLabel != null) {
-      crumbs.add(const Icon(Icons.chevron_right, size: 14, color: Colors.grey));
-      crumbs.add(Text(floorLabel!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)));
+      crumbs.add(Text(towerLabel!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)));
     }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -378,15 +357,11 @@ class _EntryList extends StatelessWidget {
   final String emptyMessage;
   final void Function(int id, String label) onTap;
 
-  /// Label ordering; defaults to [naturalCompare] ("Tower 2" < "Tower 10").
-  final int Function(String a, String b)? compare;
-
   const _EntryList({
     required this.entries,
     required this.icon,
     required this.emptyMessage,
     required this.onTap,
-    this.compare,
   });
 
   @override
@@ -394,8 +369,8 @@ class _EntryList extends StatelessWidget {
     if (entries.isEmpty) {
       return Center(child: Text(emptyMessage, style: const TextStyle(color: Colors.grey)));
     }
-    final cmp = compare ?? naturalCompare;
-    final sorted = [...entries]..sort((a, b) => cmp(a.label, b.label));
+    // Natural order: "Tower 2" before "Tower 10".
+    final sorted = [...entries]..sort((a, b) => naturalCompare(a.label, b.label));
     return ListView.separated(
       padding: const EdgeInsets.all(12),
       itemCount: sorted.length,
@@ -408,52 +383,6 @@ class _EntryList extends StatelessWidget {
           title: Text(sorted[i].label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           trailing: const Icon(Icons.chevron_right, size: 18),
           onTap: () => onTap(sorted[i].id, sorted[i].label),
-        ),
-      ),
-    );
-  }
-}
-
-class _UnitCard extends StatelessWidget {
-  final SnagUnitSummary unit;
-  final SnagStepUnitStatus status;
-  final int selectedStep;
-  final VoidCallback? onTap;
-
-  const _UnitCard({required this.unit, required this.status, required this.selectedStep, required this.onTap});
-
-  Color get _statusColor => switch (status) {
-    SnagStepUnitStatus.notReady => Colors.grey,
-    SnagStepUnitStatus.locked => const Color(0xFF9CA3AF),
-    SnagStepUnitStatus.readyForStep => Colors.purple,
-    SnagStepUnitStatus.open => Colors.deepOrange,
-    SnagStepUnitStatus.desnagActive => Colors.blue,
-    SnagStepUnitStatus.closedNextPending => Colors.teal,
-    SnagStepUnitStatus.readyRequestPending => Colors.amber.shade800,
-    SnagStepUnitStatus.stepCompleted => Colors.green,
-    SnagStepUnitStatus.customerInspectionReady => const Color(0xFF15803D),
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: BorderSide(color: Colors.grey.shade200)),
-      child: Opacity(
-        opacity: status.isLocked ? 0.6 : 1,
-        child: ListTile(
-          onTap: onTap,
-          title: Text(unit.unitLabel, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-          subtitle: Text('${unit.roomCount} rooms', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-          trailing: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(color: _statusColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
-            child: Text(
-              status.label(selectedStep),
-              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: _statusColor),
-            ),
-          ),
         ),
       ),
     );

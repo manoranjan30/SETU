@@ -8,6 +8,7 @@ import 'package:setu_mobile/features/ehs/presentation/bloc/ehs_dashboard_bloc.da
 import 'package:setu_mobile/features/ehs/presentation/pages/ehs_register_view.dart';
 import 'package:setu_mobile/injection_container.dart';
 import 'package:setu_mobile/shared/widgets/empty_state_view.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// EHS Hub: Overview KPIs plus the registers (Performance, Manhours,
 /// Inspections, Training, Legal, Machinery, Incident Register, Vehicles,
@@ -101,7 +102,7 @@ class _OverviewTab extends StatelessWidget {
       builder: (context, state) {
         void reload() => context.read<EhsDashboardBloc>().add(LoadEhsDashboard(projectId));
         if (state is EhsDashboardLoading || state is EhsDashboardInitial) {
-          return const Center(child: CircularProgressIndicator());
+          return const LoadingView();
         }
         final s = state is EhsDashboardLoaded ? state.summary : null;
         if (s == null) {

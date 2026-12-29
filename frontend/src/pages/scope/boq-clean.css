@@ -1,0 +1,62 @@
+.workspace-clean.boq-clean {
+  padding: 12px;
+  overflow: auto;
+  --color-surface-card: var(--clean-surface);
+  --color-surface-base: var(--clean-base);
+  --color-surface-raised: var(--clean-selection);
+  --color-text-primary: var(--clean-ink);
+  --color-text-secondary: var(--clean-muted);
+  --color-border-default: var(--clean-border);
+  --color-border-subtle: var(--clean-border);
+  --color-primary: var(--clean-accent);
+}
+.boq-clean .project-clean-toolbar {
+  padding: 8px 12px;
+  gap: 8px;
+}
+.boq-clean .project-clean-sticky {
+  position: static;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+}
+.boq-clean .project-clean-toolbar h1 { font-size: 18px; }
+.boq-clean .project-clean-toolbar h1 svg { display: none; }
+.boq-clean .project-clean-actions button {
+  padding: 6px 9px;
+  font-size: 13px;
+  box-shadow: none;
+}
+.boq-clean .project-clean-tabs { padding: 0; border: 0; }
+.boq-clean .boq-register { min-height: 260px; border-radius: 5px; }
+.boq-clean .boq-register .project-clean-toolbar > .text-right {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.boq-clean .boq-register .text-right > div { font-size: 16px; }
+.boq-clean .boq-grid { min-width: 840px; }
+.boq-clean .boq-grid :is(th, td) {
+  padding: 7px 12px;
+  letter-spacing: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.boq-clean .boq-grid th {
+  color: var(--clean-muted);
+  font-size: 12px;
+  text-transform: none;
+}
+.boq-clean .boq-grid > tbody > tr > td:nth-child(2) { overflow-wrap: anywhere; }
+.boq-clean .boq-grid > tbody > tr > td[colspan] > div {
+  border-left-color: var(--clean-accent);
+  background: var(--clean-base);
+  padding: 10px 12px;
+}
+.boq-clean .boq-grid table { background: var(--clean-surface); }
+.boq-clean .boq-grid button { min-height: 28px; min-width: 28px; }
+.boq-clean .boq-grid button:focus-visible {
+  outline: 2px solid var(--clean-accent);
+  outline-offset: 2px;
+}

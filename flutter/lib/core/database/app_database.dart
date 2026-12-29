@@ -40,8 +40,11 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
+  /// Tests only: run against an in-memory or prepared database.
+  AppDatabase.forTesting(super.executor);
+
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration {
@@ -105,6 +108,20 @@ class AppDatabase extends _$AppDatabase {
           await customStatement(
               'ALTER TABLE daily_logs ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;');
         }
+        if (from < 7) {
+          // v7: cached_activities keyed by (activity, project, EPS node) —
+          // the same activity can belong to several floors, each with its
+          // own plans. Was keyed by activity id alone, so the last floor
+          // downloaded overwrote the others. Existing rows are copied over
+          // (a missing node id becomes 0 = "unknown node").
+          // ignore: experimental_member_use
+          await m.alterTable(TableMigration(cachedActivities,
+              columnTransformer: {
+                cachedActivities.epsNodeId: coalesce(
+                    [cachedActivities.epsNodeId, const Constant<int>(0)]),
+              }));
+          await _createIndexes();
+        }
       },
     );
   }
@@ -117,6 +134,8 @@ class AppDatabase extends _$AppDatabase {
   Future<void> _createIndexes() async {
     await customStatement(
         'CREATE INDEX IF NOT EXISTS idx_cached_activities_project ON cached_activities (project_id);');
+    await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_cached_activities_node ON cached_activities (eps_node_id);');
     await customStatement(
         'CREATE INDEX IF NOT EXISTS idx_cached_eps_nodes_project ON cached_eps_nodes (project_id);');
     await customStatement(
@@ -275,6 +294,51 @@ class AppDatabase extends _$AppDatabase {
   /// have renamed or restructured this field over time.
   Future<void> cacheActivities(
       List<Map<String, dynamic>> activities, int projectId) async {
+    await batch((batch) {
+      for (final activity in activities) {
+        final row = _activityRow(activity, projectId, null);
+        if (row != null) {
+          batch.insert(cachedActivities, row, mode: InsertMode.insertOrReplace);
+        }
+      }
+    });
+  }
+
+  /// Replace the cached work packages of the given floors in one go — the
+  /// `execution-ready/by-node` download. Every node in [nodeIds] is cleared
+  /// first, so a floor the server no longer lists ends up empty; each
+  /// activity in [byNode] is stored under that node (one copy per floor).
+  Future<void> replaceActivitiesForNodes(int projectId, Set<int> nodeIds,
+      Map<int, List<Map<String, dynamic>>> byNode) async {
+    final ids = {...nodeIds, ...byNode.keys}.toList();
+    await transaction(() async {
+      // Chunked: SQLite allows ~999 bound variables per statement.
+      for (var i = 0; i < ids.length; i += 500) {
+        final chunk = ids.sublist(i, i + 500 > ids.length ? ids.length : i + 500);
+        await (delete(cachedActivities)
+              ..where((t) =>
+                  t.projectId.equals(projectId) & t.epsNodeId.isIn(chunk)))
+            .go();
+      }
+      await batch((batch) {
+        byNode.forEach((nodeId, activities) {
+          for (final activity in activities) {
+            final row = _activityRow(activity, projectId, nodeId);
+            if (row != null) {
+              batch.insert(cachedActivities, row,
+                  mode: InsertMode.insertOrReplace);
+            }
+          }
+        });
+      });
+    });
+  }
+
+  /// One cache row. [forceNodeId] pins the floor (by-node download);
+  /// otherwise the node is read from the activity. Returns null when the
+  /// activity has no usable id.
+  CachedActivitiesCompanion? _activityRow(
+      Map<String, dynamic> activity, int projectId, int? forceNodeId) {
     int? readInt(dynamic value) {
       if (value is int) return value;
       if (value is num) return value.toInt();
@@ -282,40 +346,45 @@ class AppDatabase extends _$AppDatabase {
       return null;
     }
 
-    await batch((batch) {
-      for (final activity in activities) {
-        // Resolve the EPS node this activity belongs to, trying several key
-        // names to handle API response variations across versions.
-        final epsNode = activity['epsNode'] ?? activity['eps_node'];
-        final epsNodeId = readInt(activity['epsNodeId']) ??
-            readInt(activity['eps_node_id']) ??
-            readInt(activity['floorId']) ??
-            readInt(activity['floor_id']) ??
-            (epsNode is Map<String, dynamic> ? readInt(epsNode['id']) : null);
+    final id = readInt(activity['id']);
+    if (id == null) return null;
+    // Resolve the EPS node this activity belongs to, trying several key
+    // names to handle API response variations across versions.
+    final epsNode = activity['epsNode'] ?? activity['eps_node'];
+    final epsNodeId = forceNodeId ??
+        readInt(activity['epsNodeId']) ??
+        readInt(activity['eps_node_id']) ??
+        readInt(activity['floorId']) ??
+        readInt(activity['floor_id']) ??
+        (epsNode is Map<String, dynamic> ? readInt(epsNode['id']) : null);
+    final json = forceNodeId == null
+        ? activity
+        : (Map<String, dynamic>.from(activity)..['epsNodeId'] = forceNodeId);
+    double? readDouble(dynamic v) =>
+        v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
 
-        batch.insert(
-          cachedActivities,
-          CachedActivitiesCompanion.insert(
-            id: Value(activity['id'] as int),
-            projectId: projectId,
-            name: activity['name'] as String,
-            epsNodeId: Value(epsNodeId),
-            status: Value(activity['status'] as String?),
-            // Accept both camelCase and snake_case date keys.
-            startDate: Value(activity['startDate'] as String? ??
-                activity['start_date'] as String?),
-            endDate: Value(activity['endDate'] as String? ??
-                activity['end_date'] as String?),
-            // Coerce progress to double; default to 0.0 if absent.
-            progress: Value((activity['actualProgress'] as num?)?.toDouble() ??
-                (activity['actual_progress'] as num?)?.toDouble() ??
-                0.0),
-            rawData: jsonEncode(activity),
-          ),
-          mode: InsertMode.insertOrReplace,
-        );
-      }
-    });
+    return CachedActivitiesCompanion.insert(
+      id: id,
+      projectId: projectId,
+      // execution-ready sends `activityName`; older endpoints sent `name`.
+      name: (activity['name'] ?? activity['activityName'] ?? '').toString(),
+      epsNodeId: Value(epsNodeId ?? 0),
+      status: Value(activity['status']?.toString()),
+      // Accept both camelCase and snake_case date keys.
+      startDate: Value((activity['startDate'] ??
+              activity['start_date'] ??
+              activity['startDateActual'])
+          ?.toString()),
+      endDate: Value((activity['endDate'] ??
+              activity['end_date'] ??
+              activity['finishDateActual'])
+          ?.toString()),
+      progress: Value(readDouble(activity['actualProgress']) ??
+          readDouble(activity['actual_progress']) ??
+          readDouble(activity['percentComplete']) ??
+          0.0),
+      rawData: jsonEncode(json),
+    );
   }
 
   // ==================== BOQ CACHE QUERIES ====================
@@ -886,7 +955,11 @@ class CachedProjects extends Table {
 class CachedActivities extends Table {
   IntColumn get id => integer()();
   IntColumn get projectId => integer()();
-  IntColumn get epsNodeId => integer().nullable()();
+
+  /// Leaf EPS node (floor/zone) this copy belongs to; 0 = unknown. Part of
+  /// the key: one activity can sit under several floors with different
+  /// plans (see `execution-ready/by-node`).
+  IntColumn get epsNodeId => integer().withDefault(const Constant(0))();
   TextColumn get name => text()();
   TextColumn get status => text().nullable()();
   TextColumn get startDate => text().nullable()();
@@ -896,7 +969,7 @@ class CachedActivities extends Table {
   DateTimeColumn get cachedAt => dateTime().withDefault(currentDateAndTime)();
 
   @override
-  Set<Column> get primaryKey => {id};
+  Set<Column> get primaryKey => {id, projectId, epsNodeId};
 }
 
 /// Cached BOQ items for offline viewing.

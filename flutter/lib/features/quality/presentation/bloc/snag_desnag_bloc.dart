@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart' show SyncQueueData;
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 import 'package:setu_mobile/core/sync/sync_service.dart';
@@ -419,10 +420,15 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
   ) async {
     emit(const SnagDesnagLoading());
     try {
-      final results = await Future.wait([
-        _api.getSnagProcessSteps(event.projectId),
-        _api.getSnagUnits(event.projectId),
-      ]);
+      final results = await NetworkPatience.race(
+        Future.wait([
+          _api.getSnagProcessSteps(event.projectId),
+          _api.getSnagUnits(event.projectId),
+        ]),
+        // Slow network: show the saved unit board after 10 s.
+        hasOffline: () async =>
+            await (await SnagOfflineCache.create()).readOverview(event.projectId) != null,
+      );
       final rawSteps = results[0];
       final rawUnits = results[1];
       final processSteps = rawSteps
@@ -487,7 +493,11 @@ class SnagDesnagBloc extends Bloc<SnagDesnagEvent, SnagDesnagState> {
     }
 
     try {
-      final data = await _api.getSnagListDetail(event.projectId, event.snagListId!);
+      final data = await NetworkPatience.race(
+        _api.getSnagListDetail(event.projectId, event.snagListId!),
+        hasOffline: () async =>
+            (await SnagOfflineCache.create()).hasListDetail(event.snagListId!),
+      );
       final list = await _withPendingQueue(SnagList.fromJson(data));
       _currentList = list;
       emit(SnagUnitDetailLoaded(list));

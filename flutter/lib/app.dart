@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/shared/widgets/network_health_banner.dart';
 import 'package:setu_mobile/core/config/app_flavor.dart';
 import 'package:setu_mobile/core/diagnostics/crash_report_prompt.dart';
 import 'package:setu_mobile/core/config/server_config_service.dart';
@@ -553,6 +554,9 @@ class _SETUMobileAppState extends State<SETUMobileApp> with WidgetsBindingObserv
             theme: AppTheme.lightTheme,
             darkTheme: AppTheme.darkTheme,
             themeMode: ThemeMode.system, // Respects the device's dark/light preference
+            // "Network is slow" / "showing offline data" strip on every screen.
+            builder: (context, child) =>
+                NetworkHealthBanner(child: child ?? const SizedBox.shrink()),
             home: _buildHome(authState),
           );
         },

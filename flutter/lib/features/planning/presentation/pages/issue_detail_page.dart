@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/features/planning/data/models/planning_models.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/issue_tracker_bloc.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 class IssueDetailPage extends StatefulWidget {
   final Project project;
@@ -40,7 +41,7 @@ class _IssueDetailPageState extends State<IssueDetailPage> {
           }
         },
         builder: (ctx, state) {
-          if (state is IssueTrackerLoading) return const Center(child: CircularProgressIndicator());
+          if (state is IssueTrackerLoading) return const LoadingView();
           final issue = state is IssueDetailLoaded ? state.issue : widget.issue;
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16),

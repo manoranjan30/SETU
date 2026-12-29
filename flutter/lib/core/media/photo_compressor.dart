@@ -27,7 +27,7 @@ class PhotoCompressor {
   ///   < 2 MB source  → quality 85
   ///
   /// Output is always JPEG, max 1280 × 1280 (aspect ratio preserved, no upscale).
-  static Future<String> compress(String sourcePath) async {
+  static Future<String> compress(String sourcePath, {int maxPx = 1280}) async {
     final sourceFile = File(sourcePath);
     final sourceSize = await sourceFile.length();
 
@@ -46,8 +46,8 @@ class PhotoCompressor {
     final result = await FlutterImageCompress.compressAndGetFile(
       sourcePath,
       targetPath,
-      minWidth: 1280,
-      minHeight: 1280,
+      minWidth: maxPx,
+      minHeight: maxPx,
       quality: quality,
       keepExif: false,
       format: CompressFormat.jpeg,
@@ -64,8 +64,8 @@ class PhotoCompressor {
         final smaller = await FlutterImageCompress.compressAndGetFile(
           result.path,
           smallerPath,
-          minWidth: 1280,
-          minHeight: 1280,
+          minWidth: maxPx,
+          minHeight: maxPx,
           quality: 60,
           keepExif: false,
           format: CompressFormat.jpeg,
@@ -79,6 +79,52 @@ class PhotoCompressor {
       }
     } catch (_) {}
     return result.path;
+  }
+
+  static const _imageExtensions = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'};
+
+  static bool isImagePath(String path) =>
+      _imageExtensions.contains(p.extension(path).toLowerCase());
+
+  /// Safety net applied by the API client to every photo upload: returns a
+  /// compressed temp copy of [path], or null when it is not an image or is
+  /// already a small JPEG (most screens compress before uploading; this
+  /// catches the ones that don't, e.g. gallery picks and documents).
+  /// The caller deletes the returned file after the upload.
+  static Future<String?> shrinkForUpload(String path, {int maxPx = 1280}) async {
+    if (!isImagePath(path)) return null;
+    final size = await File(path).length();
+    final ext = p.extension(path).toLowerCase();
+    if (size <= _targetMaxBytes && (ext == '.jpg' || ext == '.jpeg')) return null;
+    final out = await compress(path, maxPx: maxPx);
+    if (out == path) return null;
+    if (await File(out).length() >= size && (ext == '.jpg' || ext == '.jpeg')) {
+      await deleteTempFile(out);
+      return null;
+    }
+    return out;
+  }
+
+  /// Photos downloaded for offline use above this size are re-compressed
+  /// on the phone to save storage.
+  static const offlineShrinkAboveBytes = 300 * 1024;
+
+  /// JPEG bytes of a smaller copy of a downloaded photo ([path]), or null
+  /// when it is already small or compression would not help. 1600 px keeps
+  /// site evidence clear when zoomed on a phone.
+  static Future<List<int>?> shrinkDownloaded(String path) async {
+    final size = await File(path).length();
+    if (size <= offlineShrinkAboveBytes) return null;
+    final out = await FlutterImageCompress.compressWithFile(
+      path,
+      minWidth: 1600,
+      minHeight: 1600,
+      quality: 72,
+      keepExif: false,
+      format: CompressFormat.jpeg,
+    );
+    if (out == null || out.length > size * 0.85) return null;
+    return out;
   }
 
   /// Silently delete a temp file after upload. Never throws.

@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/features/labor/data/models/labor_models.dart';
 import 'package:setu_mobile/features/labor/presentation/bloc/labor_bloc.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 /// Daily labor headcount register for a project.
 /// Shows one row per labor category. User enters count + optional contractor.
@@ -174,7 +175,7 @@ class _LaborPresencePageState extends State<LaborPresencePage> {
   Widget _buildBody(BuildContext context, LaborState state) {
     // Full-page spinner on initial load
     if (state is LaborLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const LoadingView();
     }
     // Full-page error with retry button
     if (state is LaborError) {

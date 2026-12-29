@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/shared/widgets/loading_view.dart';
 
 // ─────────────────────────────────────── Cubit ──────────────────────────────
 // The approvals feature is self-contained in this file — it owns its own
@@ -193,7 +194,7 @@ class _ProgressApprovalsView extends StatelessWidget {
         builder: (context, state) {
           // Full-page spinner on initial load
           if (state is _ApprovalsLoading) {
-            return const Center(child: CircularProgressIndicator());
+            return const LoadingView();
           }
           // Full-page error with retry
           if (state is _ApprovalsError) {
