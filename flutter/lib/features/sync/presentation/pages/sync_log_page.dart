@@ -24,6 +24,9 @@ class _SyncItem {
   final SyncStatusEntry status;
   final String? errorMessage;
 
+  /// Automatic tries used so far (out of [SyncService.maxRetryAttempts]).
+  final int retryCount;
+
   /// Raw refs for actions
   final ProgressEntry? progressEntry;
   final DailyLog? dailyLog;
@@ -37,6 +40,7 @@ class _SyncItem {
     required this.createdAt,
     required this.status,
     this.errorMessage,
+    this.retryCount = 0,
     this.progressEntry,
     this.dailyLog,
   });
@@ -50,7 +54,24 @@ class _SyncItem {
 
   bool get isRetryable =>
       status == SyncStatusEntry.error || status == SyncStatusEntry.failed;
+
+  /// "Try 3 of 10 — retrying automatically" / "Automatic retries stopped".
+  String? get retryNote {
+    const max = SyncService.maxRetryAttempts;
+    if (status == SyncStatusEntry.error) {
+      return retryCount >= max
+          ? 'Tried $max times automatically — tap Retry to try again'
+          : 'Not retried automatically — fix if needed, then tap Retry';
+    }
+    if (status == SyncStatusEntry.failed && retryCount > 0) {
+      return 'Try $retryCount of $max failed — retrying automatically';
+    }
+    return null;
+  }
 }
+
+String? _friendly(String? raw) =>
+    raw == null || raw.trim().isEmpty ? null : SyncService.friendlyStoredError(raw);
 
 SyncStatusEntry _statusFromInt(int value) {
   switch (value) {
@@ -166,7 +187,8 @@ class _SyncLogPageState extends State<SyncLogPage> {
           subtitle: '${e.quantity.toStringAsFixed(1)} units',
           createdAt: e.createdAt,
           status: _statusFromInt(e.syncStatus),
-          errorMessage: e.syncError,
+          errorMessage: _friendly(e.syncError),
+          retryCount: e.retryCount,
           progressEntry: e,
         ));
       }
@@ -191,7 +213,8 @@ class _SyncLogPageState extends State<SyncLogPage> {
           subtitle: '${l.actualQty.toStringAsFixed(1)} units · ${l.logDate}',
           createdAt: l.createdAt,
           status: _statusFromInt(l.syncStatus),
-          errorMessage: l.syncError,
+          errorMessage: _friendly(l.syncError),
+          retryCount: l.retryCount,
           dailyLog: l,
         ));
       }
@@ -204,19 +227,29 @@ class _SyncLogPageState extends State<SyncLogPage> {
           ..orderBy([(t) => drift.OrderingTerm.desc(t.createdAt)]);
         if (_filter == 'error') {
           // Show only queue items that have a lastError recorded
-          queueQuery.where((t) => t.lastError.isNotNull());
+          queueQuery.where((t) =>
+              t.lastError.isNotNull() |
+              t.retryCount.isBiggerOrEqualValue(SyncService.maxRetryAttempts));
         }
         final queueItems = await queueQuery.get();
         for (final q in queueItems) {
           final hasError = q.lastError != null && q.lastError!.isNotEmpty;
+          // Stopped = automatic tries used up; otherwise it is still being
+          // retried in the background.
+          final stopped = q.retryCount >= SyncService.maxRetryAttempts;
           all.add(_SyncItem(
             type: _SyncItemType.queue,
             id: q.id,
             title: _entityTypeLabel(q.entityType),
-            subtitle: 'ID #${q.entityId}${q.retryCount > 0 ? ' · ${q.retryCount} retries' : ''}',
+            subtitle: 'ID #${q.entityId}',
             createdAt: q.createdAt,
-            status: hasError ? SyncStatusEntry.error : SyncStatusEntry.pending,
-            errorMessage: q.lastError,
+            status: stopped
+                ? SyncStatusEntry.error
+                : hasError
+                    ? SyncStatusEntry.failed
+                    : SyncStatusEntry.pending,
+            errorMessage: _friendly(q.lastError),
+            retryCount: q.retryCount,
           ));
         }
       }
@@ -531,6 +564,21 @@ class _SyncLogPageState extends State<SyncLogPage> {
                       ),
                     ),
                   ],
+                  if (item.retryNote != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      item.retryNote!,
+                      style: TextStyle(
+                        color: item.status == SyncStatusEntry.error
+                            ? AppColors.error
+                            : AppColors.textSecondary,
+                        fontSize: 11,
+                        fontWeight: item.status == SyncStatusEntry.error
+                            ? FontWeight.w600
+                            : FontWeight.normal,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -556,32 +604,82 @@ class _SyncLogPageState extends State<SyncLogPage> {
   }
 
   void _syncNow(ConnectivitySyncService syncService) async {
-    final result = await syncService.syncNow();
+    // "Retry All" also restarts items whose automatic tries ran out.
+    final result = syncService.errorCount > 0
+        ? await syncService.retryAllNow()
+        : await syncService.syncNow();
     await _loadItems();
     if (!mounted) return;
     // Report what actually happened rather than a blanket "completed".
     final left = syncService.pendingCount;
-    final msg = result.error != null && !result.success
-        ? (left > 0
-            ? '$left item${left == 1 ? '' : 's'} still waiting — ${result.error}'
-            : result.error!)
-        : left > 0
-            ? 'Synced what was possible — $left item${left == 1 ? '' : 's'} still pending'
-            : 'All items synced';
+    final failed = syncService.errorCount;
+    String msg;
+    bool bad = false;
+    if (result.error != null && !result.success && result.totalSynced == 0) {
+      msg = left > 0
+          ? 'Could not sync $left item${left == 1 ? '' : 's'} — ${result.error}'
+          : result.error!;
+      bad = true;
+    } else if (failed > 0 || left > 0) {
+      final why = await sl<SyncService>().latestErrorMessage();
+      final n = failed > 0 ? failed : left;
+      msg = '${result.totalSynced > 0 ? 'Sent ${result.totalSynced}. ' : ''}'
+          '$n item${n == 1 ? '' : 's'} could not be sent'
+          '${why != null ? ' — $why' : ''}';
+      bad = true;
+    } else {
+      msg = 'All items synced';
+    }
+    if (!mounted) return;
+    _showResult(msg, bad: bad);
+  }
+
+  void _showResult(String msg, {required bool bad}) {
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(msg)));
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(msg),
+        backgroundColor: bad ? AppColors.error : null,
+        duration: Duration(seconds: bad ? 6 : 3),
+      ));
   }
 
   void _retryItem(_SyncItem item) async {
     final syncService = sl<SyncService>();
-    if (item.type == _SyncItemType.progress) {
-      await syncService.retryErrorItem(item.id);
-    } else if (item.type == _SyncItemType.dailyLog) {
-      await syncService.retryErrorItem(item.id, isDailyLog: true);
-    } else {
-      await syncService.retryQueueItem(item.id);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+          content: Text('Retrying…'), duration: Duration(seconds: 2)));
+    try {
+      if (item.type == _SyncItemType.progress) {
+        await syncService.retryErrorItem(item.id);
+      } else if (item.type == _SyncItemType.dailyLog) {
+        await syncService.retryErrorItem(item.id, isDailyLog: true);
+      } else {
+        await syncService.retryQueueItem(item.id);
+      }
+    } catch (e) {
+      if (mounted) _showResult(SyncService.friendlyError(e), bad: true);
+      await _loadItems();
+      return;
     }
-    _loadItems();
+    await _loadItems();
+    if (!mounted) return;
+    // Tell the user how it went for this item.
+    final now = _items
+        .where((i) => i.type == item.type && i.id == item.id)
+        .firstOrNull;
+    if (now == null || now.status == SyncStatusEntry.synced) {
+      _showResult('Sent successfully', bad: false);
+    } else if (now.errorMessage != null &&
+        (now.status == SyncStatusEntry.error ||
+            now.status == SyncStatusEntry.failed)) {
+      _showResult('Still not sent — ${now.errorMessage}', bad: true);
+    } else {
+      _showResult(
+          'Not sent yet — no connection to the server. It will be sent automatically when the signal is back.',
+          bad: true);
+    }
   }
 
   void _confirmDelete(_SyncItem item) {

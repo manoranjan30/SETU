@@ -47,6 +47,7 @@ class _SnagStatusUnitsPageState extends State<SnagStatusUnitsPage> {
     }
     final blockNames = blocks.keys.toList()..sort(naturalCompare);
     final expandAll = blockNames.length <= 2;
+    final towerCount = blocks.values.fold<int>(0, (a, t) => a + t.length);
 
     return Scaffold(
       appBar: AppBar(
@@ -76,40 +77,89 @@ class _SnagStatusUnitsPageState extends State<SnagStatusUnitsPage> {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: ExpansionTile(
+                        // Keys keep each block/tower open or closed across
+                        // a pull-to-refresh or coming back from a flat.
+                        key: PageStorageKey('snag-block-$block'),
                         initiallyExpanded: expandAll,
                         leading: Icon(Icons.apartment_outlined, color: widget.color),
                         title: Text(block.isEmpty ? 'Towers' : block,
                             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                         subtitle: Text(_countLabel(blocks[block]!),
                             style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-                        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                        childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
                         expandedCrossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          for (final tower in (blocks[block]!.keys.toList()..sort(naturalCompare))) ...[
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4, bottom: 8),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.location_city_outlined, size: 16, color: Colors.indigo.shade400),
-                                  const SizedBox(width: 6),
-                                  Text(tower,
-                                      style: TextStyle(
-                                          fontSize: 13, fontWeight: FontWeight.w700, color: Colors.indigo.shade700)),
-                                ],
-                              ),
-                            ),
-                            ...snagFloorGridRows(
-                              units: blocks[block]![tower]!,
-                              look: snagOverallLook,
-                              onOpen: _openUnit,
-                            ),
-                          ],
+                          for (final tower in (blocks[block]!.keys.toList()..sort(naturalCompare)))
+                            _towerTile(block, tower, blocks[block]![tower]!,
+                                expand: towerCount <= 2),
                         ],
                       ),
                     ),
                 ],
               ),
             ),
+    );
+  }
+
+  /// One tower, collapsible on its own: header shows flats/floors and a
+  /// colour summary of the flats' status, so towers can be compared
+  /// without opening them.
+  Widget _towerTile(String block, String tower, List<SnagUnitSummary> units,
+      {required bool expand}) {
+    final floors = units.map((u) => u.floorId).toSet().length;
+    final byStatus = <String, (Color, int)>{};
+    for (final u in units) {
+      final look = snagOverallLook(u);
+      final prev = byStatus[look.status];
+      byStatus[look.status] = (look.color, (prev?.$2 ?? 0) + 1);
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: Colors.indigo.shade50.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.indigo.shade100),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey('snag-tower-$block-$tower'),
+        initiallyExpanded: expand,
+        dense: true,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 10),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        leading: Icon(Icons.location_city_outlined, size: 20, color: Colors.indigo.shade400),
+        title: Text(tower,
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.indigo.shade700)),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('${units.length} ${units.length == 1 ? 'flat' : 'flats'} · $floors ${floors == 1 ? 'floor' : 'floors'}',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+              for (final e in byStatus.entries)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: e.value.$1.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text('${e.key} ${e.value.$2}',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: e.value.$1)),
+                ),
+            ],
+          ),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SnagStatusLegend(looks: units.map(snagOverallLook).toList()),
+          ...snagFloorGridRows(units: units, look: snagOverallLook, onOpen: _openUnit),
+        ],
+      ),
     );
   }
 

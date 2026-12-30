@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:setu_mobile/core/usage/module_usage.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/auth/token_manager.dart';
 import 'package:setu_mobile/features/auth/data/models/user_model.dart';
@@ -252,6 +253,8 @@ class AuthService {
   Future<void> logout() async {
     // Explicit logout also forgets "keep me logged in" and the saved login.
     await _tokenManager.clearTokens(includeSavedLogin: true);
+    // Home "Quick access" tiles are personal — the next user starts fresh.
+    await ModuleUsage.instance.clear();
   }
 
   /// Username to prefill on the login screen.

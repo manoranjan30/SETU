@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/core/usage/module_usage.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/issue_tracker_bloc.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/micro_schedule_bloc.dart';
 import 'package:setu_mobile/features/planning/presentation/bloc/planning_phase2_bloc.dart';
@@ -23,7 +24,15 @@ class PlanningHubPage extends StatelessWidget {
   const PlanningHubPage({super.key, required this.project});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ModuleHubScope(
+        hub: 'planning',
+        projectId: project.id,
+        projectName: project.name,
+        // Builder: the tiles must sit below the scope to find it.
+        child: Builder(builder: _buildHub),
+      );
+
+  Widget _buildHub(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
       backgroundColor: theme.colorScheme.surfaceContainerLow,
@@ -178,7 +187,7 @@ class _HubTile extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
-        onTap: onTap,
+        onTap: ModuleHubScope.tile(context, title: title, color: color, onTap: onTap),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

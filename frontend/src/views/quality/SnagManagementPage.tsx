@@ -47,6 +47,7 @@ import { PermissionCode } from "../../config/permissions";
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import "./quality-clean.css";
+import "./snag-workspace.css";
 import {
   snagService,
   type SnagAnalytics,
@@ -297,56 +298,6 @@ function getStepUnitStatusLabel(
       return "Ready for Customer Inspection";
     default:
       return "Unknown";
-  }
-}
-
-function getCompactStepUnitStatusLabel(
-  status: StepUnitStatus,
-  selectedRound: number,
-  levelOrder?: number | null,
-  totalLevels?: number,
-) {
-  switch (status) {
-    case "ready_for_snag":
-      return totalLevels && totalLevels > 1
-        ? `Ready L${levelOrder || 1}`
-        : `Ready S${selectedRound}`;
-    case "snagging":
-      return `Snag ${selectedRound}`;
-    case "desnagging":
-      return `De-snag ${selectedRound}`;
-    case "released":
-      return "Ready request";
-    case "completed":
-      return "Complete";
-    case "handover_ready":
-      return "Customer ready";
-    case "locked":
-      return "Locked";
-    case "unready":
-    default:
-      return "Not ready";
-  }
-}
-
-function getStepUnitCardClass(status: StepUnitStatus) {
-  switch (status) {
-    case "ready_for_snag":
-      return "border-primary/25 bg-primary-muted/20 hover:border-primary";
-    case "snagging":
-      return "border-error/25 bg-error-muted/20 hover:border-error";
-    case "desnagging":
-      return "border-info/25 bg-info-muted/20 hover:border-info";
-    case "released":
-      return "border-warning/30 bg-warning-muted/25 hover:border-warning";
-    case "completed":
-    case "handover_ready":
-      return "border-success/25 bg-success-muted/25 hover:border-success";
-    case "locked":
-      return "border-border-subtle bg-surface-sunken text-text-muted";
-    case "unready":
-    default:
-      return "border-border-default bg-surface-card hover:border-primary";
   }
 }
 
@@ -1876,17 +1827,14 @@ export default function SnagManagementPage() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-default bg-surface-card px-5 py-4">
+    <div className="snag-workspace space-y-5">
+      <div className="snag-nav flex flex-wrap items-center justify-between gap-3 border-b border-border-default">
         <div>
           <h2 className="text-xl font-semibold text-text-primary">
             Snag / De-snag
           </h2>
-          <p className="text-sm text-text-muted">
-            Analyse project snag health separately from unit-level execution.
-          </p>
         </div>
-        <div className="flex flex-wrap gap-2 rounded-2xl border border-border-default bg-surface-base p-1">
+        <div className="flex flex-wrap gap-2">
           {[
             ["dashboard", "Analysis"],
             ["workflow", "Unit Workflow"],
@@ -1895,6 +1843,7 @@ export default function SnagManagementPage() {
             <button
               key={key}
               onClick={() => setActiveView(key as SnagView)}
+              aria-pressed={activeView === key}
               className={`rounded-xl px-3 py-2 text-sm font-semibold ${
                 activeView === key
                   ? "bg-primary text-on-primary"
@@ -1917,7 +1866,7 @@ export default function SnagManagementPage() {
       )}
 
       {activeView === "workflow" && (
-        <div className={cleanExplorer ? "quality-clean snag-clean space-y-5" : "space-y-5"}>
+        <div className={`snag-clean space-y-5${cleanExplorer ? " quality-clean" : ""}`}>
           <section className="snag-clean-section rounded-2xl border border-border-default bg-surface-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -2124,7 +2073,7 @@ export default function SnagManagementPage() {
                   {hasSearchTerm ? "No units match the current search." : "No units are configured for this floor."}
                 </div>
               ) : (
-                <div className={cleanExplorer ? "snag-unit-list" : "grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3"}>
+                <div className="snag-unit-list">
                   {workflowUnits.map((unit) => {
                     const stepStatus = getStepUnitStatus(
                       unit,
@@ -2138,10 +2087,8 @@ export default function SnagManagementPage() {
                         key={unit.qualityUnitId}
                         onClick={() => void openUnit(unit, selectedWorkflowRound)}
                         disabled={!canOpenStep}
-                        className={cleanExplorer ? "snag-unit-row" : `group min-h-[178px] rounded-2xl border p-4 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${getStepUnitCardClass(stepStatus)}`}
+                        className="snag-unit-row"
                       >
-                        {cleanExplorer ? (
-                          <>
                             <span className="snag-unit-identity">
                               <strong>{unit.unitLabel}</strong>
                               <span>{getSnagCycleLabel(selectedWorkflowRound)} · {unit.roomCount} rooms</span>
@@ -2150,46 +2097,10 @@ export default function SnagManagementPage() {
                               {getStepUnitStatusLabel(stepStatus, selectedWorkflowRound)}
                             </span>
                             <span className="snag-unit-count">{unit.commonChecklistCount} configured</span>
-                            {canOpenStep && <ChevronRight className="snag-unit-arrow h-4 w-4" aria-hidden="true" />}
-                          </>
-                        ) : (
-                        <>
-                        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate text-lg font-semibold text-text-primary">{unit.unitLabel}</div>
-                            <div className="mt-1 truncate text-xs text-text-muted">
-                              {getSnagCycleLabel(selectedWorkflowRound)} | {unit.roomCount} rooms
-                            </div>
-                          </div>
-                          <span className={`max-w-[8.5rem] rounded-full border px-2.5 py-1 text-center text-[10px] font-semibold leading-tight ${statusBadgeClass(stepStatus)}`}>
-                            {getCompactStepUnitStatusLabel(
-                              stepStatus,
-                              selectedWorkflowRound,
-                            )}
-                          </span>
-                        </div>
-                        <div className="mt-3 min-h-[2.5rem] text-sm font-medium leading-5 text-text-primary">
-                          {getStepUnitStatusLabel(
-                            stepStatus,
-                            selectedWorkflowRound,
-                          )}
-                        </div>
-                        <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
-                          <UnitCardMetric label="Points" value={unit.commonChecklistCount} />
-                          <UnitCardMetric label="Step" value={selectedWorkflowRound} />
-                          <UnitCardMetric
-                            label="Action"
-                            value={
-                              stepStatus === "released"
-                                ? "Ready"
-                                : canOpenStep
-                                  ? "Open"
-                                  : "Locked"
-                            }
-                          />
-                        </div>
-                        </>
-                        )}
+                            <span className="snag-unit-action">
+                              {canOpenStep ? "Open" : "Locked"}
+                              {canOpenStep && <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+                            </span>
                       </button>
                     );
                   })}
@@ -2290,7 +2201,7 @@ export default function SnagManagementPage() {
       {unitModalOpen && (
         <div className="fixed inset-0 z-[1000] bg-surface-base/80 backdrop-blur-sm">
           <div className="flex h-full items-center justify-center p-4">
-            <div className="flex h-[94vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-[28px] border border-border-default bg-surface-card shadow-2xl">
+            <div className="snag-detail flex h-[94vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-[28px] border border-border-default bg-surface-card shadow-2xl">
               <div className="flex items-start justify-between gap-4 border-b border-border-subtle px-6 py-5">
                 <div>
                   <div className="flex items-center gap-3">
@@ -2352,6 +2263,7 @@ export default function SnagManagementPage() {
                       setResetRoundReason("");
                       setDeleteItemDialog(null);
                     }}
+                    aria-label="Close unit"
                     className="inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-border-default text-text-secondary hover:bg-surface-base"
                   >
                     <X className="h-5 w-5" />
@@ -2429,7 +2341,7 @@ export default function SnagManagementPage() {
                     </div>
                   </div>
 
-                  <div className="grid flex-1 gap-5 overflow-hidden p-6 xl:grid-cols-[360px_minmax(0,1fr)]">
+                  <div className="snag-detail-body grid flex-1 gap-5 overflow-hidden p-6 xl:grid-cols-[360px_minmax(0,1fr)]">
                     <div className="space-y-4 overflow-y-auto pr-1">
                       <SectionCard
                         title={`${currentCycleLabel} Status`}

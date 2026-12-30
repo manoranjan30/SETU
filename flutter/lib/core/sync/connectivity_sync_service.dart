@@ -243,8 +243,12 @@ class ConnectivitySyncService extends ChangeNotifier {
       _pendingCount = await _syncService.getPendingSyncCount();
       _errorCount = await _syncService.getErrorSyncCount();
 
-      if (result.hasFailures) {
-        _lastError = '${result.totalFailed} items failed to sync';
+      if (result.hasFailures || _errorCount > 0) {
+        // Say why, not just how many.
+        final why = await _syncService.latestErrorMessage();
+        final n = result.hasFailures ? result.totalFailed : _errorCount;
+        _lastError =
+            '$n item${n == 1 ? '' : 's'} could not be sent${why != null ? ' — $why' : ''}';
       } else {
         _lastError = null;
       }
@@ -253,10 +257,10 @@ class ConnectivitySyncService extends ChangeNotifier {
           'Sync completed. Synced: ${result.totalSynced}, Failed: ${result.totalFailed}');
       return result;
     } catch (e) {
-      _lastError = e.toString();
+      _lastError = SyncService.friendlyError(e);
       _logger.e('Sync failed', error: e);
       final result = SyncResult();
-      result.error = e.toString();
+      result.error = _lastError;
       return result;
     } finally {
       _isSyncing = false;
@@ -278,6 +282,20 @@ class ConnectivitySyncService extends ChangeNotifier {
     if (_pendingCount == 0) return;
     _logger.i('Retry: $_pendingCount pending item(s) waiting — attempting sync');
     await syncNow();
+  }
+
+  /// "Retry All": items whose 10 automatic tries ran out (or that the
+  /// server rejected) get a fresh set of tries, then everything is sent now.
+  Future<SyncResult> retryAllNow() async {
+    if (_isSyncing) return syncNow();
+    try {
+      await _syncService.resetStoppedItems();
+    } catch (e) {
+      _logger.e('Could not reset stopped sync items', error: e);
+    }
+    final result = await syncNow();
+    await refreshCounts();
+    return result;
   }
 
   Future<void> retryFailed() async {

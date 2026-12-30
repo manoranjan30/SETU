@@ -44,9 +44,11 @@ class SnagUnitExplorerPage extends StatefulWidget {
 enum _Level { block, tower, floorGrid }
 
 class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
-  late int? _selectedStepSerial = widget.processSteps.isEmpty
-      ? null
-      : (widget.processSteps.map((s) => s.workflowSerialNo).toList()..sort()).first;
+  /// 0 = "Current status": each flat's real round and status (default —
+  /// a flat ready for Snag 3 says so). A step number shows the flats
+  /// relative to that step instead.
+  static const _current = 0;
+  int? _selectedStepSerial = _current;
   int? _selectedBlockId;
   String? _selectedBlockLabel;
   int? _selectedTowerId;
@@ -150,30 +152,39 @@ class _SnagUnitExplorerPageState extends State<SnagUnitExplorerPage> {
         if (scoped.isEmpty) {
           return const Center(child: Text('No units in this tower.', style: TextStyle(color: Colors.grey)));
         }
+        SnagTileLook look(SnagUnitSummary u) {
+          if (selectedStep == _current) return snagOverallLook(u);
+          final status = computeSnagStepUnitStatus(u, selectedStep);
+          // A flat that moved past this step: also say where it is now.
+          final label = status == SnagStepUnitStatus.stepCompleted
+              ? 'Snag $selectedStep done · ${snagOverallLook(u).status}'
+              : status.label(selectedStep);
+          return (status: label, color: _statusColor(status), enabled: !status.isLocked);
+        }
         return ListView(
           padding: const EdgeInsets.all(12),
-          children: snagFloorGridRows(
-            units: scoped,
-            look: (u) {
-              final status = computeSnagStepUnitStatus(u, selectedStep);
-              return (status: status.label(selectedStep), color: _statusColor(status), enabled: !status.isLocked);
-            },
-            onOpen: (u) => _openUnit(context, u),
-          ),
+          children: [
+            SnagStatusLegend(looks: scoped.map(look).toList()),
+            ...snagFloorGridRows(
+              units: scoped,
+              look: look,
+              onOpen: (u) => _openUnit(context, u),
+            ),
+          ],
         );
     }
   }
 
   static Color _statusColor(SnagStepUnitStatus status) => switch (status) {
-    SnagStepUnitStatus.notReady => Colors.grey.shade600,
-    SnagStepUnitStatus.locked => const Color(0xFF9CA3AF),
-    SnagStepUnitStatus.readyForStep => Colors.purple,
-    SnagStepUnitStatus.open => Colors.deepOrange,
-    SnagStepUnitStatus.desnagActive => Colors.blue,
-    SnagStepUnitStatus.closedNextPending => Colors.teal,
-    SnagStepUnitStatus.readyRequestPending => Colors.amber.shade800,
-    SnagStepUnitStatus.stepCompleted => Colors.green,
-    SnagStepUnitStatus.customerInspectionReady => const Color(0xFF15803D),
+    SnagStepUnitStatus.notReady => SnagStatusColors.notStarted,
+    SnagStepUnitStatus.locked => SnagStatusColors.locked,
+    SnagStepUnitStatus.readyForStep => SnagStatusColors.ready,
+    SnagStepUnitStatus.open => SnagStatusColors.snagOpen,
+    SnagStepUnitStatus.desnagActive => SnagStatusColors.desnag,
+    SnagStepUnitStatus.closedNextPending => SnagStatusColors.roundClosed,
+    SnagStepUnitStatus.readyRequestPending => SnagStatusColors.waiting,
+    SnagStepUnitStatus.stepCompleted => SnagStatusColors.stepDone,
+    SnagStepUnitStatus.customerInspectionReady => SnagStatusColors.customerReady,
   };
 
   Future<void> _openUnit(BuildContext context, SnagUnitSummary unit) async {
@@ -235,14 +246,45 @@ class _StepFilterBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (steps.isEmpty) return const SizedBox.shrink();
     final sorted = [...steps]..sort((a, b) => a.workflowSerialNo.compareTo(b.workflowSerialNo));
+    final theme = Theme.of(context);
+    final currentSelected = selectedSerial == 0;
     return SizedBox(
-      height: 56,
+      height: 62,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         children: [
+          // Real status of every flat (default view).
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: InkWell(
+              onTap: () => onSelected(0),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: currentSelected ? theme.colorScheme.primary.withValues(alpha: 0.1) : Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: currentSelected ? theme.colorScheme.primary : Colors.grey.shade300),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Current status',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: currentSelected ? theme.colorScheme.primary : Colors.grey.shade800)),
+                    const SizedBox(height: 2),
+                    Text('${units.length} flats · actual round',
+                        style: TextStyle(fontSize: 9, color: Colors.grey.shade600)),
+                  ],
+                ),
+              ),
+            ),
+          ),
           for (final s in sorted)
             Padding(
               padding: const EdgeInsets.only(right: 8),

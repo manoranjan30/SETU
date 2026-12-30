@@ -360,25 +360,47 @@ function ProgressLogs({ project, approvals }: { project: number; approvals: bool
 }
 
 function ProgressEntry({ project }: { project: number }) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const tree = useData(`/eps/${project}/tree`);
   const [activity, setActivity] = useState("");
   const [location, setLocation] = useState("");
-  const activities = useData(location ? `/planning/${project}/execution-ready?wbsNodeId=${location}` : null);
+  const [catalog, setCatalog] = useState<{ key: string; nodes: Row[] | null }>();
   const [date, setDate] = useState(asOf);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, refresh] = useState(0);
   const response = useData(activity && location ? `/execution/breakdown/${activity}/${location}` : null, revision);
   const breakdown = response.data as ExecutionBreakdown | undefined;
-  const masterPlans = rows(rows(activities.data).find((row) => String(row.id) === activity)?.plans);
-  const masterMode = !!(response.data || response.error) && !breakdown?.vendorBreakdown?.length && masterPlans.length > 0 && hasPermission("EXECUTION.ENTRY.CREATE");
   const entries = (breakdown?.vendorBreakdown || []).flatMap((vendor) => vendor.boqBreakdown.flatMap((bucket) =>
     bucket.items.map((item) => ({ vendor, bucket, item })).filter(({ item, bucket: b }) => item.balanceQty > 0 && !!b.planId),
   )).filter(({ item }) => hasPermission(item.microActivityId ? "EXECUTION.MICRO.CREATE" : "EXECUTION.ENTRY.CREATE"));
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const nodeRows = (list: Row[]): Row[] => list.flatMap((node) => [node, ...nodeRows(rows(node.children))]);
   const locations = [...new Map(nodeRows(rows(tree.data)).filter((node) => !["COMPANY", "PROJECT"].includes(String(node.type))).map((node) => [node.id, node])).values()];
+  const selectedNode = locations.find(node => String(node.id) === location);
+  const leaf = Boolean(selectedNode && Array.isArray(selectedNode.children) && !selectedNode.children.length);
+  const key = `${user?.id}:${project}:${revision}`;
+  const bulk = catalog?.key === key ? catalog.nodes : undefined;
+  const loadBulk = leaf && bulk === undefined;
+  useEffect(() => {
+    if (!loadBulk) return;
+    const controller = new AbortController();
+    api.get(`/planning/${project}/execution-ready/by-node`, { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setCatalog({ key, nodes: data?.projectId === project && Array.isArray(data.nodes) ? data.nodes : null });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalog({ key, nodes: null });
+      });
+    return () => controller.abort();
+  }, [key, loadBulk, project]);
+  const single = useData(location && (!leaf || bulk === null) ? `/planning/${project}/execution-ready?wbsNodeId=${location}` : null, revision);
+  const activities = leaf && bulk ? {
+    data: bulk.find(node => String(node.epsNodeId) === location)?.activities ?? [],
+    error: undefined,
+  } : single;
+  const masterPlans = rows(rows(activities.data).find((row) => String(row.id) === activity)?.plans);
+  const masterMode = !!(response.data || response.error) && !breakdown?.vendorBreakdown?.length && masterPlans.length > 0 && hasPermission("EXECUTION.ENTRY.CREATE");
   return <form className="mobile-stack" onSubmit={async (event) => {
     event.preventDefault(); if (busy || !activity || !location) return;
     const wanted = masterMode ? masterPlans.flatMap((plan) => {
@@ -405,7 +427,7 @@ function ProgressEntry({ project }: { project: number }) {
     finally { setBusy(false); }
   }}>
     <Select label="Location" value={location} set={(v) => { setLocation(v); setActivity(""); setQuantities({}); }} blank="Select location" options={locations.map((row) => [String(row.id), row.label || row.name || row.data?.name])} />
-    <Select label="Activity" value={activity} set={(v) => { setActivity(v); setQuantities({}); }} blank="Select activity" options={rows(activities.data).map((row) => [String(row.id), `${row.activityCode || ""} ${row.activityName || row.name}`.trim()])} />
+    <Select label="Activity" value={activity} set={(v) => { setActivity(v); setQuantities({}); }} blank={location && !activities.data && !activities.error ? "Loading activities..." : "Select activity"} options={rows(activities.data).map((row) => [String(row.id), `${row.activityCode || ""} ${row.activityName || row.name}`.trim()])} />
     {(tree.error || activities.error) && <p role="alert">{tree.error || activities.error}</p>}
     {activity && location && <Load data={masterMode ? activities : response} empty="No linked work-order quantities available.">{masterMode ? masterPlans.map((plan) => {
       const balance = Number(plan.plannedQuantity || 0) - Number(plan.consumedQty || 0);

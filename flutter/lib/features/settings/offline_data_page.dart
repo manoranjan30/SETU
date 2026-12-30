@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
@@ -69,14 +70,7 @@ class _OfflineDataPageState extends State<OfflineDataPage> {
 
   String _fmt(int bytes) => BackgroundDownloadService.formatBytes(bytes);
 
-  String _ago(DateTime? t) {
-    if (t == null) return 'Never';
-    final diff = DateTime.now().difference(t);
-    if (diff.inMinutes < 1) return 'Just now';
-    if (diff.inHours < 1) return '${diff.inMinutes} min ago';
-    if (diff.inDays < 1) return '${diff.inHours} h ago';
-    return '${diff.inDays} d ago';
-  }
+  String _ago(DateTime? t) => offlineWhen(t);
 
   Future<void> _act(Future<void> Function() action) async {
     if (_busy) return;
@@ -234,7 +228,7 @@ class _OfflineDataPageState extends State<OfflineDataPage> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Last complete download: ${_ago(_lastSync)}',
+                      'Last full download: ${_ago(_lastSync)}',
                       style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurface
                               .withValues(alpha: 0.6)),
@@ -318,8 +312,14 @@ class _OfflineDataPageState extends State<OfflineDataPage> {
                   'Photos are compressed on the phone to save space; they stay clear on screen.',
             ),
             const _InfoRow(
+              icon: Icons.schedule_outlined,
+              text: 'Automatic downloads run outside busy hours (8:30–11 AM and 2–6 PM) and on Wi-Fi, '
+                  'so the server stays fast for everyone. During the day only open snag photos are fetched; '
+                  'the rest follow in the evening. "Download Now" works any time.',
+            ),
+            const _InfoRow(
               icon: Icons.storage_outlined,
-              text: 'Up to 500 MB of project data is stored on your device.',
+              text: 'Up to 500 MB is kept on your phone. When it is full, the oldest photos are removed to make room for the latest — lists and your unsynced work are never removed.',
             ),
             const _InfoRow(
               icon: Icons.wifi_outlined,
@@ -473,7 +473,7 @@ class _ResultCard extends StatelessWidget {
     final (IconData icon, Color color, String title) = switch (status) {
       DownloadStatus.error => (Icons.error_outline, Colors.red.shade700, 'Download failed'),
       DownloadStatus.stopped => (Icons.stop_circle_outlined, Colors.orange.shade800, 'Download stopped'),
-      DownloadStatus.capReached => (Icons.storage, Colors.orange.shade800, 'Storage limit reached'),
+      DownloadStatus.capReached => (Icons.storage, Colors.orange.shade800, 'Storage full'),
       _ when s?.stopped == true => (Icons.stop_circle_outlined, Colors.orange.shade800, 'Last download was stopped'),
       _ when s != null => (Icons.check_circle_outline, Colors.green.shade700, 'Offline data is ready'),
       _ => (Icons.cloud_download_outlined, theme.colorScheme.primary, 'No offline data downloaded yet'),
@@ -482,7 +482,7 @@ class _ResultCard extends StatelessWidget {
       if (status == DownloadStatus.error && p?.errorMessage != null) p!.errorMessage!,
       if (status == DownloadStatus.done && p?.stepLabel != null) p!.stepLabel!,
       if (s != null)
-        'Last run ${ago(s.finishedAt)}: ${BackgroundDownloadService.formatBytes(s.bytes)} new'
+        'Downloaded ${ago(s.finishedAt)} · ${BackgroundDownloadService.formatBytes(s.bytes)} new'
             '${s.photos > 0 ? ' · ${s.photos} photos' : ''}'
             '${s.seconds > 0 ? ' · ${BackgroundDownloadService.formatDuration(Duration(seconds: s.seconds))}' : ''}',
       if (s != null && s.unchanged > 0) '${s.unchanged} unchanged lists were skipped',
@@ -547,4 +547,30 @@ class _InfoRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// When offline data was downloaded: the clock time plus how long ago,
+/// e.g. "Today, 10:52 AM (3 min ago)", "Yesterday, 6:05 PM (16 h ago)",
+/// "28 Dec, 9:10 AM (2 d ago)".
+String offlineWhen(DateTime? t, {DateTime? now}) {
+  if (t == null) return 'Never';
+  now ??= DateTime.now();
+  final diff = now.difference(t);
+  final rel = diff.inMinutes < 1
+      ? 'just now'
+      : diff.inHours < 1
+          ? '${diff.inMinutes} min ago'
+          : diff.inDays < 1
+              ? '${diff.inHours} h ago'
+              : '${diff.inDays} d ago';
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(t.year, t.month, t.day);
+  final days = today.difference(day).inDays;
+  final time = DateFormat('h:mm a').format(t);
+  final date = days == 0
+      ? 'Today'
+      : days == 1
+          ? 'Yesterday'
+          : DateFormat(t.year == now.year ? 'd MMM' : 'd MMM yyyy').format(t);
+  return '$date, $time ($rel)';
 }

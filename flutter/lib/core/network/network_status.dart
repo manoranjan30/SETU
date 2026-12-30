@@ -29,7 +29,31 @@ class NetworkStatus {
   static final NetworkStatus instance = NetworkStatus._();
 
   /// A request still unanswered after this long marks the network slow.
-  static const slowAfter = Duration(seconds: 4);
+  /// (8 s, was 4 s: some screens are simply heavy on the server even on a
+  /// good network, and the strip came up on almost every screen.)
+  static const slowAfter = Duration(seconds: 8);
+
+  /// The slow strip stays up at most this long per slow spell — the
+  /// screen's own spinner keeps showing that it is still loading.
+  static const maxSlowShown = Duration(seconds: 20);
+
+  /// After the user closes the strip it stays away this long.
+  static const snoozeFor = Duration(minutes: 10);
+
+  /// A request older than this is treated as lost (no request in the app
+  /// waits longer: receive timeouts are 15–30 s).
+  static const lostAfter = Duration(seconds: 35);
+
+  static final Object _quietKey = Object();
+
+  /// Runs [body] with its requests not counted as "the screen is waiting"
+  /// — for background work (sync queue upload, delta pulls) that the user
+  /// is not looking at.
+  static Future<T> quiet<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_quietKey: true});
+
+  /// True inside [quiet].
+  static bool get isQuiet => Zone.current[_quietKey] == true;
 
   /// A request answered faster than this counts as "network is fine again".
   static const healthyUnder = Duration(milliseconds: 2500);
@@ -43,6 +67,15 @@ class NetworkStatus {
   int _nextId = 1;
   Timer? _ticker;
   DateTime? _offlineUntil;
+  DateTime? _slowSince;
+  DateTime? _snoozedUntil;
+
+  /// User closed the strip: hide slow-network notices for [snoozeFor].
+  void dismiss() {
+    _snoozedUntil = now().add(snoozeFor);
+    _offlineUntil = null;
+    evaluate();
+  }
 
   /// Clock, overridable in tests.
   @visibleForTesting
@@ -83,19 +116,31 @@ class NetworkStatus {
     final t = now();
     // Safety net: a request that never reported back (cancelled somewhere
     // without an error) must not keep the warning up forever.
-    _inFlight.removeWhere((_, s) => t.difference(s) > const Duration(seconds: 90));
+    _inFlight.removeWhere((_, s) => t.difference(s) > lostAfter);
     if (_inFlight.values.any((s) => t.difference(s) >= slowAfter)) _slow = true;
     // Nothing waiting any more → the warning has done its job.
-    if (_inFlight.isEmpty) _slow = false;
+    if (_inFlight.isEmpty) {
+      _slow = false;
+      _slowSince = null;
+    }
+    if (_slow) _slowSince ??= t;
 
     final offline = _offlineUntil != null && t.isBefore(_offlineUntil!);
     if (!offline) _offlineUntil = null;
 
-    health.value = offline
-        ? NetworkHealth.showingOffline
-        : _slow
-            ? NetworkHealth.slow
-            : NetworkHealth.ok;
+    final snoozed = _snoozedUntil != null && t.isBefore(_snoozedUntil!);
+    if (!snoozed) _snoozedUntil = null;
+    final slowShown = _slow &&
+        _slowSince != null &&
+        t.difference(_slowSince!) < maxSlowShown;
+
+    health.value = snoozed
+        ? NetworkHealth.ok
+        : offline
+            ? NetworkHealth.showingOffline
+            : slowShown
+                ? NetworkHealth.slow
+                : NetworkHealth.ok;
 
     if (_inFlight.isEmpty && _offlineUntil == null) {
       _ticker?.cancel();
@@ -103,11 +148,17 @@ class NetworkStatus {
     }
   }
 
+  /// Clear the slow / showing-offline notice — used when the user flips
+  /// the Offline-mode switch (requests in flight are no longer "slow").
+  void clearNotice() => reset();
+
   @visibleForTesting
   void reset() {
     _inFlight.clear();
     _offlineUntil = null;
     _slow = false;
+    _slowSince = null;
+    _snoozedUntil = null;
     _ticker?.cancel();
     _ticker = null;
     health.value = NetworkHealth.ok;

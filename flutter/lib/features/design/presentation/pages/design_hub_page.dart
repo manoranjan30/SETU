@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:setu_mobile/core/usage/module_usage.dart';
 import 'package:setu_mobile/features/design/presentation/pages/design_register_page.dart';
 
 /// Landing hub for the Design main module. Currently a single tile (Design
@@ -12,7 +13,15 @@ class DesignHubPage extends StatelessWidget {
   const DesignHubPage({super.key, required this.projectId, required this.projectName});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ModuleHubScope(
+        hub: 'design',
+        projectId: projectId,
+        projectName: projectName,
+        // Builder: the tiles must sit below the scope to find it.
+        child: Builder(builder: _buildHub),
+      );
+
+  Widget _buildHub(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
       backgroundColor: theme.colorScheme.surfaceContainerLow,
@@ -60,7 +69,7 @@ class _HubTile extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
-        onTap: onTap,
+        onTap: ModuleHubScope.tile(context, title: title, color: color, onTap: onTap),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

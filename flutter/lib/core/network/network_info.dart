@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:setu_mobile/core/network/offline_mode.dart';
 import 'package:setu_mobile/core/network/server_probe.dart';
 
 /// Thin wrapper around the `connectivity_plus` package that provides
@@ -35,6 +36,8 @@ class NetworkInfo {
   /// **Important:** a `true` result does NOT guarantee the SETU server is
   /// reachable — use [isServerReachable] for that.
   Future<bool> get isConnected async {
+    // User switched to offline mode: behave exactly as "no signal".
+    if (OfflineMode.instance.isOn) return false;
     final result = await _connectivity.checkConnectivity();
     return result != ConnectivityResult.none;
   }

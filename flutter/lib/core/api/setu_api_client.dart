@@ -8,6 +8,7 @@ import 'package:setu_mobile/core/api/api_exceptions.dart';
 import 'package:setu_mobile/core/auth/token_manager.dart';
 import 'package:setu_mobile/core/media/photo_compressor.dart';
 import 'package:setu_mobile/core/network/offline_download_http.dart';
+import 'package:setu_mobile/core/network/offline_mode.dart';
 
 /// Central HTTP client for all SETU backend communication.
 ///
@@ -93,7 +94,12 @@ class SetuApiClient {
         bypassMemoryCache:
             _cacheOptions.copyWith(policy: CachePolicy.noCache).toExtra(),
       ),
+      // Offline download: tag, pace and back off (peak-hour friendly).
+      DownloadThrottleInterceptor(),
       DioCacheInterceptor(options: _cacheOptions),
+      // User's "Offline mode" switch: no network at all, instant offline
+      // fallback. After the memory cache so fresh in-memory hits still work.
+      OfflineModeInterceptor(),
       // After the memory cache, so only real network waits count as "slow".
       NetworkWatchInterceptor(),
       _MutationCacheInvalidationInterceptor(),

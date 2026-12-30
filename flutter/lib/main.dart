@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/network/offline_mode.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
@@ -55,6 +56,9 @@ void main() async {
   // Ensure Flutter engine bindings are ready before calling platform channels.
   // Required whenever async work is done before runApp.
   WidgetsFlutterBinding.ensureInitialized();
+
+  // The user's Offline-mode switch, before any request is made.
+  await OfflineMode.instance.load();
 
   // Set preferred orientations
   // SETU's layouts are optimised for portrait — locking here prevents accidental

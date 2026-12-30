@@ -1,12 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/api/setu_api_client.dart';
+import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/theme/app_colors.dart';
+import 'package:setu_mobile/features/progress/data/boq_rate_book.dart';
 import 'package:setu_mobile/core/theme/app_dimensions.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 import 'package:setu_mobile/features/projects/presentation/bloc/project_bloc.dart';
 import 'package:setu_mobile/features/projects/presentation/widgets/breadcrumb_widget.dart';
 import 'package:setu_mobile/features/progress/presentation/pages/progress_entry_page.dart';
+import 'package:setu_mobile/features/projects/presentation/widgets/activity_update_stats.dart';
 import 'package:setu_mobile/features/progress/presentation/bloc/progress_bloc.dart';
 import 'package:setu_mobile/features/sync/presentation/pages/sync_log_page.dart';
 import 'package:setu_mobile/injection_container.dart';
@@ -39,20 +45,76 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
   int? _wbsDepth;       // null = all levels, N = show last N path segments
   bool _treeView = false;
 
+  /// Progress entry: hide activities whose quantity is fully updated.
+  bool _onlyToUpdate = false;
+
   static const _prefKeyDepth = 'progress_wbs_depth';
   static const _prefKeyTree  = 'progress_tree_view';
+
+  /// Activities per EPS node from the offline cache — used to roll up
+  /// block / tower / floor % before the user has opened those nodes.
+  Map<int, List<Activity>> _cachedByNode = const {};
 
   @override
   void initState() {
     super.initState();
     _loadPrefs();
     context.read<ProjectBloc>().add(LoadProjectHierarchy(widget.project.id));
+    BoqRateBook.instance.version.addListener(_onRatesChanged);
+    try {
+      BoqRateBook.instance.ensureLoaded(widget.project.id, sl<SetuApiClient>());
+    } catch (_) {}
+    _loadCachedActivities();
   }
 
   @override
   void dispose() {
+    BoqRateBook.instance.version.removeListener(_onRatesChanged);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onRatesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadCachedActivities() async {
+    try {
+      final rows = await sl<AppDatabase>().getActivitiesForProject(widget.project.id);
+      final byNode = <int, List<Activity>>{};
+      for (final r in rows) {
+        try {
+          final a = Activity.fromJson(jsonDecode(r.rawData) as Map<String, dynamic>);
+          final node = r.epsNodeId > 0 ? r.epsNodeId : a.epsNodeId;
+          if (node == null) continue;
+          byNode.putIfAbsent(node, () => []).add(a);
+        } catch (_) {}
+      }
+      if (mounted) setState(() => _cachedByNode = byNode);
+    } catch (_) {
+      // No cache yet — folders show their % once visited.
+    }
+  }
+
+  /// Activities of [node] and all its descendants: live data for nodes the
+  /// user has opened, offline cache for the rest. Deduplicated per node.
+  List<Activity> _activitiesUnder(EpsNode node, EpsExplorerState state) {
+    final out = <Activity>[];
+    void visit(EpsNode n, int depth) {
+      final live = state.activityIndexByEpsNode[n.id];
+      final list = live ?? _cachedByNode[n.id] ?? const <Activity>[];
+      final seen = <int>{};
+      for (final a in list) {
+        if (live != null && a.epsNodeId != null && a.epsNodeId != n.id) continue;
+        if (seen.add(a.id)) out.add(a);
+      }
+      if (depth > 12) return;
+      for (final c in n.children) {
+        visit(c, depth + 1);
+      }
+    }
+    visit(node, 0);
+    return out;
   }
 
   // ── Preferences ──────────────────────────────────────────────────────────────
@@ -324,7 +386,7 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
 
     // Filter by search query when the user has typed something
     final q = _searchQuery.toLowerCase();
-    final directActivities = q.isEmpty
+    final searched = q.isEmpty
         ? allDirect
         : allDirect
             .where((a) =>
@@ -332,6 +394,11 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
                 (a.code?.toLowerCase().contains(q) ?? false) ||
                 (a.wbsPath?.toLowerCase().contains(q) ?? false))
             .toList();
+    final directActivities = _onlyToUpdate
+        ? searched
+            .where((a) => !ActivityUpdateStats.of(a).isFullyUpdated)
+            .toList()
+        : searched;
 
     // Show search bar only when there are activities on this node
     final hasActivities = allDirect.isNotEmpty;
@@ -377,8 +444,20 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
               ...state.childNodes.map((node) => _buildFolderItem(node, state)),
             ],
 
+            // ── Overall update % for this node + "only to update" toggle ──
+            if (allDirect.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _buildUpdateSummary(searched),
+            ],
+
             // ── Leaf activity items — only those directly on this node ─────
-            if (directActivities.isNotEmpty) ...[
+            if (directActivities.isEmpty && _onlyToUpdate && searched.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              const Center(
+                child: Text('All activities here are fully updated ✓',
+                    style: TextStyle(color: AppColors.success, fontWeight: FontWeight.w600)),
+              ),
+            ] else if (directActivities.isNotEmpty) ...[
               const SizedBox(height: 16),
               _buildSectionHeader(
                 q.isNotEmpty
@@ -630,6 +709,9 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
     final childCount = node.children.length;
     // Activities directly assigned to this folder node
     final activityCount = state.getActivitiesForNode(node.id).length;
+    // Value-based % over everything under this block / tower / floor.
+    final under = _activitiesUnder(node, state);
+    final (rolled, _) = ActivityUpdateStats.rollUp(under);
 
     return Card(
       margin: const EdgeInsets.only(bottom: AppDimensions.marginSM),
@@ -682,6 +764,8 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
                         fontSize: 11,
                       ),
                     ),
+                    if (under.isNotEmpty)
+                      NodeProgressLine(stats: rolled, activityCount: under.length),
                   ],
                 ),
               ),
@@ -776,6 +860,61 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
     }
   }
 
+  /// Summary above the activity list: overall update %, how many
+  /// activities still need a progress update, and a filter to show only
+  /// those.
+  Widget _buildUpdateSummary(List<Activity> activities) {
+    final (upd, toUpdate) = ActivityUpdateStats.rollUp(activities);
+    final p = ActivityUpdateStats.pct;
+    final allDone = toUpdate == 0;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: (allDone ? AppColors.success : AppColors.primary).withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+            color: (allDone ? AppColors.success : AppColors.primary).withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(
+              child: Text(
+                  upd.byValue
+                      ? 'Complete ${p(upd.updated)} (by value)'
+                      : 'Total updated ${p(upd.updated)}',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: allDone ? AppColors.success : AppColors.primary)),
+            ),
+            FilterChip(
+              label: const Text('Only to update', style: TextStyle(fontSize: 11)),
+              selected: _onlyToUpdate,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (v) => setState(() => _onlyToUpdate = v),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          UpdateProgressBar(stats: upd, height: 7),
+          const SizedBox(height: 6),
+          Text(
+            allDone
+                ? 'All ${activities.length} activities fully updated'
+                : '$toUpdate of ${activities.length} activities still to update'
+                    ' · approved ${p(upd.approved)}'
+                    '${upd.pending > 0.005 ? ' · awaiting approval ${p(upd.pending)}' : ''}'
+                    '${upd.byValue ? ' · ${ActivityUpdateStats.money(upd.updatedValue)} of ${ActivityUpdateStats.money(upd.totalValue)}' : ''}',
+            style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ── Activity card (slim) ──────────────────────────────────────────────────────
 
   /// Slim card for a leaf-level WBS [Activity].
@@ -783,8 +922,9 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
   /// Tapping navigates to [ProgressEntryPage].
   Widget _buildActivityItem(Activity activity, EpsExplorerState state) {
     final progress = activity.progress;
-    final progressPercent = (progress * 100).toStringAsFixed(0);
     final isCompleted = progress >= 1.0;
+    // Quantity entered vs planned — shows what is still to update.
+    final upd = ActivityUpdateStats.of(activity);
     // BOQ link colour coding — same card in list view and tree view.
     final boqColor = boqLinkColor(activity.isBoqLinked);
 
@@ -848,35 +988,25 @@ class _EpsExplorerPageState extends State<EpsExplorerPage> {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    // Progress bar showing completion as a coloured fill
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        backgroundColor: AppColors.divider,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          isCompleted ? AppColors.success : AppColors.primary,
-                        ),
-                        minHeight: 4,
-                      ),
-                    ),
+                    // Two-tone bar: approved (solid) + pending approval
+                    // (light) — the grey rest is what is still to update.
+                    UpdateProgressBar(stats: upd),
                     const SizedBox(height: 4),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // Percentage completion text + BOQ link tag
-                        Row(mainAxisSize: MainAxisSize.min, children: [
-                          Text(
-                            '$progressPercent% Complete',
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                            ),
+                        // Update % + BOQ link tag
+                        Flexible(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              UpdatePercentLabel(stats: upd),
+                              BoqLinkTag(linked: activity.isBoqLinked),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          BoqLinkTag(linked: activity.isBoqLinked),
-                        ]),
+                        ),
                         // Actual vs planned quantity when data is available
                         if (activity.unit != null && activity.plannedQuantity != null)
                           Text(
@@ -1310,6 +1440,13 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
     return (linked, unlinked);
   }
 
+  Iterable<Activity> _allActivities(_WbsNode node) sync* {
+    yield* node.activities;
+    for (final c in node.children) {
+      yield* _allActivities(c);
+    }
+  }
+
   Widget _countPill(int n, Color c, IconData icon) => Container(
         margin: const EdgeInsets.only(left: 4),
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -1331,6 +1468,7 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
     // Indent each nesting level by 12 px
     final double leftInset = widget.depth * 12.0;
     final (linked, unlinked) = _countActivities(widget.node);
+    final (upd, toUpdate) = ActivityUpdateStats.rollUp(_allActivities(widget.node));
     // Folder tint: all linked → teal, none linked → orange, mixed → default.
     final Color groupColor = unlinked == 0
         ? boqLinkedColor
@@ -1380,6 +1518,32 @@ class _WbsGroupTileState extends State<_WbsGroupTile> {
                       color: groupColor,
                     ),
                     overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                // Group update %: green when every activity is updated,
+                // otherwise "N to update".
+                Tooltip(
+                  message: toUpdate == 0
+                      ? 'All activities fully updated'
+                      : '$toUpdate activit${toUpdate == 1 ? 'y' : 'ies'} still to update',
+                  child: Container(
+                    margin: const EdgeInsets.only(left: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: (toUpdate == 0 ? AppColors.success : AppColors.warning)
+                          .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      toUpdate == 0
+                          ? '${ActivityUpdateStats.pct(upd.updated)} ✓'
+                          : '${ActivityUpdateStats.pct(upd.updated)} · $toUpdate to update',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: toUpdate == 0 ? AppColors.success : AppColors.warning,
+                      ),
+                    ),
                   ),
                 ),
                 // Activity counts split by BOQ link (teal linked, orange not)

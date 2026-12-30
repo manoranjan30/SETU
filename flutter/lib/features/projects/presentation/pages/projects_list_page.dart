@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/shared/widgets/offline_mode_switch.dart';
 import 'package:setu_mobile/core/navigation/deep_link_service.dart';
 import 'package:setu_mobile/core/navigation/notification_navigator.dart';
 import 'package:setu_mobile/core/theme/app_colors.dart';
@@ -139,6 +140,8 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
           ],
         ),
         actions: [
+          // Online / Offline switch — offline uses only data on the phone.
+          const Center(child: OfflineModeSwitch()),
           // QR scanner for signing Pre-Pour Clearance cards
           IconButton(
             icon: const Icon(Icons.qr_code_scanner_outlined),
@@ -250,7 +253,6 @@ class _ProjectsListPageState extends State<ProjectsListPage> {
                   if (state.projects.isEmpty) {
                     return _buildEmptyState();
                   }
-                  // Render the scrollable project card list
                   return _buildProjectsList(state.projects);
                 }
 

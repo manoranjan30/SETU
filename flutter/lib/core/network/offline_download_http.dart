@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding, AppLifecycleState;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:setu_mobile/core/network/network_status.dart';
+import 'package:setu_mobile/core/sync/download_policy.dart';
 
 /// Marks code running as part of the offline download, so the API client
 /// can treat those requests differently (conditional GETs, no "slow
@@ -13,11 +15,63 @@ import 'package:setu_mobile/core/network/network_status.dart';
 class OfflineDownloadZone {
   OfflineDownloadZone._();
   static const _key = #setuOfflineDownload;
+  static const _throttleKey = #setuOfflineDownloadThrottle;
 
   static bool get active => Zone.current[_key] == true;
 
-  static Future<R> run<R>(Future<R> Function() body) =>
-      runZoned(body, zoneValues: {_key: true});
+  /// Pacing / back-off for this run's requests (see [DownloadThrottle]).
+  static DownloadThrottle? get throttle =>
+      Zone.current[_throttleKey] as DownloadThrottle?;
+
+  static Future<R> run<R>(Future<R> Function() body,
+          {DownloadThrottle? throttle}) =>
+      runZoned(body, zoneValues: {_key: true, _throttleKey: throttle});
+}
+
+/// Offline-download requests only: tags them for the server
+/// (`X-Setu-Offline-Download: 1`, so it can tell them apart / deprioritise
+/// them), paces them and backs off when the server is slow or overloaded
+/// (429/503, `Retry-After`) — see [DownloadThrottle].
+class DownloadThrottleInterceptor extends Interceptor {
+  static const header = 'X-Setu-Offline-Download';
+  static const _t = 'setuThrottle';
+  static const _start = 'setuThrottleStart';
+
+  @override
+  Future<void> onRequest(
+      RequestOptions options, RequestInterceptorHandler handler) async {
+    if (!OfflineDownloadZone.active) return handler.next(options);
+    options.headers[header] = '1';
+    final t = OfflineDownloadZone.throttle;
+    if (t != null) {
+      await t.beforeRequest();
+      options.extra[_t] = t;
+      options.extra[_start] = DateTime.now();
+    }
+    handler.next(options);
+  }
+
+  void _report(RequestOptions o, int? status, Headers? headers) {
+    final t = o.extra.remove(_t);
+    final start = o.extra.remove(_start);
+    if (t is! DownloadThrottle || start is! DateTime) return;
+    t.after(DateTime.now().difference(start),
+        status: status,
+        retryAfter:
+            DownloadThrottle.parseRetryAfter(headers?.value('retry-after')));
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    _report(response.requestOptions, response.statusCode, response.headers);
+    handler.next(response);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    _report(err.requestOptions, err.response?.statusCode, err.response?.headers);
+    handler.next(err);
+  }
 }
 
 /// Bytes received by the offline download (data + photos), read by the
@@ -248,6 +302,15 @@ class ConditionalGetInterceptor extends Interceptor {
 class NetworkWatchInterceptor extends Interceptor {
   static const _id = 'setuNetWatchId';
 
+  static bool _appInForeground() {
+    try {
+      final st = WidgetsBinding.instance.lifecycleState;
+      return st == null || st == AppLifecycleState.resumed;
+    } catch (_) {
+      return true; // no binding (tests)
+    }
+  }
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     if (options.method.toUpperCase() == 'GET' &&
@@ -255,6 +318,9 @@ class NetworkWatchInterceptor extends Interceptor {
         options.responseType != ResponseType.stream &&
         options.responseType != ResponseType.bytes &&
         !OfflineDownloadZone.active &&
+        // Background sync — nobody is waiting on screen for it.
+        !NetworkStatus.isQuiet &&
+        _appInForeground() &&
         options.extra[ConditionalGetInterceptor._flag] != true) {
       options.extra[_id] = NetworkStatus.instance.begin();
     }

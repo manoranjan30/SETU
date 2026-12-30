@@ -5,6 +5,7 @@ import api from "../api/axios";
 import { getPublicFileUrl } from "../api/baseUrl";
 import { PermissionCode } from "../config/permissions";
 import { useAuth } from "../context/AuthContext";
+import { displayDateTime } from "../utils/display-date";
 import {
   snagService,
   type SnagItemDetail,
@@ -92,6 +93,35 @@ function messageFor(error: unknown) {
   return "Unable to complete the request. Check your connection and try again.";
 }
 
+type PointAudit = {
+  raisedByName?: string;
+  rectifiedByName?: string;
+  closedByName?: string;
+  rectificationHistory?: Array<{
+    rectifiedByName?: string; rectifiedAt?: string; rectificationNotes?: string;
+    rejectedByName?: string; rejectedAt?: string; remarks?: string;
+  }>;
+};
+
+function PointHistory({ item }: { item: SnagItemDetail & PointAudit }) {
+  const stamp = (name?: string, time?: string | null) =>
+    [name, time && displayDateTime(time)].filter(Boolean).join(" · ");
+  return <div className="mobile-point-history">
+    {item.raisedAt && <small>Raised: {stamp(item.raisedByName, item.raisedAt)}</small>}
+    {item.rectifiedAt && <small>Rectified: {stamp(item.rectifiedByName, item.rectifiedAt)}</small>}
+    {item.closedAt && <small>Closed: {stamp(item.closedByName, item.closedAt)}</small>}
+    {!!item.rectificationHistory?.length && <details>
+      <summary>Previous attempts ({item.rectificationHistory.length})</summary>
+      {item.rectificationHistory.map((entry, index) => <div key={index}>
+        <small>Rectified: {stamp(entry.rectifiedByName, entry.rectifiedAt)}</small>
+        {entry.rectificationNotes && <p>{entry.rectificationNotes}</p>}
+        <small>Rejected: {stamp(entry.rejectedByName, entry.rejectedAt)}</small>
+        {entry.remarks && <p>{entry.remarks}</p>}
+      </div>)}
+    </details>}
+  </div>;
+}
+
 function stateFor(unit: SnagUnitSummary, stage: number) {
   if (!unit.snagListId) return stage === 1 ? "Not ready" : "Locked";
   if (stage < unit.currentRound || (stage === unit.currentRound && ["released", "handover_ready"].includes(unit.overallStatus))) return "Completed";
@@ -131,7 +161,8 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const [vendors, setVendors] = useState<SnagVendor[]>([]);
   const [stage, setStage] = useState(1);
   const [query, setQuery] = useState("");
-  const [location, setLocation] = useState("");
+  const [block, setBlock] = useState<number | null>(null);
+  const [tower, setTower] = useState<number | null>(null);
   const [customerReady, setCustomerReady] = useState(false);
   const [unit, setUnit] = useState<SnagUnitSummary | null>(null);
   const [detail, setDetail] = useState<SnagListDetail | null>(null);
@@ -139,6 +170,9 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [pointFilter, setPointFilter] = useState("all");
+  const [expandedPoint, setExpandedPoint] = useState<number | null>(null);
+  useEffect(() => { setPointFilter("all"); setExpandedPoint(null); }, [unit, stage]);
   const [closure, setClosure] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<SnagAnalytics | null>(null);
@@ -158,7 +192,22 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const stageOptions = activeSteps.length ? activeSteps.map((step) => ({
     order: step.workflowSerialNo, name: step.name,
   })) : fallbackStages.map((order) => ({ order, name: `Snag Stage ${order}` }));
-  const locations = [...new Set(units.map((row) => [row.blockLabel, row.towerLabel, row.floorLabel].filter(Boolean).join(" / ")))].filter(Boolean).sort();
+  const scope = units.filter(row => !customerReady || row.overallStatus === "handover_ready");
+  const hasBlocks = scope.some(row => row.blockId != null);
+  const blocks = new Map(scope.map(row => [row.blockId ?? -1, row.blockLabel || "Other towers"]));
+  const scoped = scope.filter(row => block === null || (row.blockId ?? -1) === block);
+  const towers = new Map(scoped.map(row => [row.towerId, row.towerLabel]));
+  const visible = scoped.filter(row => (tower === null || row.towerId === tower) &&
+    [row.unitLabel, row.blockLabel, row.towerLabel, row.floorLabel].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+  const elevation = (label: string) => /terrace|roof/i.test(label) ? 10000 :
+    /basement|^b\d/i.test(label) ? -Number(label.match(/\d+/)?.[0] || 1) : Number(label.match(/\d+/)?.[0] || 0);
+  const floors = new Map<number, SnagUnitSummary[]>();
+  for (const row of visible) {
+    if (!floors.has(row.floorId)) floors.set(row.floorId, []);
+    floors.get(row.floorId)!.push(row);
+  }
+  const resetTree = () => { setBlock(null); setTower(null); setQuery(""); };
   const current = detail?.rounds.find((round) => round.roundNumber === stage);
   const level = current?.currentVerifierLevel || current?.activeVerifierLevel?.levelOrder || 1;
   const assignedStep = current?.approvals?.find((approval) => approval.status === "pending")?.steps
@@ -171,7 +220,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
     !current.finalClosureSignedAt && detail?.overallStatus !== "handover_ready" && detail?.overallStatus !== "released");
   const points = current?.items ?? [];
   const activePoints = points.filter((item) => (item.verifierLevelOrder || 1) === level);
-  const closeWithoutPoints = !activePoints.length;
+  const closeWithoutPoints = !activePoints.length && current?.snagPhaseStatus === "open";
   const canClose = thisStageActive && checker && (closeWithoutPoints
     ? Boolean((current as typeof current & { canCloseWithoutPoints?: boolean })?.canCloseWithoutPoints ?? current?.activeVerifierLevel?.isActive)
     : Boolean(current?.canCloseLevel && activePoints.every((item) => item.status === "closed")));
@@ -238,33 +287,34 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
       {showAnalytics && analytics ? <SnagAnalyticsPanel report={analytics} /> : <>
       <div className="mobile-pill-tabs" aria-label="Snag stages">
         {stageOptions.map((option) => <button key={option.order} className={stage === option.order && !customerReady ? "active" : ""} aria-pressed={stage === option.order && !customerReady} disabled={busy} onClick={() => { setStage(option.order); setCustomerReady(false); }}>{option.name}</button>)}
-        <button className={customerReady ? "active" : ""} aria-pressed={customerReady} disabled={busy} onClick={() => setCustomerReady(true)}>Customer inspection ready</button>
+        <button className={customerReady ? "active" : ""} aria-pressed={customerReady} disabled={busy} onClick={() => { resetTree(); setCustomerReady(true); }}>Customer inspection ready</button>
       </div>
-      <div className="mobile-grid-2">
-        <input className="mobile-input" aria-label="Find unit" placeholder="Find unit" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <select className="mobile-select" aria-label="Location" value={location} onChange={(event) => setLocation(event.target.value)}>
-          <option value="">All locations</option>
-          {locations.map((name) => <option key={name}>{name}</option>)}
-        </select>
-      </div>
-      {error && <p className="mobile-chip danger" role="alert">{error}</p>}
-      {loading ? <p role="status">Loading units...</p> : (() => {
-        const visible = units.filter((row) => {
-          const path = [row.blockLabel, row.towerLabel, row.floorLabel].filter(Boolean).join(" / ");
-          return (!customerReady || row.overallStatus === "handover_ready") &&
-            (!location || location === path) && `${row.unitLabel} ${path}`.toLowerCase().includes(query.trim().toLowerCase());
-        });
-        return visible.length ? <div className="mobile-snag-units">
-          {visible.map((row) => <button className="mobile-project-row" type="button" key={row.qualityUnitId} disabled={busy} onClick={() => {
-            if (customerReady) setStage(row.currentRound);
-            openUnit(row);
-          }}>
-            <span><strong>{row.unitLabel}</strong><small>{[row.blockLabel, row.towerLabel, row.floorLabel].filter(Boolean).join(" / ")}</small></span>
-            <span className="mobile-chip">{customerReady ? "Customer ready" : stateFor(row, stage)}</span>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>)}
-        </div> : <p className="mobile-card mobile-empty">No units match these filters.</p>;
-      })()}
+      {error && <p role="alert">{error}</p>}
+      {loading ? <p role="status">Loading units...</p> : <>
+        <nav className="snag-crumbs" aria-label="Unit location">
+          <button disabled={busy} onClick={resetTree}>{hasBlocks ? "Blocks" : "Towers"}</button>
+          {block !== null && <button disabled={busy} onClick={() => { setTower(null); setQuery(""); }}>› {blocks.get(block)}</button>}
+          {tower !== null && <strong>› {towers.get(tower)}</strong>}
+        </nav>
+        <input className="mobile-input" aria-label="Find unit" placeholder="Find unit" value={query} onChange={event => setQuery(event.target.value)} />
+        {!visible.length ? <p className="mobile-empty">No matching units</p> :
+          tower === null && !query.trim() ? <div className="mobile-snag-units">
+            {[...(hasBlocks && block === null ? blocks : towers)].sort((a,b) => natural(a[1],b[1])).map(([id,label]) =>
+              <button key={id} className="mobile-project-row" disabled={busy} onClick={() => {
+                if (hasBlocks && block === null) setBlock(id); else setTower(id);
+              }}><strong>{label}</strong><small>{visible.filter(row => (hasBlocks && block === null ? row.blockId ?? -1 : row.towerId) === id).length} units</small><ChevronRight size={16}/></button>)}
+          </div> : [...floors.values()].sort((a,b) => elevation(b[0].floorLabel)-elevation(a[0].floorLabel) || natural(b[0].floorLabel,a[0].floorLabel)).map(group =>
+            <section key={group[0].floorId} className="snag-floor">
+              <h3>{tower === null && group[0].towerLabel + " / "}{group[0].floorLabel} <small>{group.length} units</small></h3>
+              <div>{group.sort((a,b) => natural(a.unitLabel,b.unitLabel)).map(row => {
+                const status = customerReady ? "Customer ready" : stateFor(row, stage);
+                return <button key={row.qualityUnitId} data-status={status} disabled={busy || status === "Locked"} onClick={() => {
+                  if (customerReady) setStage(row.currentRound);
+                  openUnit(row);
+                }}><strong>{row.unitLabel}</strong><small>{status}</small></button>;
+              })}</div>
+            </section>)}
+      </>}
       </>}
       {showAnalytics && error && <p className="mobile-chip danger" role="alert">{error}</p>}
     </div>
@@ -276,11 +326,11 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const nextStage = detail?.overallStatus === "released"
     ? stageOptions.find((option) => option.order === detail.currentRound + 1) : undefined;
   const canRaise = thisStageActive && checker && (current?.canRaiseSnag ||
-    (!!current && ["open", "approval_pending", "approved", "rejected"].includes(current.desnagPhaseStatus)));
+    (!!current && current.snagPhaseStatus !== "open" && current.desnagPhaseStatus !== "locked"));
   return (
     <div className="mobile-stack mobile-snag">
       <div className="mobile-row">
-        <button className="mobile-button secondary" disabled={busy} onClick={() => { setUnit(null); setDetail(null); setError(""); setEditor(null); setClosure(false); setBulk(null); setSelected([]); setResetting(false); }}><ArrowLeft size={16} /> Units</button>
+        <button className="mobile-button secondary" disabled={busy} onClick={() => { setUnit(null); setDetail(null); setError(""); setEditor(null); setClosure(false); setBulk(null); setSelected([]); setResetting(false); void run(async () => setUnits(await snagService.listUnits(projectId))); }}><ArrowLeft size={16} /> Units</button>
         {current && detail && <button className="mobile-button secondary" disabled={busy} onClick={() => void run(async () => downloadBlob(await snagService.downloadStatusReport(projectId, detail.id, stage), `snag-${detail.id}-stage-${stage}.pdf`))}><FileDown size={16} /> PDF report</button>}
       </div>
       <div className="mobile-card mobile-card-pad">
@@ -307,9 +357,9 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
           </ol>
         </section>}
         {!editor && !closure && !bulk && !resetting && <div className="mobile-action-row">
-          {canRaise && <button className="mobile-button" disabled={busy} onClick={() => setEditor({ action: "raise" })}><Plus size={17} /> Add snag point</button>}
+          {canRaise && <button className="mobile-button" disabled={busy} onClick={() => setEditor({ action: "raise" })}><Plus size={17} /> Raise Snag</button>}
           {canClose && <button className="mobile-button secondary" disabled={busy} onClick={() => setClosure(true)}>{stageClosureLabel(current.canFinalCloseStage, current.verifierLevels?.at(-1)?.levelOrder, level)}</button>}
-          {thisStageActive && canUpdate && activePoints.some((point) => point.status === "open") && <button className="mobile-button secondary" disabled={busy} onClick={() => { setBulk("rectify"); setSelected([]); }}>Bulk rectify</button>}
+          {thisStageActive && canUpdate && current.canRectify && activePoints.some((point) => point.status === "open") && <button className="mobile-button secondary" disabled={busy} onClick={() => { setBulk("rectify"); setSelected([]); }}>Bulk rectify</button>}
           {thisStageActive && checker && current.canConfirmDesnag && activePoints.some((point) => point.status === "rectified") && <button className="mobile-button secondary" disabled={busy} onClick={() => { setBulk("confirm"); setSelected([]); }}>Bulk confirm</button>}
           {admin && hasPermission(PermissionCode.QUALITY_SNAG_DELETE) && detail.currentRound === stage && <button className="mobile-button danger" disabled={busy} onClick={() => setResetting(true)}>Reset stage to unready</button>}
         </div>}
@@ -389,20 +439,31 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
             <button className="mobile-button" disabled={busy || !signature}>Sign and close</button>
           </div>
         </form>}
+        {!editor && !closure && !resetting && <>
+        <h3 className="mobile-title">Snag Points · Round {stage}</h3>
+        {!!points.length && !bulk && <div className="snag-filters">
+          {["all", ...Object.keys(itemLabels)].map(status => <button key={status} type="button" aria-pressed={pointFilter === status} onClick={() => setPointFilter(status)}>
+            {status === "all" ? "All" : itemLabels[status as keyof typeof itemLabels]} {points.filter(p => status === "all" || p.status === status).length}
+          </button>)}
+        </div>}
         {!points.length && <p className="mobile-card mobile-empty">No snag points recorded for this stage.</p>}
-        {points.map((item) => {
+        {points.filter(item => bulk || pointFilter === "all" || item.status === pointFilter).map((item) => {
           const activeItem = thisStageActive && (item.verifierLevelOrder || 1) === level;
           const actionable = activeItem && !editor && !closure && !bulk && !resetting;
           const selectable = activeItem && (bulk === "rectify" ? item.status === "open" : bulk === "confirm" && item.status === "rectified");
-          const actions: PointAction[] = !actionable ? [] : item.status === "open" && canUpdate ? ["rectify", "hold"] :
+          const actions: PointAction[] = !actionable ? [] : item.status === "open" && canUpdate ? current.canRectify ? ["rectify", "hold"] : ["hold"] :
             item.status === "rectified" && checker && current.canConfirmDesnag ? ["confirm", "reject"] : [];
-          return <article className="mobile-card mobile-card-pad mobile-stack" key={item.id}>
+          if (bulk && !selectable) return null;
+          return <article className="snag-point-row" key={item.id}>
             {selectable && <label className="mobile-snag-check"><input type="checkbox" disabled={busy} checked={selected.includes(item.id)} onChange={(event) => {
               setSelected((ids) => event.target.checked ? [...ids, item.id] : ids.filter((id) => id !== item.id));
             }} /> Select {item.defectTitle}</label>}
-            <div className="mobile-row"><h3 className="mobile-title">{item.defectTitle}</h3><span className={`mobile-chip${item.status === "open" ? " warn" : ""}`}>{itemLabels[item.status]}</span></div>
+            <button type="button" className="snag-choice" aria-expanded={expandedPoint === item.id} onClick={() => setExpandedPoint(expandedPoint === item.id ? null : item.id)}>
+              <strong>{item.defectTitle}</strong><span className={`mobile-chip${item.status === "open" ? " warn" : ""}`}>{itemLabels[item.status]}</span><ChevronRight size={16}/>
+            </button>
             <p className="mobile-subtitle">{[item.roomLabel, item.trade, `L${item.verifierLevelOrder || 1}`, item.vendorName || item.vendor?.name].filter(Boolean).join(" · ")}</p>
-            {item.raisedAt && <small>Raised {new Date(item.raisedAt).toLocaleString()}</small>}
+            {expandedPoint === item.id && <div className="mobile-stack">
+            <PointHistory item={item} />
             {item.defectDescription && <p>{item.defectDescription}</p>}
             {item.rectificationNotes && <p>Rectification: {item.rectificationNotes}</p>}
             {item.lastNotSatisfactoryRemarks && <p>Last rejection: {item.lastNotSatisfactoryRemarks}</p>}
@@ -411,9 +472,11 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
             <PhotoStrip photos={item.beforePhotos} label="Snagged" />
             <PhotoStrip photos={item.afterPhotos} label="Rectified" />
             <PhotoStrip photos={item.closurePhotos} label="De-snag confirmed" />
+            </div>}
             {!!actions.length && <div className="mobile-action-row">{actions.map((action) => <button key={action} className="mobile-button secondary" type="button" disabled={busy} onClick={() => setEditor({ action, item })}>{actionNames[action]}</button>)}</div>}
           </article>;
         })}
+        </>}
       </>}
     </div>
   );
@@ -437,6 +500,11 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
   onSave: (save: SavePoint) => void;
 }) {
   const [activityId, setActivityId] = useState("");
+  const [step, setStep] = useState(0);
+  const [room, setRoom] = useState("");
+  const [tradeName, setTradeName] = useState("");
+  const [vendorQuery, setVendorQuery] = useState("");
+  const [vendor, setVendor] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [photos, setPhotos] = useState<File[]>([]);
@@ -453,11 +521,12 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
   return <form className="mobile-card mobile-card-pad mobile-stack" onSubmit={(event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const roomId = Number(form.get("room")) || undefined;
-    const vendorId = Number(form.get("vendor")) || undefined;
+    if (raise && step !== 3) return;
+    const roomId = Number(room) || undefined;
+    const vendorId = Number(vendor) || undefined;
     const notes = String(form.get("notes") || "").trim();
     const pointTitle = title.trim();
-    const trade = activity ? activityName(activity) : String(form.get("trade") || "").trim() || "Others";
+    const trade = activity ? activityName(activity) : tradeName.trim() || "Others";
     const priority = String(form.get("priority") || "medium");
     if (photoToEdit !== null) return;
     onSave(async (projectId, listId, stage, level) => {
@@ -487,33 +556,64 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
       return snagService.holdItem(projectId, id, notes);
     });
   }}>
-    <h3 className="mobile-title">{actionNames[editor.action]}</h3>
+    <h3 className="mobile-title">{raise ? "Raise Snag" : actionNames[editor.action]}</h3>
+    {editor.item && <section className="snag-evidence">
+      <strong>{editor.item.defectTitle}</strong>
+      <p>{editor.item.roomLabel} · {editor.item.trade}</p>
+      <p>{editor.item.defectDescription}</p>
+      <PhotoStrip photos={editor.item.beforePhotos} label="Snagged" />
+      <PhotoStrip photos={editor.item.afterPhotos} label="Rectified" />
+      {editor.item.rectificationNotes && <p>{editor.item.rectificationNotes}</p>}
+      <PointHistory item={editor.item} />
+    </section>}
     <fieldset className="mobile-stack" disabled={busy}>
       {raise ? <>
-        <label className="mobile-login-field">Room<select className="mobile-select" name="room"><option value="">Common area</option>{list.unit?.rooms?.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
-        <label className="mobile-login-field">Activity<select className="mobile-select" value={activityId} onChange={(event) => setActivityId(event.target.value)}><option value="">Others</option>{activities.map((row) => <option key={row.id} value={row.id}>{activityName(row)}</option>)}</select></label>
-        {activity?.description && <div className="mobile-quality-entry">
-          <strong>Activity Description</strong>
-          <p style={{ whiteSpace: "pre-wrap" }}>{activity.description}</p>
-        </div>}
-        {!activity && <input className="mobile-input" aria-label="Other activity" placeholder="Other activity" name="trade" maxLength={120} />}
-        {!!commonPoints.length && <label className="mobile-login-field">Common point<select key={activityId} className="mobile-select" defaultValue="" onChange={(event) => {
-          const selected = commonPoints.find((point) => String(point.id) === event.target.value);
-          setTitle(selected?.title || ""); setDescription(selected?.description || "");
-        }}><option value="">Custom point</option>{commonPoints.map((point) => <option key={point.id} value={point.id}>{point.title}</option>)}</select></label>}
-        {!!recentPoints.length && <label className="mobile-login-field">Previously raised points<select className="mobile-select" value="" onChange={(event) => {
-          const match = recentPoints.find((point) => String(point.id) === event.target.value);
-          if (match) { setTitle(match.defectTitle); setDescription(match.defectDescription || ""); }
-        }}><option value="">Choose a suggestion</option>{recentPoints.map((point) => <option key={point.id} value={point.id}>{point.defectTitle}</option>)}</select></label>}
+        <div className="snag-steps">{["Room", "Activity", "Point", "Capture"].map((label, i) =>
+          <button type="button" key={label} disabled={i > step} aria-current={i === step ? "step" : undefined} onClick={() => setStep(i)}>{label}</button>)}</div>
+        {step === 0 && <>
+          <strong>Select Room</strong>
+          {[{id: 0, name: "Common area"}, ...(list.unit?.rooms || [])].map(row =>
+            <button type="button" className="snag-choice" key={row.id} onClick={() => { setRoom(String(row.id)); setStep(1); }}>{row.name}<ChevronRight size={16}/></button>)}
+        </>}
+        {step === 1 && <>
+          <strong>Select Activity</strong>
+          {activities.map(row => <button type="button" className="snag-choice" key={row.id} onClick={() => {
+            if (activityId !== String(row.id)) { setTitle(""); setDescription(""); }
+            setActivityId(String(row.id)); setStep(2);
+          }}><span>{activityName(row)}{row.description && <small>{row.description}</small>}</span><ChevronRight size={16}/></button>)}
+          <button type="button" className="snag-choice" onClick={() => { setActivityId(""); setTitle(""); setDescription(""); setStep(2); }}>Custom Activity / Trade<ChevronRight size={16}/></button>
+        </>}
+        {step === 2 && <>
+          <strong>{activity ? activityName(activity) : "Custom Activity / Trade"}</strong>
+          {!activity && <input className="mobile-input" aria-label="Other activity" placeholder="Other activity" maxLength={120} value={tradeName} onChange={e => setTradeName(e.target.value)} />}
+          {commonPoints.map(point => <button type="button" key={point.id} className="snag-choice" onClick={() => {
+            setTitle(point.title); setDescription(point.description || ""); setStep(3);
+          }}>{point.title}<ChevronRight size={16}/></button>)}
+          {!!recentPoints.length && <strong>Previously raised points</strong>}
+          {recentPoints.map(point => <button type="button" key={point.id} className="snag-choice" onClick={() => {
+            setTitle(point.defectTitle); setDescription(point.defectDescription || ""); setStep(3);
+          }}>{point.defectTitle}<ChevronRight size={16}/></button>)}
+          <button type="button" className="snag-choice" onClick={() => { setTitle(""); setDescription(""); setStep(3); }}>Custom point<ChevronRight size={16}/></button>
+        </>}
+        {step === 3 && <>
+        <small>{list.unit?.rooms?.find(r => String(r.id) === room)?.name || "Common area"} · {activity ? activityName(activity) : tradeName || "Others"}</small>
         <label className="mobile-login-field">Point title<input className="mobile-input" required maxLength={255} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
         <label className="mobile-login-field">Description<textarea className="mobile-textarea" value={description} onChange={(event) => setDescription(event.target.value)} /></label>
-        <label className="mobile-login-field">Vendor<select className="mobile-select" name="vendor"><option value="">No vendor</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}</select></label>
+        <input className="mobile-input" placeholder="Search vendors" aria-label="Search vendors" value={vendorQuery} onChange={e => setVendorQuery(e.target.value)} />
+        <label className="mobile-login-field">Vendor<select className="mobile-select" value={vendor} onChange={e => setVendor(e.target.value)}><option value="">No vendor</option>{vendors.filter(v => String(v.id) === vendor || v.name.toLowerCase().includes(vendorQuery.toLowerCase())).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label className="mobile-login-field">Priority<select className="mobile-select" name="priority" defaultValue="medium">
           <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option>
         </select></label>
+        </>}
       </> : <label className="mobile-login-field">{needsReason ? "Reason" : "Remarks"}<textarea className="mobile-textarea" name="notes" required={needsReason} /></label>}
-      {!needsReason && <label className="mobile-login-field">Photos ({requiredPhoto ? "required" : "optional"})<input className="mobile-input" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple required={requiredPhoto && !photos.length} onChange={(event) => setPhotos(Array.from(event.target.files || []))} /></label>}
-      {photos.map((file, index) => <div className="mobile-row" key={index}><span>{file.name}</span><button type="button" className="mobile-button secondary" onClick={() => setPhotoToEdit(index)}>Annotate</button></div>)}
+      {!needsReason && (!raise || step === 3) && <>
+        <strong>Photos ({requiredPhoto ? "required" : "optional"})</strong>
+        <div className="mobile-action-row">{["Camera", "Gallery"].map(label => <label key={label} className="mobile-button secondary">{label}
+          <input className="snag-file" type="file" accept="image/jpeg,image/png" capture={label === "Camera" ? "environment" : undefined} multiple={label === "Gallery"} onChange={event => {
+            const files = Array.from(event.target.files || []); setPhotos(prev => [...prev, ...files]); event.target.value = "";
+          }} /></label>)}</div>
+        {photos.map((file, index) => <div className="mobile-row" key={index}><span>{file.name}</span><button type="button" className="mobile-button secondary" onClick={() => setPhotoToEdit(index)}>Annotate</button><button type="button" aria-label="Remove photo" onClick={() => setPhotos(prev => prev.filter((_,i) => i !== index))}>Remove</button></div>)}
+      </>}
     </fieldset>
     {photoToEdit !== null && photos[photoToEdit] && <Suspense fallback={<p role="status">Loading annotation tools…</p>}>
       <SnagPhotoEditor file={photos[photoToEdit]} onCancel={() => setPhotoToEdit(null)} onComplete={(blob) => {
@@ -523,6 +623,7 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
         setPhotoToEdit(null);
       }} />
     </Suspense>}
-    <div className="mobile-action-row"><button className="mobile-button secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button><button className="mobile-button" disabled={busy || photoToEdit !== null}>{busy ? "Saving..." : actionNames[editor.action]}</button></div>
+    <div className="mobile-action-row"><button className="mobile-button secondary" type="button" disabled={busy} onClick={raise && step ? () => setStep(step - 1) : onCancel}>{raise && step ? "Back" : "Cancel"}</button>
+      {(!raise || step === 3) && <button className="mobile-button" disabled={busy || photoToEdit !== null || (requiredPhoto && !photos.length)}>{busy ? "Saving..." : raise ? "Save Snag Point" : actionNames[editor.action]}</button>}</div>
   </form>;
 }
