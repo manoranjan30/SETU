@@ -115,6 +115,8 @@ class _WoSchedulePageState extends State<WoSchedulePage> {
 
       // Fallback: use the existing WBS controller endpoints (these power the web viewer
       // and are guaranteed to work for all projects regardless of schedule versions).
+      List<dynamic>? wbsNodesRaw;
+      List<dynamic>? wbsActsRaw;
       if (roots.isEmpty) {
         try {
           final results = await Future.wait([
@@ -123,6 +125,8 @@ class _WoSchedulePageState extends State<WoSchedulePage> {
           ]);
           final wbsRaw = results[0];
           final actRaw = results[1];
+          wbsNodesRaw = wbsRaw;
+          wbsActsRaw = actRaw;
 
           // Pass 1: create _WbsNode for each WBS node (negative id avoids collision with activity ids)
           final wbsById = <int, _WbsNode>{};
@@ -198,22 +202,59 @@ class _WoSchedulePageState extends State<WoSchedulePage> {
       for (final r in roots) indexNode(r);
 
       // Resolve full path for every WO item that already has a linkedActivityId
-      void resolveLinkedPaths(List<_WoItem> items) {
-        for (final item in items) {
-          final actId = item.linkedActivityId;
-          if (actId != null && actNodeById.containsKey(actId)) {
-            item.linkedActivities = actNodeById[actId]!.fullPath;
-          }
-        }
-      }
+      final allItems = <_WoItem>[];
       for (final v in vendors) {
         for (final wo in v.workOrders) {
           for (final b in wo.boqItems) {
-            resolveLinkedPaths(b.directWoItems);
+            allItems.addAll(b.directWoItems);
             for (final s in b.subItems) {
-              if (s.woItem != null) resolveLinkedPaths([s.woItem!]);
-              resolveLinkedPaths(s.measurements);
+              if (s.woItem != null) allItems.add(s.woItem!);
+              allItems.addAll(s.measurements);
             }
+          }
+        }
+      }
+      final unresolved = <_WoItem>[];
+      for (final item in allItems) {
+        final actId = item.linkedActivityId;
+        if (actId == null) continue;
+        final node = actNodeById[actId];
+        if (node != null && node.fullPath.contains(' > ')) {
+          item.linkedActivities = node.fullPath;
+        } else {
+          unresolved.add(item);
+        }
+      }
+
+      // Items linked on the web / by AI can point at a base activity id that
+      // is not in the schedule-version tree (versions hold copies). Resolve
+      // those through the project WBS so they show the same full path.
+      if (unresolved.isNotEmpty) {
+        try {
+          if (wbsNodesRaw == null || wbsActsRaw == null) {
+            final results = await Future.wait([
+              api.getWbsNodes(widget.project.id),
+              api.getWbsActivities(widget.project.id),
+            ]);
+            wbsNodesRaw = results[0];
+            wbsActsRaw = results[1];
+          }
+          final wbsPaths = buildWbsActivityPaths(wbsNodesRaw, wbsActsRaw,
+              projectName: widget.project.name);
+          for (final item in unresolved) {
+            final p = wbsPaths[item.linkedActivityId];
+            if (p != null) {
+              item.linkedActivities = p;
+            } else {
+              final node = actNodeById[item.linkedActivityId];
+              if (node != null) item.linkedActivities = node.fullPath;
+            }
+          }
+        } catch (e) {
+          debugPrint('[WoSchedule] WBS path lookup failed: $e');
+          for (final item in unresolved) {
+            final node = actNodeById[item.linkedActivityId];
+            if (node != null) item.linkedActivities = node.fullPath;
           }
         }
       }
@@ -684,6 +725,52 @@ class _WoSchedulePageState extends State<WoSchedulePage> {
       ]),
     );
   }
+}
+
+/// Activity id → "Project > WBS > … > Activity" from the project WBS
+/// (`/projects/:id/wbs` + `/wbs/activities`). Used for links made on the web
+/// or by AI whose activity isn't in the schedule-version tree.
+@visibleForTesting
+Map<int, String> buildWbsActivityPaths(List<dynamic> wbsRaw, List<dynamic> actRaw,
+    {String? projectName}) {
+  final names = <int, String>{};
+  final parents = <int, int?>{};
+  for (final e in wbsRaw) {
+    if (e is! Map) continue;
+    final id = (e['id'] as num?)?.toInt();
+    if (id == null) continue;
+    names[id] = (e['wbsName'] ?? e['name'] ?? '').toString();
+    parents[id] = (e['parentId'] as num?)?.toInt();
+  }
+  final cache = <int, String>{};
+  String pathOf(int id, [int depth = 0]) {
+    final hit = cache[id];
+    if (hit != null) return hit;
+    final name = names[id] ?? '';
+    final parent = parents[id];
+    final p = (parent != null && names.containsKey(parent) && depth < 40)
+        ? pathOf(parent, depth + 1)
+        : '';
+    final full = p.isEmpty ? name : (name.isEmpty ? p : '$p > $name');
+    cache[id] = full;
+    return full;
+  }
+  final out = <int, String>{};
+  for (final e in actRaw) {
+    if (e is! Map) continue;
+    final id = (e['id'] as num?)?.toInt();
+    if (id == null) continue;
+    final name = (e['activityName'] ?? e['name'] ?? '').toString();
+    final wbs = e['wbsNode'];
+    final wbsId = wbs is Map ? (wbs['id'] as num?)?.toInt() : (e['wbsNodeId'] as num?)?.toInt();
+    var base = wbsId != null && names.containsKey(wbsId) ? pathOf(wbsId) : '';
+    if (projectName != null && projectName.isNotEmpty &&
+        base.isNotEmpty && !base.startsWith(projectName)) {
+      base = '$projectName > $base';
+    }
+    out[id] = base.isEmpty ? name : '$base > $name';
+  }
+  return out;
 }
 
 // ── Data models ───────────────────────────────────────────────────────────────

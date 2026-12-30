@@ -5,9 +5,11 @@ import 'package:drift/drift.dart';
 import 'package:dio/dio.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:setu_mobile/core/api/api_exceptions.dart' as api;
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/network/network_info.dart';
+import 'package:setu_mobile/core/network/network_status.dart';
 import 'package:setu_mobile/core/sync/delta_sync_cursors.dart';
 import 'package:setu_mobile/core/sync/snag_offline_journal.dart';
 
@@ -96,7 +98,9 @@ class SyncService {
         await _inFlight;
       } catch (_) {}
     }
-    final pass = _syncAllOnce(projectId: projectId);
+    // Background upload: not counted as "network is slow" for the screen.
+    final pass =
+        NetworkStatus.quiet(() => _syncAllOnce(projectId: projectId));
     _inFlight = pass;
     try {
       return await pass;
@@ -121,6 +125,151 @@ class SyncService {
           code == 504;
     }
     return e is SocketException || e is HttpException;
+  }
+
+  // ---- User-facing error messages ---------------------------------------
+
+  /// Message stored once automatic retries are used up.
+  static String stoppedMessage(String? lastError) {
+    final last = (lastError == null || lastError.trim().isEmpty)
+        ? null
+        : friendlyStoredError(lastError);
+    if (last != null && isFinalMessage(last)) return last;
+    return 'Auto-sync stopped after $maxRetryAttempts tries.'
+        '${last != null ? ' Last error: $last.' : ''}'
+        ' Tap Retry to try again.';
+  }
+
+  /// True for messages that already say the item will not be retried
+  /// automatically (no "stopped after N tries" prefix needed).
+  static bool isFinalMessage(String m) =>
+      m.startsWith('Auto-sync stopped') ||
+      m.startsWith('Rejected by server') ||
+      m.startsWith('Your approval was superseded');
+
+  /// Turns any sync failure into a short message a site user can act on.
+  static String friendlyError(Object e) {
+    int? code;
+    dynamic data;
+    String? fallback;
+    if (e is DioException) {
+      code = e.response?.statusCode;
+      data = e.response?.data;
+      final inner = e.error;
+      if (inner is api.ApiException) {
+        code ??= inner.statusCode;
+        data ??= inner.data;
+        fallback = inner.message;
+      }
+      if (e.response == null && code == null) {
+        switch (e.type) {
+          case DioExceptionType.connectionTimeout:
+          case DioExceptionType.sendTimeout:
+          case DioExceptionType.receiveTimeout:
+            return 'Timed out — the network is too slow right now';
+          case DioExceptionType.cancel:
+            return 'Upload was cancelled';
+          default:
+            return 'No connection to the server';
+        }
+      }
+    } else if (e is api.ApiException) {
+      code = e.statusCode;
+      data = e.data;
+      fallback = e.message;
+    } else if (e is SocketException) {
+      return 'No connection to the server';
+    } else if (e is FormatException) {
+      return 'The saved entry could not be read (damaged data)';
+    } else if (e is FileSystemException) {
+      return 'A photo or file saved on the phone could not be read';
+    }
+    final server = serverMessage(data) ?? _clean(fallback);
+    final detail = server != null ? ': $server' : '';
+    if (code != null) {
+      switch (code) {
+        case 400:
+        case 422:
+          return 'Rejected by server${server != null ? ': $server' : ' — the data is not valid'}';
+        case 401:
+          return 'Session expired — please log in again';
+        case 403:
+          return "Rejected by server: you don't have permission for this action"
+              '${server != null && !server.toLowerCase().contains('forbidden') ? ' ($server)' : ''}';
+        case 404:
+          return 'Rejected by server: the record was not found (it may have been deleted or moved)';
+        case 409:
+          return 'Rejected by server: someone else changed this record$detail';
+        case 413:
+          return 'Rejected by server: the file is too large to upload';
+        case 429:
+          return 'Server is busy (too many requests)';
+      }
+      if (code >= 500) return 'Server error ($code)$detail';
+      if (code >= 400) return 'Rejected by server ($code)$detail';
+    }
+    return _clean(fallback) ?? friendlyStoredError(e.toString());
+  }
+
+  /// Error text sent by the backend (NestJS: `{message: '...' | [...]}`).
+  static String? serverMessage(dynamic data) {
+    if (data is Map) {
+      final m = data['message'] ?? data['error'];
+      if (m is List) {
+        final parts = m.map((x) => x.toString()).where((x) => x.isNotEmpty);
+        return parts.isEmpty ? null : parts.join('; ');
+      }
+      return _clean(m?.toString());
+    }
+    if (data is String) {
+      final t = data.trim();
+      if (t.isEmpty || t.startsWith('<')) return null; // HTML error page
+      return _clean(t);
+    }
+    return null;
+  }
+
+  static String? _clean(String? s) {
+    if (s == null) return null;
+    var t = s.trim();
+    if (t.isEmpty) return null;
+    if (t.length > 200) t = '${t.substring(0, 197)}…';
+    return t;
+  }
+
+  /// Cleans messages saved by older versions (raw exception text such as
+  /// "DioException [bad response]: …" or "Max retry attempts exceeded").
+  static String friendlyStoredError(String raw) {
+    final s = raw.trim();
+    if (s == 'Max retry attempts exceeded' ||
+        s.startsWith('Max retries exceeded')) {
+      return 'Auto-sync stopped after $maxRetryAttempts tries. Tap Retry to try again.';
+    }
+    if (s.startsWith('DioException') || s.startsWith('DioError')) {
+      final m = RegExp(r'status code of (\d{3})').firstMatch(s);
+      if (m != null) {
+        final code = int.parse(m.group(1)!);
+        if (code >= 500) return 'Server error ($code)';
+        if (code == 401) return 'Session expired — please log in again';
+        if (code == 403) return "Rejected by server: you don't have permission for this action";
+        if (code == 404) return 'Rejected by server: the record was not found (it may have been deleted or moved)';
+        return 'Rejected by server ($code)';
+      }
+      if (s.contains('timeout') || s.contains('Timeout')) {
+        return 'Timed out — the network is too slow right now';
+      }
+      return 'No connection to the server';
+    }
+    if (s.contains('SocketException') || s.contains('Failed host lookup') ||
+        s.contains('Connection refused') || s.contains('Network is unreachable')) {
+      return 'No connection to the server';
+    }
+    final apiMatch = RegExp(r'^ApiException: (.*) \(statusCode: (\w+)\)$').firstMatch(s);
+    if (apiMatch != null) return apiMatch.group(1)!;
+    for (final p in ['Exception: ', 'FormatException: ', 'SyncException: ']) {
+      if (s.startsWith(p)) return _clean(s.substring(p.length)) ?? s;
+    }
+    return _clean(s) ?? 'Unknown error';
   }
 
   Future<SyncResult> _syncAllOnce({int? projectId}) async {
@@ -223,10 +372,8 @@ class SyncService {
       // Preserve the existing syncError if set (e.g. a 4xx permission error)
       // so the UI shows the real reason rather than a generic message.
       if (entry.retryCount >= maxRetryAttempts) {
-        final msg = (entry.syncError?.isNotEmpty ?? false)
-            ? entry.syncError!
-            : 'Max retry attempts exceeded';
-        await _markAsPermanentError(entry.id, msg);
+        // Keep the real reason so the user sees why it failed.
+        await _markAsPermanentError(entry.id, stoppedMessage(entry.syncError));
         result.failed++;
         continue;
       }
@@ -349,7 +496,7 @@ class SyncService {
       // Check if we should skip due to backoff.
       if (log.retryCount >= maxRetryAttempts) {
         await _markDailyLogAsPermanentError(
-            log.id, 'Max retry attempts exceeded');
+            log.id, stoppedMessage(log.syncError));
         result.failed++;
         continue;
       }
@@ -399,7 +546,7 @@ class SyncService {
           _logger.w('Daily log sync paused (network) at log ${log.id}');
           break;
         }
-        await _handleDailyLogSyncError(log.id, e);
+        await _handleDailyLogSyncError(log.id, e, retryCount: log.retryCount);
         result.failed++;
         _logger.e('Failed to sync daily log ${log.id}', error: e);
       }
@@ -424,8 +571,7 @@ class SyncService {
 
       // 4xx errors are validation errors — need user action.
       if (statusCode != null && statusCode >= 400 && statusCode < 500) {
-        final errorMessage = _extractErrorMessage(error.response?.data);
-        await _markAsPermanentError(entryId, errorMessage);
+        await _markAsPermanentError(entryId, friendlyError(error));
         return;
       }
 
@@ -436,7 +582,7 @@ class SyncService {
           .write(
         ProgressEntriesCompanion(
           syncStatus: Value(SyncStatus.failed.value),
-          syncError: Value(error.toString()),
+          syncError: Value(friendlyError(error as Object)),
           retryCount: Value(retryCount + 1),
         ),
       );
@@ -447,7 +593,8 @@ class SyncService {
           .write(
         ProgressEntriesCompanion(
           syncStatus: Value(SyncStatus.failed.value),
-          syncError: Value(error.toString()),
+          syncError: Value(friendlyError(error as Object)),
+          retryCount: Value(retryCount + 1),
         ),
       );
     }
@@ -457,14 +604,14 @@ class SyncService {
   ///
   /// Mirrors [_handleSyncError]: 4xx → permanent error, everything else →
   /// retryable failure.
-  Future<void> _handleDailyLogSyncError(int logId, dynamic error) async {
+  Future<void> _handleDailyLogSyncError(int logId, dynamic error,
+      {int retryCount = 0}) async {
     if (error is DioException) {
       final statusCode = error.response?.statusCode;
 
       // 4xx = permanent; do not retry.
       if (statusCode != null && statusCode >= 400 && statusCode < 500) {
-        final errorMessage = _extractErrorMessage(error.response?.data);
-        await _markDailyLogAsPermanentError(logId, errorMessage);
+        await _markDailyLogAsPermanentError(logId, friendlyError(error));
         return;
       }
 
@@ -474,7 +621,8 @@ class SyncService {
           .write(
         DailyLogsCompanion(
           syncStatus: Value(SyncStatus.failed.value),
-          syncError: Value(error.toString()),
+          syncError: Value(friendlyError(error as Object)),
+          retryCount: Value(retryCount + 1),
         ),
       );
     } else {
@@ -483,7 +631,8 @@ class SyncService {
           .write(
         DailyLogsCompanion(
           syncStatus: Value(SyncStatus.failed.value),
-          syncError: Value(error.toString()),
+          syncError: Value(friendlyError(error as Object)),
+          retryCount: Value(retryCount + 1),
         ),
       );
     }
@@ -524,17 +673,6 @@ class SyncService {
   /// endpoint (NestJS validation errors vs. plain strings vs. null). This
   /// helper normalises all cases to a single string so the UI always has
   /// something useful to display.
-  String _extractErrorMessage(dynamic data) {
-    if (data == null) return 'Unknown error';
-    if (data is String) return data;
-    if (data is Map) {
-      // NestJS typically returns { message: '...' } or { error: '...' }.
-      return data['message']?.toString() ??
-          data['error']?.toString() ??
-          'Validation error';
-    }
-    return 'Unknown error';
-  }
 
   /// Calculate exponential backoff delay.
   ///
@@ -586,6 +724,11 @@ class SyncService {
         .get();
 
     for (final item in queueItems) {
+      // Automatic tries used up — wait for the user's Retry.
+      if (item.retryCount >= maxRetryAttempts) {
+        await _markQueueStopped(item);
+        continue;
+      }
       try {
         final payload = jsonDecode(item.payload) as Map<String, dynamic>;
 
@@ -627,7 +770,7 @@ class SyncService {
           SyncQueueCompanion(
             retryCount: Value(item.retryCount + 1),
             lastAttemptAt: Value(DateTime.now()),
-            lastError: Value(e.toString()),
+            lastError: Value(friendlyError(e)),
           ),
         );
 
@@ -785,11 +928,7 @@ class SyncService {
       // queue position. The item will remain in the DB until the user clears
       // it, giving them visibility that something needs attention.
       if (item.retryCount >= maxRetryAttempts) {
-        await (_database.update(_database.syncQueue)
-              ..where((t) => t.id.equals(item.id)))
-            .write(const SyncQueueCompanion(
-          lastError: Value('Max retries exceeded — needs attention'),
-        ));
+        await _markQueueStopped(item);
         continue;
       }
 
@@ -1147,7 +1286,7 @@ class SyncService {
         // than waiting for a retry that will never succeed.
         final errorMsg = statusCode == 409
             ? 'Your approval was superseded — please review the current status'
-            : _extractErrorMessage(e.response?.data);
+            : friendlyError(e);
 
         // 4xx = permanent validation error — force retryCount to maxRetryAttempts
         // so the item is treated as permanently failed on the next cycle rather
@@ -1188,10 +1327,20 @@ class SyncService {
             .write(SyncQueueCompanion(
           retryCount: Value(item.retryCount + 1),
           lastAttemptAt: Value(DateTime.now()),
-          lastError: Value(e.toString()),
+          lastError: Value(friendlyError(e)),
         ));
       }
     }
+  }
+
+  /// Rewrites a queue row's error, once, to say automatic retries stopped
+  /// (keeping the real reason).
+  Future<void> _markQueueStopped(SyncQueueData item) async {
+    final msg = stoppedMessage(item.lastError);
+    if (msg == item.lastError) return;
+    await (_database.update(_database.syncQueue)
+          ..where((t) => t.id.equals(item.id)))
+        .write(SyncQueueCompanion(lastError: Value(msg)));
   }
 
   /// Add item to sync queue.
@@ -1433,6 +1582,65 @@ class SyncService {
 
     // Trigger sync
     await syncAll();
+  }
+
+  /// Gives every item whose automatic retries stopped (or that the server
+  /// rejected) a fresh set of tries. Used by "Retry All". Returns how many
+  /// items were reset.
+  Future<int> resetStoppedItems() async {
+    final p = await (_database.update(_database.progressEntries)
+          ..where((t) =>
+              t.syncStatus.equals(SyncStatus.error.value) |
+              t.syncStatus.equals(SyncStatus.failed.value)))
+        .write(const ProgressEntriesCompanion(
+      syncStatus: Value(0), // pending
+      retryCount: Value(0),
+    ));
+    final l = await (_database.update(_database.dailyLogs)
+          ..where((t) =>
+              t.syncStatus.equals(SyncStatus.error.value) |
+              t.syncStatus.equals(SyncStatus.failed.value)))
+        .write(const DailyLogsCompanion(
+      syncStatus: Value(0),
+      retryCount: Value(0),
+    ));
+    final q = await (_database.update(_database.syncQueue)
+          ..where((t) => t.retryCount.isBiggerOrEqualValue(1)))
+        .write(const SyncQueueCompanion(retryCount: Value(0)));
+    return p + l + q;
+  }
+
+  /// The most recent error message of anything still unsent, for a
+  /// "could not sync — <reason>" message after a manual retry.
+  Future<String?> latestErrorMessage() async {
+    final candidates = <(DateTime, String)>[];
+    final pe = await (_database.select(_database.progressEntries)
+          ..where((t) =>
+              t.syncStatus.isIn([SyncStatus.failed.value, SyncStatus.error.value]) &
+              t.syncError.isNotNull())
+          ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (pe != null) candidates.add((pe.createdAt, pe.syncError!));
+    final dl = await (_database.select(_database.dailyLogs)
+          ..where((t) =>
+              t.syncStatus.isIn([SyncStatus.failed.value, SyncStatus.error.value]) &
+              t.syncError.isNotNull())
+          ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (dl != null) candidates.add((dl.createdAt, dl.syncError!));
+    final qi = await (_database.select(_database.syncQueue)
+          ..where((t) => t.lastError.isNotNull())
+          ..orderBy([(t) => OrderingTerm.desc(t.lastAttemptAt)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (qi != null) {
+      candidates.add((qi.lastAttemptAt ?? qi.createdAt, qi.lastError!));
+    }
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) => b.$1.compareTo(a.$1));
+    return friendlyStoredError(candidates.first.$2);
   }
 
   /// Delete a progress entry that has not yet been synced (pending / failed / error).

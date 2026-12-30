@@ -64,15 +64,25 @@ class _FloorRow extends StatelessWidget {
           const SizedBox(height: 6),
           LayoutBuilder(builder: (context, c) {
             // ~84 px per tile: 4 columns on a typical phone, more on tablets.
+            // A plain Wrap, not a GridView: a GridView inside a collapsible
+            // tower (ExpansionTile with a PageStorageKey) read the tower's
+            // saved open/closed flag as its scroll offset and crashed —
+            // the blank screen when a tower was expanded.
+            const gap = 6.0;
             final cols = (c.maxWidth / 84).floor().clamp(3, 8);
-            return GridView.count(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              crossAxisCount: cols,
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
-              childAspectRatio: 1.25,
-              children: [for (final u in units) _FlatTile(unit: u, look: look(u), onOpen: onOpen)],
+            final w = ((c.maxWidth - gap * (cols - 1)) / cols).floorToDouble();
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final u in units)
+                  SizedBox(
+                    width: w,
+                    // Room for the flat number + a 2-line status pill.
+                    height: (w / 1.2).clamp(80, 120).toDouble(),
+                    child: _FlatTile(unit: u, look: look(u), onOpen: onOpen),
+                  ),
+              ],
             );
           }),
         ],
@@ -94,10 +104,10 @@ class _FlatTile extends StatelessWidget {
     return Opacity(
       opacity: look.enabled ? 1 : 0.5,
       child: Material(
-        color: color.withValues(alpha: 0.10),
+        color: color.withValues(alpha: 0.13),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: color.withValues(alpha: 0.45)),
+          side: BorderSide(color: color.withValues(alpha: 0.75), width: 1.3),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
@@ -117,13 +127,22 @@ class _FlatTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.grey.shade900),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  look.status,
-                  maxLines: 2,
-                  textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 9, height: 1.1, fontWeight: FontWeight.w600, color: color),
+                const SizedBox(height: 3),
+                // Solid status pill — each status its own colour.
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    look.status,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 8.5, height: 1.1, fontWeight: FontWeight.w700, color: Colors.white),
+                  ),
                 ),
               ],
             ),
@@ -134,12 +153,79 @@ class _FlatTile extends StatelessWidget {
   }
 }
 
-/// Colour + short label for a flat's overall snag status (dashboard tiles).
-SnagTileLook snagOverallLook(SnagUnitSummary u) => switch (u.overallStatus) {
-  SnagListStatus.unready => (status: 'Not Started', color: Colors.grey.shade600, enabled: true),
-  SnagListStatus.readyForSnag => (status: 'Ready · Snag ${u.currentRound}', color: Colors.purple, enabled: true),
-  SnagListStatus.snagging => (status: 'Snag ${u.currentRound}', color: Colors.deepOrange, enabled: true),
-  SnagListStatus.desnagging => (status: 'De-snag ${u.currentRound}', color: Colors.blue, enabled: true),
-  SnagListStatus.released => (status: 'Snag ${u.currentRound} closed', color: Colors.teal, enabled: true),
-  SnagListStatus.handoverReady => (status: 'Customer ready', color: Colors.green.shade700, enabled: true),
-};
+/// Status colours — one clearly different colour per flat status.
+abstract final class SnagStatusColors {
+  static const notStarted = Color(0xFF6B7280); // grey
+  static const ready = Color(0xFF7C3AED); // purple
+  static const snagOpen = Color(0xFFEA580C); // orange
+  static const desnag = Color(0xFF2563EB); // blue
+  static const roundClosed = Color(0xFF0D9488); // teal
+  static const customerReady = Color(0xFF15803D); // green
+  static const waiting = Color(0xFFB45309); // amber
+  static const stepDone = Color(0xFF4F46E5); // indigo
+  static const locked = Color(0xFF9CA3AF); // light grey
+}
+
+/// Colour + short label for a flat's actual current status (its real
+/// round, e.g. "Ready for Snag 3" — never relative to another step).
+SnagTileLook snagOverallLook(SnagUnitSummary u) {
+  final r = u.currentRound;
+  if (u.isNotStarted) {
+    return (status: 'Not started', color: SnagStatusColors.notStarted, enabled: true);
+  }
+  return switch (u.overallStatus) {
+    SnagListStatus.unready => (status: 'Not started', color: SnagStatusColors.notStarted, enabled: true),
+    SnagListStatus.readyForSnag => (status: 'Ready for Snag $r', color: SnagStatusColors.ready, enabled: true),
+    SnagListStatus.snagging => (status: 'Snag $r open', color: SnagStatusColors.snagOpen, enabled: true),
+    SnagListStatus.desnagging => (status: 'De-snag $r', color: SnagStatusColors.desnag, enabled: true),
+    SnagListStatus.released => (status: 'Snag $r closed', color: SnagStatusColors.roundClosed, enabled: true),
+    SnagListStatus.handoverReady => (status: 'Customer ready', color: SnagStatusColors.customerReady, enabled: true),
+  };
+}
+
+/// Colour key for the statuses on screen, with how many flats have each.
+class SnagStatusLegend extends StatelessWidget {
+  final List<SnagTileLook> looks;
+  const SnagStatusLegend({super.key, required this.looks});
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = <String, (Color, int)>{};
+    for (final l in looks) {
+      final prev = counts[l.status];
+      counts[l.status] = (l.color, (prev?.$2 ?? 0) + 1);
+    }
+    if (counts.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final e in counts.entries)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: e.value.$1.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: e.value.$1.withValues(alpha: 0.6)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(color: e.value.$1, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 5),
+                  Text('${e.key} · ${e.value.$2}',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: e.value.$1)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

@@ -20,9 +20,9 @@ void main() {
   });
 
   group('NetworkStatus', () {
-    test('a request waiting > 4 s marks the network slow; answering clears it', () {
+    test('a request waiting > 8 s marks the network slow; answering clears it', () {
       final id = status.begin();
-      clock = clock.add(const Duration(seconds: 3));
+      clock = clock.add(const Duration(seconds: 7));
       status.evaluate();
       expect(status.health.value, NetworkHealth.ok);
 
@@ -50,6 +50,37 @@ void main() {
       clock = clock.add(const Duration(seconds: 100));
       status.evaluate();
       expect(status.health.value, NetworkHealth.ok);
+    });
+
+    test('the slow strip is not shown for ever, and can be closed', () {
+      final a = status.begin();
+      clock = clock.add(const Duration(seconds: 9));
+      status.evaluate();
+      expect(status.health.value, NetworkHealth.slow);
+      // Still waiting, but shown long enough → hidden.
+      clock = clock.add(NetworkStatus.maxSlowShown + const Duration(seconds: 1));
+      status.evaluate();
+      expect(status.health.value, NetworkHealth.ok);
+      status.end(a);
+
+      // Closed by the user → stays away for the snooze time.
+      status.begin();
+      clock = clock.add(const Duration(seconds: 9));
+      status.evaluate();
+      expect(status.health.value, NetworkHealth.slow);
+      status.dismiss();
+      expect(status.health.value, NetworkHealth.ok);
+      status.reportOfflineFallback();
+      expect(status.health.value, NetworkHealth.ok);
+    });
+
+    test('background sync requests are not counted', () async {
+      expect(NetworkStatus.isQuiet, isFalse);
+      final inside = await NetworkStatus.quiet(() async {
+        await Future<void>.delayed(Duration.zero);
+        return NetworkStatus.isQuiet;
+      });
+      expect(inside, isTrue);
     });
   });
 

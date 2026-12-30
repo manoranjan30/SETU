@@ -1869,10 +1869,101 @@
   .mobile-app .mobile-app-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+.snag-steps, .snag-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.snag-steps button, .snag-filters button {
+  flex: 1 0 auto;
+  padding: 9px 6px;
+  font-size: 13px;
+  border-bottom: 2px solid transparent;
+  color: var(--field-muted);
+}
+.snag-steps button[aria-current], .snag-filters button[aria-pressed="true"] {
+  border-color: var(--field-link);
+  color: var(--field-link);
+  font-weight: 650;
+}
+.snag-choice {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  width: 100%;
+  text-align: left;
+  border-bottom: 1px solid #8884;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.snag-choice svg { flex-shrink: 0; }
+.snag-choice[aria-expanded="true"] svg { transform: rotate(90deg); }
+.snag-choice small { display: block; color: var(--field-muted); margin-top: 5px; }
+.snag-point-row, .snag-evidence {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #8884;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.snag-point-row .snag-choice { border: none; padding: 0; }
+.snag-point-row .mobile-chip { white-space: normal; }
+.snag-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.mobile-snag label:focus-within { outline: 2px solid var(--field-link); }
+.snag-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.snag-crumbs button { color: var(--field-link); min-height: 40px; }
+.snag-floor h3 { font-weight: 650; font-size: 13px; margin-bottom: 8px; }
+.snag-floor h3 small { color: var(--field-muted); margin-left: 8px; font-weight: 400; }
+.snag-floor > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 7px;
+}
+.snag-floor button {
+  color: var(--field-muted);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 7px;
+  min-height: 68px;
+  padding: 7px 3px;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.snag-floor button strong { display: block; font-size: 14px; }
+.snag-floor button small { display: block; font-size: 11px; margin-top: 4px; }
+.snag-floor button:is([data-status="Completed"],[data-status="Customer ready"]) { color: #187348; }
+.snag-floor button:is([data-status="Ready for snagging"],[data-status="Ready to request"],[data-status="De-snagging"]) { color: var(--field-link); }
+.snag-floor button[data-status="Snagging"] { color: var(--field-warning); }
+.snag-floor button[data-status="Locked"] { opacity: .65; }
 .mobile-snag-units {
   display: grid;
-  gap: 6px;
+  gap: 0;
+  overflow-wrap: anywhere;
 }
+.mobile-snag .mobile-snag-units .mobile-project-row {
+  border-radius: 0;
+  box-shadow: none;
+  padding: 12px;
+}
+.mobile-snag-units .mobile-chip { white-space: normal; text-align: center; }
+.mobile-point-history {
+  display: grid;
+  gap: 4px;
+  color: var(--field-muted);
+  overflow-wrap: anywhere;
+}
+.mobile-point-history summary { cursor: pointer; padding-block: 8px; color: var(--field-link); }
+.mobile-point-history details > div { border-left: 2px solid currentColor; padding-left: 10px; margin-bottom: 10px; }
+.mobile-point-history small { display: block; }
 
 .mobile-snag .mobile-snag-units .mobile-project-row {
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.8fr) 16px;

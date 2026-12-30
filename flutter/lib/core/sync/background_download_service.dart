@@ -5,7 +5,10 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:dio/dio.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart'
+    show FileInfo, HttpExceptionWithStatus;
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
@@ -16,9 +19,12 @@ import 'package:setu_mobile/core/database/app_database.dart';
 import 'package:setu_mobile/core/media/photo_cache_manager.dart';
 import 'package:setu_mobile/core/media/photo_compressor.dart';
 import 'package:setu_mobile/core/network/offline_download_http.dart';
+import 'package:setu_mobile/core/network/offline_mode.dart';
 import 'package:setu_mobile/core/diagnostics/crash_reporter.dart';
 import 'package:setu_mobile/core/sync/download_notification.dart';
+import 'package:setu_mobile/core/sync/download_policy.dart';
 import 'package:setu_mobile/core/storage/offline_blob_store.dart';
+import 'package:setu_mobile/core/sync/offline_space.dart';
 import 'package:setu_mobile/core/sync/offline_window.dart';
 import 'package:setu_mobile/core/sync/snag_offline_cache.dart';
 
@@ -291,6 +297,8 @@ class BackgroundDownloadService {
 
   /// SharedPreferences key: cumulative bytes downloaded in the last run.
   static const prefTotalBytes = 'bg_total_bytes';
+  /// Seed for this phone's fixed off-peak start offset (0–30 min).
+  static const prefJitterSeed = 'bg_jitter_seed';
 
   /// SharedPreferences key: user preference for auto-download on WiFi.
   static const prefAutoDownload = 'bg_auto_download';
@@ -437,6 +445,30 @@ class BackgroundDownloadService {
     }
     return _stopRequested;
   }
+
+  /// Photo phase: phone storage full and no old photo could be removed.
+  bool _spaceFull = false;
+
+  /// This run's pacing / back-off (gentle in working or peak hours).
+  DownloadThrottle _throttle = DownloadThrottle(gentle: false);
+
+  /// False in working hours: only open-snag photos are fetched; the bulk
+  /// waits for an off-hours run.
+  bool _bulkPhotos = true;
+
+  /// Waits until fewer than [limit] requests of this run are in flight.
+  int _inFlight = 0;
+  Future<void> _slot(int Function() limit) async {
+    while (_inFlight >= limit()) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    _inFlight++;
+  }
+
+  void _release() => _inFlight = _inFlight > 0 ? _inFlight - 1 : 0;
+
+  /// Bytes of old photos removed this run to make room.
+  int _bytesEvicted = 0;
 
   // Live counters for the progress ticker.
   DownloadMath? _math;
@@ -624,8 +656,10 @@ class BackgroundDownloadService {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - lastSync < 6 * 3600 * 1000) return; // 6h minimum gap
 
+      // Peak hours: wait for the phone's off-peak slot.
+      if (!await _autoAllowedNow(prefs)) return;
       _log.i('BackgroundDownload: WiFi detected, starting auto-download');
-      await _performDownload(prefs);
+      await _performDownload(prefs, manual: false);
     });
   }
 
@@ -664,7 +698,7 @@ class BackgroundDownloadService {
     final runState = prefs.getString(prefRunState);
     if (runState == 'running' && !_isDownloading) {
       CrashReporter.instance.breadcrumb('Offline download: continuing interrupted run');
-      await _performDownload(prefs);
+      await _performDownload(prefs, manual: true);
       return;
     }
     if (runState == 'paused' && !_isDownloading) {
@@ -674,10 +708,60 @@ class BackgroundDownloadService {
     }
     final pending = prefs.getBool(prefPendingBgDownload) ?? false;
     if (!pending || _isDownloading) return;
+    // Peak hours: keep the flag; it runs in this phone's off-peak slot.
+    if (!await _autoAllowedNow(prefs)) return;
     // Clear the flag before starting so it isn't processed again on the next
     // resume if the download is still in progress.
     await prefs.setBool(prefPendingBgDownload, false);
-    await _performDownload(prefs);
+    await _performDownload(prefs, manual: false);
+  }
+
+  // ---- Peak-hour policy ----------------------------------------------------
+
+  /// Clock, overridable in tests.
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
+
+  DownloadPolicy? _policy;
+  Timer? _deferred;
+
+  /// Per-phone policy; the random off-peak offset is kept in prefs so it
+  /// is the same every day.
+  Future<DownloadPolicy> _policyFor(SharedPreferences prefs) async {
+    if (_policy != null) return _policy!;
+    var seed = prefs.getInt(prefJitterSeed);
+    if (seed == null) {
+      seed = DateTime.now().microsecondsSinceEpoch & 0x7fffffff;
+      await prefs.setInt(prefJitterSeed, seed);
+    }
+    return _policy = DownloadPolicy(deviceSeed: seed);
+  }
+
+  /// True when an automatic download may start now. Otherwise schedules
+  /// one retry at this phone's next off-peak slot (while the app runs).
+  Future<bool> _autoAllowedNow(SharedPreferences prefs) async {
+    final policy = await _policyFor(prefs);
+    final now = clock();
+    if (policy.autoAllowed(now)) return true;
+    final at = policy.nextAutoStart(now);
+    _deferred?.cancel();
+    _deferred = Timer(at.difference(now), () {
+      _deferred = null;
+      _runDeferredAuto();
+    });
+    _log.i('BackgroundDownload: peak hours — automatic download deferred to $at');
+    return false;
+  }
+
+  Future<void> _runDeferredAuto() async {
+    if (_isDownloading) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool(prefAutoDownload) ?? true)) return;
+    if (prefs.getBool(prefPendingBgDownload) ?? false) {
+      await checkAndRunPendingDownload();
+    } else {
+      await downloadIfStale();
+    }
   }
 
   // ---- Manual trigger (from settings UI) ----------------------------------
@@ -690,26 +774,36 @@ class BackgroundDownloadService {
   Future<void> downloadNow() async {
     if (_isDownloading) return; // Prevent double-tap
     final prefs = await SharedPreferences.getInstance();
-    await _performDownload(prefs);
+    await _performDownload(prefs, manual: true);
   }
 
-  /// Trigger a download only if the last completed download is older than
-  /// [staleAfter]. Defaults to 1 hour so reconnect events don't spam the
-  /// server when the device frequently drops and regains signal on-site.
+  /// Automatic refresh when signal comes back (called by
+  /// [ConnectivitySyncService] after the sync queue was sent).
   ///
-  /// Called by [ConnectivitySyncService] when the device comes back online,
-  /// ensuring the offline cache is refreshed with current server data without
-  /// requiring a WorkManager flag to be set first.
+  /// Server-friendly: only when the offline data is older than
+  /// [staleAfter] (6 h), only on Wi-Fi (mobile data is for "Download Now"),
+  /// and never in peak hours — then it waits for this phone's off-peak
+  /// slot. Uploading the user's saved work is not affected by any of this.
   Future<void> downloadIfStale({
-    Duration staleAfter = const Duration(hours: 1),
+    Duration staleAfter = DownloadPolicy.reconnectStaleAfter,
+    bool requireWifi = true,
   }) async {
     if (_isDownloading) return;
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getString(prefRunState) == 'paused') return; // user paused it
+    if (!(prefs.getBool(prefAutoDownload) ?? true)) return;
     final lastSync = prefs.getInt(prefLastSyncMs) ?? 0;
-    final ageMs = DateTime.now().millisecondsSinceEpoch - lastSync;
+    final ageMs = clock().millisecondsSinceEpoch - lastSync;
     if (ageMs < staleAfter.inMilliseconds) return; // still fresh — skip
-    await _performDownload(prefs);
+    if (requireWifi) {
+      try {
+        if (!_isWifi(await Connectivity().checkConnectivity())) return;
+      } catch (_) {
+        return;
+      }
+    }
+    if (!await _autoAllowedNow(prefs)) return;
+    await _performDownload(prefs, manual: false);
   }
 
   // ---- Core download logic ------------------------------------------------
@@ -726,9 +820,25 @@ class BackgroundDownloadService {
   /// Runs inside [OfflineDownloadZone] and as an Android foreground service
   /// ([DownloadNotification]) so it keeps going when the user leaves the
   /// screen or the app. Pause/stop take effect at the next safe point.
-  Future<void> _performDownload(SharedPreferences prefs) async {
+  Future<void> _performDownload(SharedPreferences prefs,
+      {bool manual = true}) async {
     if (_isDownloading) return;
+    // User switched to offline mode — no network use at all. Read from
+    // prefs so the WorkManager isolate respects it too.
+    await prefs.reload();
+    if (prefs.getBool(OfflineMode.prefKey) ?? false) {
+      _emit(const DownloadProgress(
+        status: DownloadStatus.error,
+        errorMessage: 'Offline mode is on — switch to Online to download.',
+      ));
+      return;
+    }
     _isDownloading = true;
+    // Peak-hour friendly pacing for this run (see DownloadPolicy).
+    final startedAt = clock();
+    _throttle = DownloadThrottle(
+        gentle: DownloadPolicy.gentle(startedAt, manual: manual));
+    _bulkPhotos = DownloadPolicy.bulkPhotos(startedAt, manual: manual);
     _paused = false;
     _stopRequested = false;
     _runDone = Completer<void>();
@@ -739,6 +849,8 @@ class BackgroundDownloadService {
     _photosFetched = 0;
     _photosTotal = 0;
     _photoBytes = 0;
+    _spaceFull = false;
+    _bytesEvicted = 0;
     _stepIndex = 0;
     _stepSub = 0;
     _stepLabel = 'Starting…';
@@ -761,7 +873,7 @@ class BackgroundDownloadService {
     var bytesUsed = 0;
     var capped = false;
     try {
-      await OfflineDownloadZone.run(() async {
+      await OfflineDownloadZone.run(throttle: _throttle, () async {
         final steps = <(String, Future<int> Function(int used))>[
           ('Projects', (_) => _downloadProjects()),
           ('Activity lists', (u) => _downloadActivityLists(prefs, u)),
@@ -800,6 +912,7 @@ class BackgroundDownloadService {
           return;
         }
         bytesUsed += await _downloadAllPhotos(bytesUsed);
+        if (_spaceFull) capped = true;
       });
 
       final stopped = _stopRequested;
@@ -831,7 +944,9 @@ class BackgroundDownloadService {
       _stepLabel = stopped
           ? 'Stopped — what was downloaded is saved'
           : capped
-              ? 'Storage limit reached'
+              ? 'Storage full — latest data saved; some older photos not downloaded'
+              : _bytesEvicted > 0
+                  ? 'Download complete · ${formatBytes(_bytesEvicted)} of old photos removed to make room'
               : DownloadMeter.changed == 0 && _photosDone == 0
                   ? 'Up to date — nothing new to download'
                   : 'Download complete';
@@ -887,18 +1002,24 @@ class BackgroundDownloadService {
     final sources = <(List<String>, int)>[];
     try {
       sources.add((
-        (await _snagPhotoUrls()).map(ApiEndpoints.resolveUrl).toList(),
+        (await _snagPhotoUrls(openOnly: !_bulkPhotos))
+            .map(ApiEndpoints.resolveUrl)
+            .toList(),
         maxSnagPhotosPerRun
       ));
     } catch (_) {}
     if (await _halt()) return 0;
-    try {
-      sources.add((await _observationPhotoUrls(), maxObservationPhotosPerRun));
-    } catch (_) {}
-    if (await _halt()) return 0;
-    try {
-      sources.add((await _inspectionAndIncidentPhotoUrls(), maxInspectionPhotosPerRun));
-    } catch (_) {}
+    // Working hours: open snag points only — the bulk (observation,
+    // checklist, incident and closed-snag photos) waits for an off-hours run.
+    if (_bulkPhotos) {
+      try {
+        sources.add((await _observationPhotoUrls(), maxObservationPhotosPerRun));
+      } catch (_) {}
+      if (await _halt()) return 0;
+      try {
+        sources.add((await _inspectionAndIncidentPhotoUrls(), maxInspectionPhotosPerRun));
+      } catch (_) {}
+    }
     if (sources.every((s) => s.$1.isEmpty)) {
       _photoPhase = true;
       _stepLabel = 'No photos to download';
@@ -906,12 +1027,22 @@ class BackgroundDownloadService {
     }
     final cacheManager = SetuPhotoCacheManager();
 
+    // Photos this run needs (already on the phone or just downloaded) —
+    // never removed to make room.
+    final keep = <String>{};
+    Directory? photoDir;
+
     Future<List<String>> missing(List<String> urls, int cap) async {
       final out = <String>[];
       for (final url in urls) {
         if (out.length >= cap) break;
         try {
-          if (await cacheManager.getFileFromCache(url) != null) continue;
+          final have = await cacheManager.getFileFromCache(url);
+          if (have != null) {
+            keep.add(have.file.path);
+            photoDir ??= Directory(have.file.parent.path);
+            continue;
+          }
         } catch (_) {}
         out.add(url);
       }
@@ -941,16 +1072,55 @@ class BackgroundDownloadService {
     _emitState(DownloadStatus.downloading);
     if (queue.isEmpty) return 0;
 
+    // The 500 MB limit is what is really on the phone (lists + photos),
+    // not what this run fetched. When the next photo would not fit, the
+    // oldest photos this run does not need are removed to make room, so
+    // the latest data always gets in. Only if nothing can be removed does
+    // the download stop ("Storage limit reached").
+    var onDisk = await cachedStorageBytes();
+    Future<void>? freeing;
+    Future<bool> ensureRoom() async {
+      while (freeing != null) {
+        await freeing; // one worker frees space at a time
+      }
+      final avg = _fallbackAvgPhoto.clamp(100 * 1024, 2 * 1024 * 1024);
+      if (onDisk + avg <= maxStorageBytes) return true;
+      final done = Completer<void>();
+      freeing = done.future;
+      try {
+        // Free a chunk (≥ 25 MB) so this does not run for every photo.
+        final need = onDisk + avg - maxStorageBytes + 25 * 1024 * 1024;
+        _stepLabel = 'Storage full — removing oldest photos…';
+        final freed =
+            await OfflineSpace.freeOldestPhotos(need, keep, dir: photoDir);
+        onDisk = (onDisk - freed).clamp(0, onDisk);
+        _bytesEvicted += freed;
+        return onDisk + avg <= maxStorageBytes;
+      } finally {
+        freeing = null;
+        done.complete();
+      }
+    }
+
     var next = 0;
     var totalBytes = 0;
     Future<void> worker() async {
       while (true) {
         if (await _halt()) return;
-        if (alreadyUsedBytes + totalBytes >= maxStorageBytes) return;
+        if (_spaceFull) return;
+        if (next >= queue.length) return;
+        if (!await ensureRoom()) {
+          _spaceFull = true;
+          return;
+        }
         if (next >= queue.length) return;
         final url = queue[next++];
+        await _slot(() => _throttle.photoParallel);
         try {
-          final info = await cacheManager.downloadFile(url);
+          await _throttle.beforeRequest();
+          final t0 = DateTime.now();
+          var info = await cacheManager.downloadFile(url);
+          _throttle.after(DateTime.now().difference(t0));
           final size = await info.file.length();
           DownloadMeter.bytes += size;
           _photoBytes += size;
@@ -959,23 +1129,33 @@ class BackgroundDownloadService {
           try {
             final small = await PhotoCompressor.shrinkDownloaded(info.file.path);
             if (small != null) {
-              await cacheManager.putFile(url, Uint8List.fromList(small),
+              final f = await cacheManager.putFile(url, Uint8List.fromList(small),
                   fileExtension: 'jpg');
+              info = FileInfo(f, info.source, info.validTill, url);
               stored = small.length;
             }
           } catch (_) {}
+          keep.add(info.file.path);
+          photoDir ??= Directory(info.file.parent.path);
+          onDisk += stored;
           totalBytes += stored;
           _photosFetched++;
-        } catch (_) {
-          // Missing/unreachable file — try again next run.
+        } catch (e) {
+          // Missing/unreachable file — try again next run. A busy server
+          // (429/503) makes the rest of the run back off.
+          if (e is HttpExceptionWithStatus) {
+            _throttle.after(Duration.zero, status: e.statusCode);
+          }
+        } finally {
+          _release();
         }
         _photosDone++;
         _stepLabel = 'Photos $_photosDone of $_photosTotal';
       }
     }
 
-    // 3 at a time: much faster on high-latency mobile networks, still
-    // gentle on the server.
+    // Up to 3 workers; _slot() caps how many are in flight (2 in gentle
+    // mode, 1 while the server is struggling).
     await Future.wait([worker(), worker(), worker()]);
     _log.i('BackgroundDownload: photos — $_photosDone of $_photosTotal');
     return totalBytes;
@@ -1350,6 +1530,7 @@ class BackgroundDownloadService {
         if (capped || await _halt()) return;
         if (next >= jobs.length) return;
         final (projectId, nodeId) = jobs[next++];
+        await _slot(() => _throttle.parallel);
         try {
           final rawActivities =
               await _apiClient.getExecutionReadyActivities(projectId, nodeId);
@@ -1370,6 +1551,8 @@ class BackgroundDownloadService {
           }
         } catch (_) {
           // Per-node failure is non-fatal — continue with the next node.
+        } finally {
+          _release();
         }
         done++;
         _sub(done, jobs.length);
@@ -1378,6 +1561,8 @@ class BackgroundDownloadService {
       }
     }
 
+    // Up to 6 workers; _slot() caps how many are in flight (2 in gentle
+    // mode, 1 while the server is struggling).
     await Future.wait(List.generate(
         _workPackageParallel.clamp(1, jobs.length), (_) => worker()));
     return totalBytes;
@@ -1828,7 +2013,7 @@ class BackgroundDownloadService {
 
   /// Snag evidence photo URLs (most useful first, see [snagPhotoUrls]) of
   /// every downloaded unit — for users with snag access only.
-  Future<List<String>> _snagPhotoUrls() async {
+  Future<List<String>> _snagPhotoUrls({bool openOnly = false}) async {
     if (!await _userHasSnagAccess()) return const [];
     final projectIds = (await _database.selectOnlyDistinctProjectIds()).toSet();
     final cache = await SnagOfflineCache.create();
@@ -1840,6 +2025,7 @@ class BackgroundDownloadService {
         collectSnagPhotoUrls(l, tiers, seen);
       }
     });
+    if (openOnly) return tiers[0];
     return [...tiers[0], ...tiers[1], ...tiers[2]];
   }
   /// Emit a [DownloadProgress] event to all current stream listeners.
@@ -1872,6 +2058,7 @@ class BackgroundDownloadService {
   /// Stops the WiFi listener and closes the progress stream controller so
   /// any downstream stream consumers are properly notified of closure.
   void dispose() {
+    _deferred?.cancel();
     stopWifiListener();
     _progressCtrl.close();
   }

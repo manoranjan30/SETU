@@ -20,6 +20,7 @@ import 'package:setu_mobile/features/progress/presentation/pages/progress_approv
 import 'package:setu_mobile/features/progress/presentation/pages/progress_hub_page.dart';
 import 'package:setu_mobile/features/projects/data/models/project_model.dart';
 import 'package:setu_mobile/features/projects/presentation/cubit/dashboard_cubit.dart';
+import 'package:setu_mobile/features/projects/presentation/widgets/quick_access_modules.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/quality_approval_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/bloc/quality_site_obs_bloc.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/quality_approvals_page.dart';
@@ -243,6 +244,9 @@ class _DashboardViewState extends State<_DashboardView> {
                 owningCompany: _owningCompany,
               ),
               const SizedBox(height: 16),
+
+              // ── Quick access: this user's 4 most-used modules here ──────
+              QuickAccessModules(project: project),
 
               // ── Action stat cards (pending items the user must act on) ───
               _StatCardsSection(project: project, ps: ps),

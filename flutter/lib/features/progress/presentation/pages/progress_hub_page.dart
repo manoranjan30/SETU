@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/core/usage/module_usage.dart';
 import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/features/labor/presentation/bloc/labor_bloc.dart';
 import 'package:setu_mobile/features/labor/presentation/pages/labor_presence_page.dart';
@@ -22,7 +23,15 @@ class ProgressHubPage extends StatelessWidget {
   const ProgressHubPage({super.key, required this.project});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ModuleHubScope(
+        hub: 'progress',
+        projectId: project.id,
+        projectName: project.name,
+        // Builder: the tiles must sit below the scope to find it.
+        child: Builder(builder: _buildHub),
+      );
+
+  Widget _buildHub(BuildContext context) {
     final ps = PermissionService.of(context);
     final theme = Theme.of(context);
 
@@ -121,7 +130,7 @@ class _HubTile extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
-        onTap: onTap,
+        onTap: ModuleHubScope.tile(context, title: title, color: color, onTap: onTap),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
