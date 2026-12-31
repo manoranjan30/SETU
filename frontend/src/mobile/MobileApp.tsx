@@ -47,6 +47,7 @@ import { downloadBlob } from "../utils/file-download.utils";
 import { getPublicFileUrl } from "../api/baseUrl";
 import { PermissionCode } from "../config/permissions";
 import { useAuth } from "../context/AuthContext";
+import { syncSnags } from "./snagQueue";
 import { qualityService } from "../services/quality.service";
 import {
   planningExtensionService,
@@ -71,7 +72,7 @@ const MobileFinishingWorkspace = lazy(() => import("../pages/execution/Finishing
 
 function MobileFinishingPage() {
   const { projectId } = useParams();
-  return <MobileShell title="Finishing Tracker" hideQuickActions><Suspense fallback={<LoadingCard />}><MobileFinishingWorkspace key={projectId} project={Number(projectId)} mobile /></Suspense></MobileShell>;
+  return <MobileShell title="Finishing Tracker"><Suspense fallback={<LoadingCard />}><MobileFinishingWorkspace key={projectId} project={Number(projectId)} mobile /></Suspense></MobileShell>;
 }
 
 const fieldMenus = {
@@ -431,24 +432,16 @@ function MobileNotificationShade({
   );
 }
 
-function MobileQuickFab({ projectId }: { projectId?: string }) {
-  if (!projectId) return null;
-  return (
-    <div className="mobile-fab-menu">
-      <Link to={`/m/projects/${projectId}/quality/locations`} title="Raise RFI">
-        <Plus size={20} />
-      </Link>
-      <Link to={`/m/projects/${projectId}/quality/approvals`} title="Approvals">
-        <ClipboardCheck size={19} />
-      </Link>
-      <Link to={`/m/projects/${projectId}/quality/observations`} title="Observations">
-        <AlertTriangle size={19} />
-      </Link>
-    </div>
-  );
-}
 
-function MobileShell({ title, subtitle, children, hideQuickActions = false }: { title: string; subtitle?: string; children: React.ReactNode; hideQuickActions?: boolean }) {
+function MobileShell({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
+  const { pathname } = useLocation();
+  function back() {
+    const event = new Event("mobile-back", { cancelable: true });
+    if (!window.dispatchEvent(event)) return;
+    const route = pathname.replace(/\/$/, "");
+    const parent = route.replace(/\/quality\/(?:materials\/cubes|inspections\/[^/]+)$|\/(?:pour-card|pre-pour-clearance|new)$|\/locations\/[^/]+$|\/[^/]+$/, match => match.startsWith("/quality/") ? "/quality" : "");
+    navigate(route === "/m/projects" ? "/m/projects" : parent === "/m" ? "/m/projects" : parent, { replace: true });
+  }
   const navigate = useNavigate();
   const { projectId } = useParams();
   const { logout } = useAuth();
@@ -481,7 +474,7 @@ function MobileShell({ title, subtitle, children, hideQuickActions = false }: { 
     <div className={`mobile-app mobile-theme-${theme} mobile-site-${siteMode}`}>
       <div className="mobile-shell">
         <header className="mobile-topbar">
-          <button className="mobile-icon-button" onClick={() => navigate(-1)} type="button" aria-label="Go back">
+          <button className="mobile-icon-button" onClick={back} type="button" aria-label="Go back">
             <ArrowLeft size={19} />
           </button>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -533,7 +526,6 @@ function MobileShell({ title, subtitle, children, hideQuickActions = false }: { 
           </details>
         </header>
         <main className="mobile-page">{children}</main>
-        {!hideQuickActions && <MobileQuickFab projectId={projectId} />}
         <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
           <NavLink to="/m/projects" end>
             <Home size={19} />
@@ -4466,6 +4458,23 @@ function MobileSnagPage() {
 }
 
 export default function MobileApp() {
+  const { user } = useAuth();
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    const sync = () => void syncSnags(user.id, () => active && !!localStorage.getItem("token") &&
+      JSON.parse(localStorage.getItem("user") || "null")?.id === user.id).catch(() => undefined);
+    sync();
+    const timer = window.setInterval(sync, 30000);
+    window.addEventListener("online", sync);
+    window.addEventListener("snag-queue", sync);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("online", sync);
+      window.removeEventListener("snag-queue", sync);
+    };
+  }, [user?.id]);
   return (
     <Routes>
       <Route index element={<Navigate to="projects" replace />} />

@@ -17,6 +17,7 @@ import {
   type SnagVendor,
 } from "../services/snag.service";
 import { downloadBlob } from "../utils/file-download.utils";
+import { cachedSnag, enqueueSnag, pendingSnags, resolveSnag, type PendingSnag } from "./snagQueue";
 
 type PointAction = "raise" | "rectify" | "confirm" | "reject" | "hold";
 type Editor = { action: PointAction; item?: SnagItemDetail };
@@ -43,14 +44,6 @@ const itemLabels = {
 };
 const SnagPhotoEditor = lazy(() => import("../components/quality/ImageAnnotationEditor"));
 
-async function uploadPointPhoto(file: File) {
-  const body = new FormData();
-  body.append("file", file);
-  const { data } = await api.post("/files/upload", body);
-  const url = data?.url || data?.path || data?.fileUrl;
-  if (typeof url !== "string" || !url) throw new Error("Upload returned no file URL");
-  return url;
-}
 
 function SnagAnalyticsPanel({ report }: { report: SnagAnalytics }) {
   const [dimension, setDimension] = useState("byProcessStep");
@@ -165,6 +158,10 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const [tower, setTower] = useState<number | null>(null);
   const [customerReady, setCustomerReady] = useState(false);
   const [unit, setUnit] = useState<SnagUnitSummary | null>(null);
+  const [pending, setPending] = useState<PendingSnag[]>([]);
+  const owner = Number(user?.id);
+  const cacheKey = `${owner}:${projectId}:`;
+  const loadUnits = () => cachedSnag(cacheKey + "units", () => snagService.listUnits(projectId));
   const [detail, setDetail] = useState<SnagListDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -221,7 +218,8 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const points = current?.items ?? [];
   const activePoints = points.filter((item) => (item.verifierLevelOrder || 1) === level);
   const closeWithoutPoints = !activePoints.length && current?.snagPhaseStatus === "open";
-  const canClose = thisStageActive && checker && (closeWithoutPoints
+  const waiting = pending.filter(job => job.list === detail?.id);
+  const canClose = !waiting.length && thisStageActive && checker && (closeWithoutPoints
     ? Boolean((current as typeof current & { canCloseWithoutPoints?: boolean })?.canCloseWithoutPoints ?? current?.activeVerifierLevel?.isActive)
     : Boolean(current?.canCloseLevel && activePoints.every((item) => item.status === "closed")));
   const config = (detail?.processSteps || activeSteps).find((step) => step.workflowSerialNo === stage);
@@ -232,16 +230,85 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   useEffect(() => {
     if (!projectId || !canRead) return;
     let live = true;
-    snagService.listUnits(projectId).then((rows) => { if (live) setUnits(rows); })
+    loadUnits().then((rows) => { if (live) setUnits(rows); })
       .catch((err) => { if (live) setError(messageFor(err)); })
       .finally(() => { if (live) setLoading(false); });
-    snagService.listProcessSteps(projectId).then((rows) => { if (live) setSteps(rows); }).catch(() => undefined);
+    cachedSnag(cacheKey + "steps", () => snagService.listProcessSteps(projectId)).then((rows) => { if (live) setSteps(rows); }).catch(() => undefined);
     if (canApprove) {
-      snagService.listVendors(projectId).then((rows) => { if (live) setVendors(rows); }).catch(() => undefined);
+      cachedSnag(cacheKey + "vendors", () => snagService.listVendors(projectId)).then((rows) => { if (live) setVendors(rows); }).catch(() => undefined);
       api.get("/users/me/signature").then(({ data }) => { if (live) setSignature(data?.signatureData || null); }).catch(() => undefined);
     }
     return () => { live = false; };
-  }, [projectId, canRead, canApprove, hasPermission]);
+  }, [projectId, canRead, canApprove, hasPermission, owner]);
+
+  useEffect(() => {
+    if (!owner || !canRead) return;
+    let live = true;
+    const update = () => void pendingSnags(owner).then(jobs => {
+      if (live) setPending(jobs.filter(job => job.project === projectId));
+    }).catch(() => { if (live) setError("Offline storage unavailable."); });
+    const synced = (event: Event) => {
+      const next = (event as CustomEvent<SnagListDetail>).detail;
+      if (next.id === detail?.id) acceptDetail(next);
+      else void loadUnits().then(setUnits).catch(() => undefined);
+    };
+    update();
+    window.addEventListener("snag-queue", update);
+    window.addEventListener("snag-synced", synced);
+    return () => {
+      live = false;
+      window.removeEventListener("snag-queue", update);
+      window.removeEventListener("snag-synced", synced);
+    };
+  }, [owner, projectId, detail?.id, canRead]);
+
+  const queueNotice = pending.length > 0 && <section className="mobile-card mobile-card-pad" role="status">
+    <strong>{pending.length} waiting to sync</strong>
+    {pending.map(job => <div key={job.id}>
+      <p>{job.action} · {String(job.body.defectTitle || job.item || "Level " + job.level)} · {job.photos.length} photos</p>
+      {job.problem && <><strong>{job.problem}</strong>
+        <div className="mobile-action-row">
+          <button className="mobile-button secondary" onClick={() => {
+            if (window.confirm("Have you checked that the server did not apply this action?")) void run(() => resolveSnag(job, true));
+          }}>Retry</button>
+          <button className="mobile-button secondary" onClick={() => {
+            if (window.confirm("Remove this local submission and its photos? This cannot be undone.")) void run(() => resolveSnag(job, false));
+          }}>Remove</button>
+        </div>
+      </>}
+    </div>)}
+  </section>;
+  async function queue(job: Omit<PendingSnag, "owner" | "project" | "list" | "stage" | "level">) {
+    if (!detail || !owner) throw new Error("Sign in before saving.");
+    await enqueueSnag({ ...job, owner, project: projectId, list: detail.id, stage, level });
+  }
+  function leaveUnit() {
+    setUnit(null); setDetail(null); setError(""); setEditor(null); setClosure(false);
+    setBulk(null); setSelected([]); setResetting(false);
+    void run(async () => setUnits(await loadUnits()));
+  }
+  useEffect(() => {
+    const back = (event: Event) => {
+      if (busy) { event.preventDefault(); return; }
+      if (editor) {
+        if (!window.dispatchEvent(new Event("snag-editor-back", { cancelable: true }))) {
+          event.preventDefault(); return;
+        }
+        setEditor(null);
+      } else if (closure) setClosure(false);
+      else if (bulk) { setBulk(null); setSelected([]); }
+      else if (resetting) setResetting(false);
+      else if (unit) leaveUnit();
+      else if (showAnalytics) setShowAnalytics(false);
+      else if (query) setQuery("");
+      else if (tower !== null) setTower(null);
+      else if (block !== null) setBlock(null);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("mobile-back", back);
+    return () => window.removeEventListener("mobile-back", back);
+  });
 
   function acceptDetail(next: SnagListDetail) {
     setDetail(next);
@@ -264,7 +331,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
 
   function openUnit(row: SnagUnitSummary) {
     void run(async () => {
-      const next = row.snagListId ? await snagService.getList(projectId, row.snagListId) : null;
+      const next = row.snagListId ? await cachedSnag(cacheKey + "list:" + row.snagListId, () => snagService.getList(projectId, row.snagListId!)) : null;
       setUnit(row);
       setDetail(null);
       if (next) acceptDetail(next);
@@ -276,6 +343,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
 
   if (!unit) return (
     <div className="mobile-stack mobile-snag">
+      {queueNotice}
       <div className="mobile-row">
         <h2 className="mobile-title">Unit register</h2>
         <button className="mobile-icon-button" type="button" aria-label="Refresh units" disabled={busy} onClick={() => void run(async () => setUnits(await snagService.listUnits(projectId)))}><RefreshCw size={18} /></button>
@@ -325,12 +393,12 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
   const name = stageOptions.find((option) => option.order === stage)?.name || `Snag Stage ${stage}`;
   const nextStage = detail?.overallStatus === "released"
     ? stageOptions.find((option) => option.order === detail.currentRound + 1) : undefined;
-  const canRaise = thisStageActive && checker && (current?.canRaiseSnag ||
+  const canRaise = !waiting.some(job => job.action === "level closure") && thisStageActive && checker && (current?.canRaiseSnag ||
     (!!current && current.snagPhaseStatus !== "open" && current.desnagPhaseStatus !== "locked"));
   return (
     <div className="mobile-stack mobile-snag">
       <div className="mobile-row">
-        <button className="mobile-button secondary" disabled={busy} onClick={() => { setUnit(null); setDetail(null); setError(""); setEditor(null); setClosure(false); setBulk(null); setSelected([]); setResetting(false); void run(async () => setUnits(await snagService.listUnits(projectId))); }}><ArrowLeft size={16} /> Units</button>
+        <button className="mobile-button secondary" disabled={busy} onClick={leaveUnit}><ArrowLeft size={16} /> Units</button>
         {current && detail && <button className="mobile-button secondary" disabled={busy} onClick={() => void run(async () => downloadBlob(await snagService.downloadStatusReport(projectId, detail.id, stage), `snag-${detail.id}-stage-${stage}.pdf`))}><FileDown size={16} /> PDF report</button>}
       </div>
       <div className="mobile-card mobile-card-pad">
@@ -345,6 +413,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
       </button>}
       {canCreate && nextStage && nextStage.order !== stage && <button type="button" className="mobile-button secondary" disabled={busy} onClick={() => setStage(nextStage.order)}>Open {nextStage.name}</button>}
       {!current && !readiness && <p className="mobile-card mobile-card-pad">This stage has not started.</p>}
+      {queueNotice}
       {current && detail && <>
         {!!current.verifierLevels?.length && <section className="mobile-card mobile-card-pad">
           <h3 className="mobile-section-title">Verifier levels</h3>
@@ -396,14 +465,16 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
           const files = form.getAll("photo").filter((file): file is File => file instanceof File && !!file.size);
           if ((bulk === "rectify" ? config?.rectificationPhotoRequired : config?.desnagCompletionPhotoRequired) && !files.length) return;
           void run(async () => {
-            const urls = await Promise.all(files.map(uploadPointPhoto));
+            const created = new Date().toISOString();
             if (bulk === "confirm") {
-              acceptDetail(await snagService.bulkCloseItems(projectId, detail.id, stage, { itemIds: selected, closurePhotoUrls: urls, remarks: notes }));
+              await queue({ id: snagOperationId(), created, action: "bulk confirm", photos: files, urls: [],
+                path: `/snag/${projectId}/lists/${detail.id}/rounds/${stage}/items/bulk-close`,
+                body: { itemIds: selected, remarks: notes }, photoKey: "closurePhotoUrls" });
             } else {
-              // Individual rectification has the maker permission; the bulk endpoint also requires checker assignment.
               for (const id of selected) {
-                acceptDetail(await snagService.rectifyItem(projectId, id, { rectificationNotes: notes, afterPhotoUrls: urls }));
-                setSelected((previous) => previous.filter((value) => value !== id));
+                await queue({ id: snagOperationId(), created, action: "rectify", item: id, photos: files, urls: [],
+                  path: `/snag/${projectId}/items/${id}/rectify`, body: { rectificationNotes: notes, clientActionAt: created }, photoKey: "afterPhotoUrls" });
+                setSelected(previous => previous.filter(value => value !== id));
               }
             }
             setBulk(null); setSelected([]);
@@ -417,7 +488,7 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
         {editor && <PointEditor key={`${editor.action}-${editor.item?.id ?? "new"}`} editor={editor} list={detail} vendors={vendors} config={config}
           suggestions={Object.values(visitedPoints).flat()} requiredPhoto={Boolean(requiredPhoto)} busy={busy}
           onCancel={() => { setEditor(null); setError(""); }}
-          onSave={(save) => void run(async () => { acceptDetail(await save(projectId, detail.id, stage, level)); setEditor(null); })} />}
+          onSave={(save) => void run(async () => { await queue(await save(projectId, detail.id, stage, level)); setEditor(null); })} />}
         {closure && <form className="mobile-card mobile-card-pad mobile-stack" onSubmit={(event) => {
           event.preventDefault();
           if (!canClose || !signature) return;
@@ -425,8 +496,9 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
           if (!fields.has("confirmClosure")) return;
           void run(async () => {
             const body = { remarks: String(fields.get("remarks") || "").trim(), signatureData: signature, ...(closeWithoutPoints ? { closeWithoutPoints: true } : {}) };
-            const { data } = await api.post<SnagListDetail>(`/snag/${projectId}/rounds/${current.id}/levels/${level}/close`, body);
-            acceptDetail(data); setClosure(false);
+            await queue({ id: snagOperationId(), created: new Date().toISOString(), action: "level closure",
+              path: `/snag/${projectId}/rounds/${current.id}/levels/${level}/close`, body, photos: [], urls: [] });
+            setClosure(false);
           });
         }}>
           <h3 className="mobile-title">{stageClosureLabel(current.canFinalCloseStage, current.verifierLevels?.at(-1)?.levelOrder, level)}</h3>
@@ -448,7 +520,9 @@ export default function MobileSnagWorkspace({ projectId }: { projectId: number }
         </div>}
         {!points.length && <p className="mobile-card mobile-empty">No snag points recorded for this stage.</p>}
         {points.filter(item => bulk || pointFilter === "all" || item.status === pointFilter).map((item) => {
-          const activeItem = thisStageActive && (item.verifierLevelOrder || 1) === level;
+          const activeItem = thisStageActive && (item.verifierLevelOrder || 1) === level &&
+            !waiting.some(job => job.item === item.id || job.action === "level closure" ||
+              (Array.isArray(job.body.itemIds) && job.body.itemIds.includes(item.id)));
           const actionable = activeItem && !editor && !closure && !bulk && !resetting;
           const selectable = activeItem && (bulk === "rectify" ? item.status === "open" : bulk === "confirm" && item.status === "rectified");
           const actions: PointAction[] = !actionable ? [] : item.status === "open" && canUpdate ? current.canRectify ? ["rectify", "hold"] : ["hold"] :
@@ -486,7 +560,7 @@ function stageClosureLabel(final: boolean | undefined, lastLevel: number | undef
   return final || lastLevel === level ? "Final stage closure" : `Close level ${level}`;
 }
 
-type SavePoint = (project: number, list: number, stage: number, level: number) => Promise<SnagListDetail>;
+type SavePoint = (project: number, list: number, stage: number, level: number) => Promise<Omit<PendingSnag, "owner" | "project" | "list" | "stage" | "level">>;
 
 function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto, busy, onCancel, onSave }: {
   editor: Editor;
@@ -501,6 +575,16 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
 }) {
   const [activityId, setActivityId] = useState("");
   const [step, setStep] = useState(0);
+  useEffect(() => {
+    const back = (event: Event) => {
+      if (photoToEdit !== null) setPhotoToEdit(null);
+      else if (step) setStep(step - 1);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("snag-editor-back", back);
+    return () => window.removeEventListener("snag-editor-back", back);
+  });
   const [room, setRoom] = useState("");
   const [tradeName, setTradeName] = useState("");
   const [vendorQuery, setVendorQuery] = useState("");
@@ -509,7 +593,7 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
   const [description, setDescription] = useState("");
   const [photos, setPhotos] = useState<File[]>([]);
   const [photoToEdit, setPhotoToEdit] = useState<number | null>(null);
-  const receipt = useRef<{ fingerprint: string; operationId: string; urls: Map<File, string>; files: File[] } | null>(null);
+  const receipt = useRef(snagOperationId());
   const raise = editor.action === "raise";
   const needsReason = editor.action === "reject" || editor.action === "hold";
   const activities = config?.activities?.filter((activity) => activity.isActive) ?? [];
@@ -532,28 +616,17 @@ function PointEditor({ editor, list, vendors, config, suggestions, requiredPhoto
     onSave(async (projectId, listId, stage, level) => {
       if (raise && !pointTitle) throw { response: { data: { message: "Enter a snag point title." } } };
       if (needsReason && !notes) throw { response: { data: { message: "Enter a reason." } } };
-      const fingerprint = JSON.stringify([roomId, vendorId, notes, pointTitle, trade, priority, description.trim(), level]);
-      const prior = receipt.current;
-      const same = prior && prior.fingerprint === fingerprint && photos.length === prior.files.length && photos.every((file, i) => file === prior.files[i]);
-      const request = same ? prior : { fingerprint, operationId: raise ? snagOperationId() : "", urls: new Map<File, string>(), files: photos };
-      receipt.current = request;
-      for (const file of photos) {
-        if (request.urls.has(file)) continue;
-        request.urls.set(file, await uploadPointPhoto(file));
-      }
-      const urls = photos.map((file) => request.urls.get(file)!);
-      if (raise) {
-        const { data } = await api.post<SnagListDetail>(`/snag/${projectId}/lists/${listId}/rounds/${stage}/items`, {
-          operationId: request.operationId, expectedVerifierLevel: level, qualityRoomId: roomId,
-          vendorId, defectTitle: pointTitle, defectDescription: description.trim(), trade, priority, beforePhotoUrls: urls,
-        });
-        return data;
-      }
-      const id = editor.item!.id;
-      if (editor.action === "rectify") return snagService.rectifyItem(projectId, id, { rectificationNotes: notes, afterPhotoUrls: urls });
-      if (editor.action === "confirm") return snagService.closeItem(projectId, id, { remarks: notes, closurePhotoUrls: urls });
-      if (editor.action === "reject") return snagService.rejectRectification(projectId, id, { remarks: notes });
-      return snagService.holdItem(projectId, id, notes);
+      const id = editor.item?.id;
+      const action = editor.action;
+      const path = raise ? `/snag/${projectId}/lists/${listId}/rounds/${stage}/items` :
+        `/snag/${projectId}/items/${id}/${action === "confirm" ? "close" : action === "reject" ? "reject-rectification" : action}`;
+      const created = new Date().toISOString();
+      const body = raise ? { operationId: receipt.current, expectedVerifierLevel: level, qualityRoomId: roomId,
+        vendorId, defectTitle: pointTitle, defectDescription: description.trim(), trade, priority, clientActionAt: created }
+        : action === "rectify" ? { rectificationNotes: notes, clientActionAt: created }
+        : action === "hold" ? { holdReason: notes } : { remarks: notes, ...(action === "confirm" ? { clientActionAt: created } : {}) };
+      return { id: receipt.current, created, action, path, body, item: id, photos, urls: [],
+        photoKey: raise ? "beforePhotoUrls" : action === "rectify" ? "afterPhotoUrls" : action === "confirm" ? "closurePhotoUrls" : undefined };
     });
   }}>
     <h3 className="mobile-title">{raise ? "Raise Snag" : actionNames[editor.action]}</h3>
