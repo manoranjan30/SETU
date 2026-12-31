@@ -659,8 +659,8 @@ export const qualityService = {
     return res.data;
   },
 
-  activateMaterialItp: async (templateId: number) => {
-    const res = await api.post(`${BASE_URL}/material-itps/${templateId}/activate`);
+  activateMaterialItp: async (templateId: number, reason:string, activate=true) => {
+    const res = await api.post(`${BASE_URL}/material-itps/${templateId}/${activate?"activate":"deactivate"}`,{reason});
     return res.data;
   },
 

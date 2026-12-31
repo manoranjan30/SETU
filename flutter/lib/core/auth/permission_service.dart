@@ -128,6 +128,11 @@ class PermissionService {
   /// Whether this user may delete activity-level observations.
   bool get canDeleteActivityObs   => can('QUALITY.OBSERVATION.DELETE');
 
+  // ── Material receipts (ITP-driven material testing) ───────────────────────
+  bool get canReadMaterialReceipt   => can('QUALITY.MATERIAL_RECEIPT.READ');
+  bool get canCreateMaterialReceipt => can('QUALITY.MATERIAL_RECEIPT.CREATE');
+  bool get canUploadMaterialEvidence => can('QUALITY.MATERIAL_EVIDENCE.UPLOAD');
+
   // ── Cube Test Register ────────────────────────────────────────────────────
   bool get canReadCubeTest      => can('QUALITY.CUBE_TEST.READ');
   bool get canSaveCubeTest      => can('QUALITY.CUBE_TEST.SAVE');

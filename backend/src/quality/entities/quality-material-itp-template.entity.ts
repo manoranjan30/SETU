@@ -30,6 +30,15 @@ export class QualityMaterialItpTemplate {
   @Column({ length: 200 })
   materialName: string;
 
+  @Column({type:'varchar',length:50,nullable:true})
+  defaultUom: string | null;
+
+  @Column({type:'jsonb',default:() => "'[]'"})
+  alternateUoms: string[];
+
+  @Column({type:'jsonb',default:() => "'[]'"})
+  lifecycleHistory: {action:string; reason:string; userId:number; at:string}[];
+
   @Column({ type: 'varchar', length: 100, nullable: true })
   materialCode: string | null;
 

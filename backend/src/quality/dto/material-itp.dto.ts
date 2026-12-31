@@ -28,6 +28,8 @@ export class MaterialItpCheckpointDto {
 }
 
 export class CreateMaterialItpTemplateDto {
+  defaultUom?: string;
+  alternateUoms?: string[];
   materialName: string;
   materialCode?: string;
   itpNo: string;

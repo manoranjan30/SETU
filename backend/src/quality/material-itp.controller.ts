@@ -104,8 +104,14 @@ export class MaterialItpController {
 
   @Post('material-itps/:id/activate')
   @Permissions('QUALITY.MATERIAL_ITP.APPROVE')
-  activateTemplate(@Param('id') id: number, @Req() req: any) {
-    return this.materialItpService.activateTemplate(Number(id), this.getUserId(req));
+  activateTemplate(@Param('id') id: number, @Req() req: any, @Body('reason') reason: string) {
+    return this.materialItpService.activateTemplate(Number(id), this.getUserId(req), reason);
+  }
+
+  @Post('material-itps/:id/deactivate')
+  @Permissions('QUALITY.MATERIAL_ITP.APPROVE')
+  deactivateTemplate(@Param('id') id: number, @Req() req: any, @Body('reason') reason: string) {
+    return this.materialItpService.activateTemplate(Number(id), this.getUserId(req), reason, false);
   }
 
   @Post('material-itps/:id/approval/:stepId/approve')

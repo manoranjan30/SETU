@@ -19,12 +19,12 @@ export class QualityMaterialReceipt {
   @Column()
   projectId: number;
 
-  @Column()
-  itpTemplateId: number;
+  @Column({type:'int',nullable:true})
+  itpTemplateId: number | null;
 
   @ManyToOne(() => QualityMaterialItpTemplate, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'itpTemplateId' })
-  itpTemplate: QualityMaterialItpTemplate;
+  itpTemplate: QualityMaterialItpTemplate | null;
 
   @Column({ length: 200 })
   materialName: string;

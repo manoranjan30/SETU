@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:setu_mobile/features/tower_lens/data/models/site_model.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/tower_render_model.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/tower_view_mode.dart';
 import 'package:setu_mobile/features/tower_lens/data/repositories/tower_progress_repository.dart';
@@ -83,12 +84,16 @@ class TowerLensLoaded extends TowerLensState {
   /// than a live API response. The UI shows an "offline data" chip when true.
   final bool isFromCache;
 
+  /// Real-geometry 3D site model; null when it could not be built.
+  final SiteModel? site;
+
   const TowerLensLoaded({
     required this.towers,
     this.activeTowerIndex = 0,
     this.activeMode = TowerViewMode.progress,
     this.selectedFloorIndex,
     this.isFromCache = false,
+    this.site,
   });
 
   /// The tower currently displayed in the 3D view.
@@ -110,11 +115,12 @@ class TowerLensLoaded extends TowerLensState {
             ? null
             : (selectedFloorIndex ?? this.selectedFloorIndex),
         isFromCache: isFromCache ?? this.isFromCache,
+        site: site,
       );
 
   @override
   List<Object?> get props =>
-      [towers, activeTowerIndex, activeMode, selectedFloorIndex, isFromCache];
+      [towers, activeTowerIndex, activeMode, selectedFloorIndex, isFromCache, site];
 }
 
 /// Fired (once) when a floor reaches 100% for the first time.
@@ -173,6 +179,7 @@ class TowerLensBloc extends Bloc<TowerLensEvent, TowerLensState> {
         towers: result.models,
         activeMode: TowerViewMode.progress,
         isFromCache: result.isFromCache,
+        site: result.site,
       ));
     } catch (e) {
       emit(TowerLensError('Failed to load tower data. $e'));

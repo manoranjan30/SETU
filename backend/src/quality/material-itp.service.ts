@@ -152,6 +152,7 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
     const template = this.templateRepo.create({
       projectId,
       materialName: dto.materialName.trim(),
+      ...this.receiptUnits(dto),
       materialCode: dto.materialCode?.trim() || null,
       itpNo: dto.itpNo.trim(),
       revNo: dto.revNo?.trim() || '01',
@@ -172,12 +173,13 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
       [MATERIAL_ITP_STATUS.ACTIVE, MATERIAL_ITP_STATUS.APPROVAL_IN_PROGRESS].includes(
         template.status as any,
       )
-      || template.status === MATERIAL_ITP_STATUS.SUPERSEDED || template.status === MATERIAL_ITP_STATUS.APPROVED
+      || template.status === MATERIAL_ITP_STATUS.SUPERSEDED || template.status === MATERIAL_ITP_STATUS.APPROVED || template.status === MATERIAL_ITP_STATUS.INACTIVE
     ) {
       throw new BadRequestException('Active or approval-in-progress ITP cannot be edited');
     }
     this.assertTemplatePayload(dto);
     Object.assign(template, {
+      ...this.receiptUnits(dto),
       materialName: dto.materialName.trim(),
       materialCode: dto.materialCode?.trim() || null,
       itpNo: dto.itpNo.trim(),
@@ -214,6 +216,7 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
         'This ITP is already used by material receipts and cannot be deleted.',
       );
     }
+    if(template.lifecycleHistory?.length) throw new BadRequestException('ITPs with activation history must be retained.');
     await this.templateRepo.remove(template);
     return { deleted: true };
   }
@@ -223,6 +226,7 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
     const copied = this.templateRepo.create({
       projectId: targetProjectId,
       materialName: source.materialName,
+      defaultUom:source.defaultUom, alternateUoms:source.alternateUoms,
       materialCode: source.materialCode,
       itpNo: source.itpNo,
       revNo: source.revNo,
@@ -288,25 +292,54 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
     return this.getTemplate(id);
   }
 
-  async activateTemplate(id: number, userId?: number) {
-    const template = await this.getTemplate(id);
-    if (template.approvalStatus !== 'APPROVED') {
-      throw new BadRequestException('Only approved ITP templates can be activated');
-    }
-    await this.templateRepo.update(
-      {
-        projectId: template.projectId,
-        materialName: template.materialName,
-        status: MATERIAL_ITP_STATUS.ACTIVE,
-      },
-      { status: MATERIAL_ITP_STATUS.SUPERSEDED, effectiveTo: this.today() },
-    );
-    template.status = MATERIAL_ITP_STATUS.ACTIVE;
-    template.effectiveFrom = this.today();
-    template.effectiveTo = null;
-    template.approvedById = userId || template.approvedById;
-    template.approvedAt = template.approvedAt || new Date();
-    return this.templateRepo.save(template);
+  private receiptUnits(dto:CreateMaterialItpTemplateDto) {
+    const primary=dto.defaultUom?.trim()||null;
+    const alternatives=dto.alternateUoms||[];
+    if(!Array.isArray(alternatives)||alternatives.some(v=>typeof v!=='string'||!v.trim()||v.length>50)|| (alternatives.length&&!primary)|| (primary&&primary.length>50))
+      throw new BadRequestException('Enter a default unit and valid alternate units.');
+    const seen=new Set([primary?.toLowerCase()]);
+    const alternateUoms=alternatives.map(v=>v.trim()).filter(v=>{
+      if(seen.has(v.toLowerCase()))return false;
+      seen.add(v.toLowerCase());return true;
+    });
+    return {defaultUom:primary,alternateUoms};
+  }
+
+  private receiptUnit(template:QualityMaterialItpTemplate|null, value?:string) {
+    const unit=value?.trim()||template?.defaultUom;
+    if(!unit||unit.length>50) throw new BadRequestException('Enter a receipt unit.');
+    if(!template?.defaultUom)return unit;
+    const allowed=[template.defaultUom,...template.alternateUoms].find(v=>v.toLowerCase()===unit.toLowerCase());
+    if(!allowed)throw new BadRequestException('Choose a unit allowed by this ITP.');
+    return allowed;
+  }
+
+  async activateTemplate(id: number, userId:number, reason:string, activate=true) {
+    if(typeof reason!=='string'||!reason.trim()||reason.length>1000||!userId)throw new BadRequestException('Enter a reason of up to 1000 characters.');
+    return this.templateRepo.manager.transaction(async manager=>{
+      const repo=manager.getRepository(QualityMaterialItpTemplate);
+      const initial=await repo.findOneByOrFail({id});
+      await manager.query('SELECT pg_advisory_xact_lock(73122, $1)',[initial.projectId]);
+      const template=await repo.findOneByOrFail({id});
+      const record=(item:QualityMaterialItpTemplate,action:string)=>{
+        item.lifecycleHistory=[...(item.lifecycleHistory||[]),{action,reason:reason.trim(),userId,at:new Date().toISOString()}];
+      };
+      if(activate){
+        if(template.approvalStatus!=='APPROVED'||!['APPROVED','INACTIVE'].includes(template.status))
+          throw new BadRequestException('Only an approved or deactivated ITP can be activated.');
+        const prior=await repo.findBy({projectId:template.projectId,materialName:template.materialName,status:'ACTIVE'});
+        for(const item of prior){
+          item.status='SUPERSEDED'; item.effectiveTo=this.today();record(item,'SUPERSEDED');
+          await repo.save(item);
+        }
+        template.status='ACTIVE';template.effectiveFrom=this.today();template.effectiveTo=null;
+      }else{
+        if(template.status!=='ACTIVE')throw new BadRequestException('Only active ITPs can be deactivated.');
+        template.status='INACTIVE';template.effectiveTo=this.today();
+      }
+      record(template,activate?'ACTIVATED':'DEACTIVATED');
+      return repo.save(template);
+    });
   }
 
   listReceipts(projectId: number) {
@@ -682,22 +715,25 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createReceipt(projectId: number, dto: CreateMaterialReceiptDto) {
+    const receipt = await this.receiptRepo.manager.transaction(async manager=>{
+    await manager.query('SELECT pg_advisory_xact_lock(73122, $1)',[projectId]);
+    const plans=manager.getRepository(QualityMaterialItpTemplate);
     const template = dto.itpTemplateId
-      ? await this.getTemplate(dto.itpTemplateId)
-      : await this.findActiveTemplate(projectId, dto.materialName, dto.materialCode);
-    if (template.projectId !== projectId) {
+      ? await plans.findOneByOrFail({id:dto.itpTemplateId})
+      : await this.findActiveTemplate(projectId, dto.materialName, dto.materialCode,plans);
+    if (template && template.projectId !== projectId) {
       throw new BadRequestException('Selected ITP template belongs to another project');
     }
-    if (template.status !== MATERIAL_ITP_STATUS.ACTIVE) {
+    if (template && template.status !== MATERIAL_ITP_STATUS.ACTIVE) {
       throw new BadRequestException('Material receipt requires an active approved ITP');
     }
-    const receipt = await this.receiptRepo.manager.transaction(async manager=>{
       const repo=manager.getRepository(QualityMaterialReceipt);
       const saved=await repo.save(repo.create({
         projectId,
-        itpTemplateId: template.id,
+        itpTemplateId: template?.id??null,
+        status:template?'RECEIVED':'NO_ACTIVE_ITP',
         materialName: dto.materialName.trim(),
-        materialCode: dto.materialCode?.trim() || template.materialCode,
+        materialCode: dto.materialCode?.trim() || template?.materialCode||null,
         brand: dto.brand?.trim() || null,
         grade: dto.grade?.trim() || null,
         supplier: dto.supplier?.trim() || null,
@@ -706,12 +742,12 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
         lotNumber: dto.lotNumber?.trim() || null,
         challanNumber: dto.challanNumber?.trim() || null,
         quantity: dto.quantity === undefined || dto.quantity === null ? null : String(dto.quantity),
-        uom: dto.uom?.trim() || null,
+        uom: this.receiptUnit(template,dto.uom),
         receivedDate: dto.receivedDate || this.today(),
         manufactureDate: dto.manufactureDate || null,
         packingWeekNo: dto.packingWeekNo?.trim() || null,
       }));
-      await this.coverReceipt(manager,saved.id);
+      if(template)await this.coverReceipt(manager,saved.id);
       return saved;
     });
     return this.receiptRepo.findOne({
@@ -721,7 +757,7 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateReceipt(id: number, dto: Partial<CreateMaterialReceiptDto>) {
-    const receipt = await this.receiptRepo.findOne({ where: { id } });
+    const receipt = await this.receiptRepo.findOne({ where: { id },relations:['itpTemplate'] });
     if (!receipt) throw new NotFoundException('Material receipt not found');
     const editableFields: Array<keyof CreateMaterialReceiptDto> = [
       'materialName',
@@ -745,6 +781,8 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
       (receipt as any)[field] =
         typeof value === 'string' ? value.trim() || null : value;
     }
+    receipt.uom=this.receiptUnit(receipt.itpTemplate,receipt.uom||undefined);
+    if(!receipt.itpTemplateId)return this.receiptRepo.save(receipt);
     return this.receiptRepo.manager.transaction(async manager=>{
       await manager.query('SELECT pg_advisory_xact_lock(73121, $1)',[receipt.itpTemplateId]);
       const checks=manager.getRepository(QualityMaterialTestObligation);
@@ -777,6 +815,7 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
     if (!receipt) throw new NotFoundException('Material receipt not found');
     const existing = await obligationRepo.find({ where: { receiptId } });
     const existingCheckpointIds = new Set(existing.map((item) => item.checkpointId));
+    if(!receipt.itpTemplate||!receipt.itpTemplateId)return;
     const checkpoints = receipt.itpTemplate.checkpoints || [];
     await manager.query('SELECT pg_advisory_xact_lock(73121, $1)', [receipt.itpTemplateId]);
     const created: QualityMaterialTestObligation[] = [];
@@ -1261,16 +1300,11 @@ export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async findActiveTemplate(projectId: number, materialName: string, materialCode?: string) {
-    const where: any[] = [{ projectId, materialName, status: MATERIAL_ITP_STATUS.ACTIVE }];
-    if (materialCode) where.unshift({ projectId, materialCode, status: MATERIAL_ITP_STATUS.ACTIVE });
-    const template = await this.templateRepo.findOne({
-      where,
-      relations: ['checkpoints'],
-      order: { updatedAt: 'DESC' },
-    });
-    if (!template) throw new NotFoundException('No active ITP template found for this material');
-    return template;
+  private async findActiveTemplate(projectId: number, materialName: string, materialCode?: string,repo=this.templateRepo) {
+    const active=await repo.find({where:{projectId,status:MATERIAL_ITP_STATUS.ACTIVE},order:{updatedAt:'DESC'}});
+    const name=materialName.trim().toLowerCase();
+    return active.find(plan=>plan.materialName.trim().toLowerCase()===name) ||
+      active.find(plan=>materialCode?.trim() && plan.materialCode?.toLowerCase()===materialCode.trim().toLowerCase()) || null;
   }
 
   private buildCheckpointEntities(checkpoints: any[]) {

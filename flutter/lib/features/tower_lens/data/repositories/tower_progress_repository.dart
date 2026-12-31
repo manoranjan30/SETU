@@ -3,6 +3,7 @@ import 'package:setu_mobile/core/storage/offline_blob_store.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/sync/background_download_service.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/floor_progress.dart';
+import 'package:setu_mobile/features/tower_lens/data/models/site_model.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/tower_render_model.dart';
 import 'package:setu_mobile/features/tower_lens/data/models/tower_view_mode.dart';
 
@@ -79,7 +80,16 @@ class TowerProgressRepository {
         .whereType<TowerRenderModel>()
         .toList();
 
-    return TowerProgressResult(models: models, isFromCache: fromCache);
+    SiteModel? site;
+    try {
+      site = SiteModel.build(
+          coordTree: effectiveCoords, towerProgress: effectiveProgress);
+    } catch (_) {
+      site = null; // the floor list still works without the 3D model
+    }
+
+    return TowerProgressResult(
+        models: models, isFromCache: fromCache, site: site);
   }
 
   // ─── SharedPreferences cache access ────────────────────────────────────────
@@ -210,8 +220,12 @@ class TowerProgressResult {
   final List<TowerRenderModel> models;
   final bool isFromCache;
 
+  /// Real-geometry site model (Building Line Coordinates) for the 3D view.
+  final SiteModel? site;
+
   const TowerProgressResult({
     required this.models,
     required this.isFromCache,
+    this.site,
   });
 }

@@ -99,7 +99,7 @@ class QualityHubPage extends StatelessWidget {
             ),
           )),
         ),
-      if (ps.canReadCubeTest)
+      if (ps.canReadCubeTest || ps.canReadMaterialReceipt || ps.canCreateMaterialReceipt)
         _HubTile(
           icon: Icons.science_outlined,
           color: const Color(0xFF6D28D9),

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:setu_mobile/core/auth/permission_service.dart';
 import 'package:setu_mobile/features/quality/presentation/pages/cube_register_page.dart';
+import 'package:setu_mobile/features/quality/presentation/pages/material_receipts_page.dart';
 
 /// Landing page for the Materials Testing module.
-/// Lists sub-modules (Cube Register, and future tests) as navigable tiles.
+/// Lists sub-modules (Material Receipts, Cube Register) as navigable tiles.
 class MaterialsTestingPage extends StatelessWidget {
   final int projectId;
   final String projectName;
@@ -15,6 +17,7 @@ class MaterialsTestingPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ps = PermissionService.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Materials Testing'),
@@ -22,7 +25,25 @@ class MaterialsTestingPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _SubModuleTile(
+          if (ps.canReadMaterialReceipt || ps.canCreateMaterialReceipt)
+            _SubModuleTile(
+              icon: Icons.document_scanner_outlined,
+              title: 'Material Receipts',
+              subtitle:
+                  'Scan the invoice to log a delivery — tests are scheduled as per the ITP',
+              color: const Color(0xFF0F766E),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => MaterialReceiptsPage(
+                    projectId: projectId,
+                    projectName: projectName,
+                  ),
+                ),
+              ),
+            ),
+          if (ps.canReadCubeTest)
+            _SubModuleTile(
             icon: Icons.science_outlined,
             title: 'Cube Register',
             subtitle: 'Concrete cube test results & age-wise strength tracking',
