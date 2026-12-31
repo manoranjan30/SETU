@@ -7,6 +7,9 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
+import { sampling } from './material-sampling';
+import { PushNotificationService } from '../notifications/push-notification.service';
+import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { toRelativePath } from '../common/path.utils';
 import { ApprovalRuntimeService } from '../common/approval-runtime.service';
 import { ReleaseStrategyService } from '../planning/release-strategy.service';
@@ -42,7 +45,60 @@ const ITP_PROCESS_CODE = 'MATERIAL_ITP_APPROVAL';
 const RESULT_PROCESS_CODE = 'MATERIAL_TEST_RESULT_APPROVAL';
 
 @Injectable()
-export class MaterialItpService {
+export class MaterialItpService implements OnModuleInit, OnModuleDestroy {
+  private timer?: ReturnType<typeof setInterval>;
+  private readonly logger = new Logger(MaterialItpService.name);
+  private checking = false;
+  onModuleInit() {
+    this.timer = setInterval(()=>void this.checkAlerts(), 60000);
+    this.timer.unref();
+  }
+  onModuleDestroy() { clearInterval(this.timer); }
+
+  private async checkAlerts(projectId?: number) {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      const projects = projectId ? [projectId] : (await this.obligationRepo.createQueryBuilder('o')
+        .select('DISTINCT o.projectId','projectId').where('o.status IN (:...states)',{states:['PENDING','DUE_SOON','OVERDUE','FAILED','REJECTED','NEEDS_REVIEW','RESULT_LOGGED']}).getRawMany()).map(r=>Number(r.projectId));
+      for(const project of projects) {
+        await this.refreshObligationStatuses(project);
+        const checks = await this.obligationRepo.find({where:{projectId:project}, relations:['checkpoint']});
+        const roles = await this.approvalRuntimeService.getProjectRoleNameMap(project);
+        const results = await this.resultRepo.find({where:{projectId:project}});
+        const byId = new Map(results.map(r=>[r.id,r]));
+        const evidence = await this.evidenceRepo.find({where:{projectId:project,ownerType:'RESULT'}});
+        for(const check of checks) {
+          const rule = check.checkpoint.inspectionCategory || {};
+          if (!rule.ownerRole) continue;
+          const result = check.lastResultId ? byId.get(check.lastResultId) : undefined;
+          const files = evidence.filter(f=>f.ownerId===check.lastResultId);
+          const missing = result && result.reviewStatus==='DRAFT' && this.missingEvidence(check.checkpoint,files).length;
+          const status = ['FAILED','OVERDUE','REJECTED','NEEDS_REVIEW'].includes(check.status) ? check.status : missing ? 'MISSING_EVIDENCE' : '';
+          const prior = check.alertState;
+          if (!status) {
+            if (prior) await this.obligationRepo.update(check.id,{alertState:null});
+            continue;
+          }
+          const now = new Date();
+          const same = prior?.status===status;
+          const escalate = same && !prior.escalated && now.getTime()-Date.parse(prior.since)>=Number(rule.escalateHours||24)*3600000;
+          if (same && !escalate) continue;
+          const names = escalate ? [rule.escalationRole] : [rule.ownerRole,...(status==='FAILED'?[rule.leadRole]:[])];
+          const ids = [...roles].filter(([,name])=>names.includes(name)).map(([id])=>id);
+          if (!ids.length) continue;
+          const next = {status,since:same?prior.since:now.toISOString(),escalated:!!escalate};
+          const claim = await this.obligationRepo.createQueryBuilder().update().set({alertState:next})
+            .where('id = :id AND "alertState" IS NOT DISTINCT FROM :prior::jsonb',{id:check.id,prior:prior?JSON.stringify(prior):null}).execute();
+          if (!claim.affected) continue;
+          for(const role of ids) await this.push?.sendToProjectRole(project,role,escalate?'ITP escalation':'Material testing',
+            `${check.materialName}: ${check.checkpoint.characteristic} - ${status}. Receipts: ${check.coveredReceiptIds?.join(', ')||check.receiptId}`,
+            {projectId:String(project),obligationId:String(check.id)});
+        }
+      }
+    } catch(error) { this.logger.error('Could not check material alerts',error); }
+    finally { this.checking=false; }
+  }
   constructor(
     @InjectRepository(QualityMaterialItpTemplate)
     private readonly templateRepo: Repository<QualityMaterialItpTemplate>,
@@ -69,6 +125,7 @@ export class MaterialItpService {
     private readonly releaseStrategyService: ReleaseStrategyService,
     private readonly approvalRuntimeService: ApprovalRuntimeService,
     @Optional() private readonly cache?: RedisCacheService,
+    @Optional() private readonly push?: PushNotificationService,
   ) {}
 
   async listTemplates(projectId: number) {
@@ -115,6 +172,7 @@ export class MaterialItpService {
       [MATERIAL_ITP_STATUS.ACTIVE, MATERIAL_ITP_STATUS.APPROVAL_IN_PROGRESS].includes(
         template.status as any,
       )
+      || template.status === MATERIAL_ITP_STATUS.SUPERSEDED || template.status === MATERIAL_ITP_STATUS.APPROVED
     ) {
       throw new BadRequestException('Active or approval-in-progress ITP cannot be edited');
     }
@@ -191,6 +249,18 @@ export class MaterialItpService {
 
   async submitItpApproval(id: number, userId: number) {
     const template = await this.getTemplate(id);
+    if (!['DRAFT','REJECTED'].includes(template.status)) throw new BadRequestException('Submit a draft revision.');
+    if (template.checkpoints.some(c=>c.inspectionCategory?.needsReview))
+      throw new BadRequestException('Review and confirm the flagged checkpoint rules first.');
+    const configured=template.checkpoints.filter(c=>c.inspectionCategory?.source||c.inspectionCategory?.ownerRole);
+    if(configured.length){
+      const roles = new Set((await this.approvalRuntimeService.getProjectRoleNameMap(template.projectId)).values());
+      for(const c of configured){
+        const rule=c.inspectionCategory;
+        if(![rule.ownerRole,rule.leadRole,rule.escalationRole].every(name=>roles.has(name))||!(Number(rule.escalateHours)>0))
+          throw new BadRequestException('Set valid project roles and escalation hours for '+c.characteristic);
+      }
+    }
     if (!template.checkpoints?.length) {
       throw new BadRequestException('At least one checkpoint is required before approval');
     }
@@ -621,8 +691,9 @@ export class MaterialItpService {
     if (template.status !== MATERIAL_ITP_STATUS.ACTIVE) {
       throw new BadRequestException('Material receipt requires an active approved ITP');
     }
-    const receipt = await this.receiptRepo.save(
-      this.receiptRepo.create({
+    const receipt = await this.receiptRepo.manager.transaction(async manager=>{
+      const repo=manager.getRepository(QualityMaterialReceipt);
+      const saved=await repo.save(repo.create({
         projectId,
         itpTemplateId: template.id,
         materialName: dto.materialName.trim(),
@@ -639,9 +710,10 @@ export class MaterialItpService {
         receivedDate: dto.receivedDate || this.today(),
         manufactureDate: dto.manufactureDate || null,
         packingWeekNo: dto.packingWeekNo?.trim() || null,
-      }),
-    );
-    await this.generateObligations(receipt.id);
+      }));
+      await this.coverReceipt(manager,saved.id);
+      return saved;
+    });
     return this.receiptRepo.findOne({
       where: { id: receipt.id },
       relations: ['itpTemplate', 'obligations', 'obligations.checkpoint'],
@@ -673,29 +745,66 @@ export class MaterialItpService {
       (receipt as any)[field] =
         typeof value === 'string' ? value.trim() || null : value;
     }
-    return this.receiptRepo.save(receipt);
+    return this.receiptRepo.manager.transaction(async manager=>{
+      await manager.query('SELECT pg_advisory_xact_lock(73121, $1)',[receipt.itpTemplateId]);
+      const checks=manager.getRepository(QualityMaterialTestObligation);
+      const related=await checks.createQueryBuilder('o').where('o."receiptId" = :id OR o."coveredReceiptIds" @> :ids::jsonb',{id,ids:JSON.stringify([id])}).getMany();
+      if(related.some(c=>c.lastResultId)) throw new BadRequestException('Receipt has test history. Contact QA/QC before changing its coverage.');
+      for(const check of related){
+        const ids=check.coveredReceiptIds.filter(n=>n!==id);
+        if(!ids.length) await checks.delete(check.id);
+        else await checks.update(check.id,{coveredReceiptIds:ids,receiptId:ids[0]});
+      }
+      const saved=await manager.getRepository(QualityMaterialReceipt).save(receipt);
+      await this.coverReceipt(manager,id);
+      return saved;
+    });
   }
 
   async generateObligations(receiptId: number) {
-    const receipt = await this.receiptRepo.findOne({
+    await this.receiptRepo.manager.transaction(manager=>this.coverReceipt(manager,receiptId));
+    const receipt = await this.receiptRepo.findOneByOrFail({id:receiptId});
+    return this.listObligations(receipt.projectId);
+  }
+
+  private async coverReceipt(manager: import('typeorm').EntityManager,receiptId:number) {
+    const receiptRepo = manager.getRepository(QualityMaterialReceipt);
+    const obligationRepo = manager.getRepository(QualityMaterialTestObligation);
+    const receipt = await receiptRepo.findOne({
       where: { id: receiptId },
       relations: ['itpTemplate', 'itpTemplate.checkpoints'],
     });
     if (!receipt) throw new NotFoundException('Material receipt not found');
-    const existing = await this.obligationRepo.find({ where: { receiptId } });
+    const existing = await obligationRepo.find({ where: { receiptId } });
     const existingCheckpointIds = new Set(existing.map((item) => item.checkpointId));
     const checkpoints = receipt.itpTemplate.checkpoints || [];
+    await manager.query('SELECT pg_advisory_xact_lock(73121, $1)', [receipt.itpTemplateId]);
     const created: QualityMaterialTestObligation[] = [];
     for (const checkpoint of checkpoints) {
       if (existingCheckpointIds.has(checkpoint.id)) continue;
+      const sample = sampling(checkpoint, receipt);
+      if (!sample) continue;
+      const shared = await obligationRepo.createQueryBuilder('ob')
+        .where('ob."checkpointId" = :id AND ob."samplingKey" = :key', {id:checkpoint.id,key:sample.key})
+        .setLock('pessimistic_write').getOne();
+      if (shared) {
+        if (!shared.coveredReceiptIds.includes(receiptId)) {
+          shared.coveredReceiptIds.push(receiptId);
+          await obligationRepo.save(shared);
+        }
+        continue;
+      }
       const dueDate = this.addHoursToDate(receipt.receivedDate, checkpoint.dueOffsetHours || 0);
       const warningDate = checkpoint.expiryWindowDays
         ? this.addDays(dueDate, -checkpoint.expiryWindowDays)
         : null;
       created.push(
-        this.obligationRepo.create({
+        obligationRepo.create({
           projectId: receipt.projectId,
           receiptId: receipt.id,
+          samplingKey: sample.key,
+          coveredReceiptIds: [receipt.id],
+          assignedRole: checkpoint.inspectionCategory?.ownerRole || null,
           templateId: receipt.itpTemplateId,
           checkpointId: checkpoint.id,
           materialName: receipt.materialName,
@@ -703,23 +812,26 @@ export class MaterialItpService {
           grade: receipt.grade,
           dueDate,
           warningDate,
-          status: this.isBeforeToday(dueDate) ? 'OVERDUE' : 'PENDING',
+          status: sample.missing ? 'NEEDS_REVIEW' : this.isBeforeToday(dueDate) ? 'OVERDUE' : 'PENDING',
           priority: checkpoint.isMandatory ? 'HIGH' : 'MEDIUM',
-          reason: checkpoint.characteristic,
+          reason: sample.missing ? 'Missing '+sample.missing : checkpoint.characteristic,
         }),
       );
     }
-    if (created.length) await this.obligationRepo.save(created);
-    return this.listObligations(receipt.projectId);
+    if (created.length) await obligationRepo.save(created);
   }
 
   async listObligations(projectId: number) {
     await this.refreshObligationStatuses(projectId);
-    return this.obligationRepo.find({
+    const obligations = await this.obligationRepo.find({
       where: { projectId },
       relations: ['receipt', 'template', 'checkpoint'],
       order: { dueDate: 'ASC', id: 'DESC' },
     });
+    const receipts = await this.receiptRepo.find({where:{projectId}});
+    const byId = new Map(receipts.map(r=>[r.id,r]));
+    return obligations.map(o=>({...o, coveredReceipts:(o.coveredReceiptIds?.length ? o.coveredReceiptIds : [o.receiptId])
+      .map(id=>id && byId.get(id)).filter(Boolean)}));
   }
 
   async listResults(projectId: number) {
@@ -728,7 +840,15 @@ export class MaterialItpService {
       relations: ['obligation', 'receipt', 'template', 'checkpoint'],
       order: { testDate: 'DESC', id: 'DESC' },
     });
-    return this.attachApprovalRuns(results, RESULT_DOCUMENT_TYPE);
+    const evidence = await this.evidenceRepo.find({where:{projectId,ownerType:'RESULT'}});
+    const byResult = new Map<number,QualityMaterialEvidenceFile[]>();
+    for(const file of evidence) {
+      const files = byResult.get(file.ownerId) || [];
+      files.push(file);
+      byResult.set(file.ownerId, files);
+    }
+    return this.attachApprovalRuns(results.map(r=>({...r, evidence:byResult.get(r.id)||[],
+      missingEvidence:this.missingEvidence(r.checkpoint,byResult.get(r.id)||[])})), RESULT_DOCUMENT_TYPE);
   }
 
   async createResult(obligationId: number, dto: CreateMaterialTestResultDto, userId?: number) {
@@ -737,6 +857,14 @@ export class MaterialItpService {
       relations: ['checkpoint', 'template', 'receipt'],
     });
     if (!obligation) throw new NotFoundException('Material test obligation not found');
+    if (obligation.status==='NEEDS_REVIEW') throw new BadRequestException('Resolve the missing receipt information first.');
+    if(obligation.checkpoint.requiresNumericResult && (dto.numericValue==null||String(dto.numericValue).trim()===''||!Number.isFinite(Number(dto.numericValue))))
+      throw new BadRequestException('Enter a numeric result.');
+    if (obligation.lastResultId) {
+      const last = await this.resultRepo.findOneByOrFail({id:obligation.lastResultId});
+      if (last.reviewStatus==='APPROVAL_IN_PROGRESS' || (last.reviewStatus==='APPROVED' && last.result==='PASS'))
+        throw new BadRequestException('This test is already under review or passed.');
+    }
     const result = await this.resultRepo.save(
       this.resultRepo.create({
         projectId: obligation.projectId,
@@ -750,10 +878,10 @@ export class MaterialItpService {
         labType: dto.labType || 'SITE',
         documentType: dto.documentType || null,
         primaryDocumentUrl: dto.primaryDocumentUrl || null,
-        numericValue: dto.numericValue === undefined || dto.numericValue === null ? null : String(dto.numericValue),
+        numericValue: dto.numericValue == null || String(dto.numericValue).trim()==='' ? null : String(dto.numericValue),
         textValue: dto.textValue || null,
         observedGrade: dto.observedGrade || null,
-        result: dto.result || this.evaluateResult(dto, obligation.checkpoint),
+        result: this.evaluateResult(dto, obligation.checkpoint)==='FAIL' ? 'FAIL' : dto.result || this.evaluateResult(dto, obligation.checkpoint),
         reviewStatus: 'DRAFT',
         remarks: dto.remarks || null,
         criteriaSnapshot: obligation.checkpoint.acceptanceCriteria || null,
@@ -767,8 +895,9 @@ export class MaterialItpService {
       }),
     );
     obligation.lastResultId = result.id;
-    obligation.status = 'RESULT_LOGGED';
+    obligation.status = result.result==='FAIL' ? 'FAILED' : 'RESULT_LOGGED';
     await this.obligationRepo.save(obligation);
+    if(result.result==='FAIL') void this.checkAlerts(obligation.projectId);
     return this.resultRepo.findOne({
       where: { id: result.id },
       relations: ['obligation', 'receipt', 'template', 'checkpoint'],
@@ -781,6 +910,9 @@ export class MaterialItpService {
       relations: ['checkpoint', 'template', 'obligation'],
     });
     if (!result) throw new NotFoundException('Material test result not found');
+    if (result.obligation.lastResultId !== result.id || result.reviewStatus !== 'DRAFT')
+      throw new BadRequestException('Only the latest draft can be submitted.');
+    if (result.result==='PENDING_REVIEW') throw new BadRequestException('Record a pass or fail outcome first.');
     await this.assertResultEvidenceComplete(result);
     const run = await this.startApprovalRun({
       projectId: result.projectId,
@@ -875,6 +1007,10 @@ export class MaterialItpService {
     const ownerType = String(body.ownerType || '').toUpperCase();
     const ownerId = Number(body.ownerId);
     if (!ownerType || !ownerId) throw new BadRequestException('ownerType and ownerId are required');
+    if(ownerType==='RESULT'){
+      const result=await this.resultRepo.findOneBy({id:ownerId,projectId});
+      if(!result || result.reviewStatus!=='DRAFT') throw new BadRequestException('Evidence can only be added to a draft result in this project.');
+    }
     const evidence = this.evidenceRepo.create({
       projectId,
       ownerType,
@@ -1056,7 +1192,11 @@ export class MaterialItpService {
           { ownerType: 'RESULT', ownerId: result.id },
           { isLocked: true, lockedAt: new Date(), lockReason: 'Material test result approved' },
         );
-        await this.obligationRepo.update({ id: result.obligationId }, { status: 'COMPLETED', lastResultId: result.id });
+        await this.obligationRepo.update({ id: result.obligationId, lastResultId: result.id },
+          { status: result.result==='PASS' ? 'COMPLETED' : 'FAILED' });
+      } else {
+        await this.obligationRepo.update({id:result.obligationId,lastResultId:result.id},
+          {status:result.result==='FAIL'?'FAILED':'REJECTED'});
       }
     }
   }
@@ -1091,20 +1231,24 @@ export class MaterialItpService {
     const evidence = await this.evidenceRepo.find({
       where: { ownerType: 'RESULT', ownerId: result.id },
     });
+    const missing = this.missingEvidence(checkpoint,evidence);
+    if(missing.length) throw new BadRequestException('Missing required evidence: '+missing.join(', '));
+  }
+
+  private missingEvidence(checkpoint:QualityMaterialItpCheckpoint,evidence:QualityMaterialEvidenceFile[]) {
+    const missing:string[]=[];
     const photoCount = evidence.filter((item) => item.fileKind === 'PHOTO').length;
     const documentCount = evidence.filter((item) => item.fileKind === 'DOCUMENT').length;
     if (checkpoint.requiresPhotoEvidence && photoCount < (checkpoint.minPhotoCount || 1)) {
-      throw new BadRequestException(`At least ${checkpoint.minPhotoCount || 1} evidence photo(s) are required`);
+      missing.push(`${checkpoint.minPhotoCount || 1} photo(s)`);
     }
     if ((checkpoint.requiresDocument || checkpoint.requiresLabReport) && documentCount < 1) {
-      throw new BadRequestException('At least one evidence document is required');
+      missing.push('document');
     }
     const requiredTypes = checkpoint.requiredEvidenceTypes || [];
     const availableTypes = new Set(evidence.map((item) => item.evidenceType));
-    const missing = requiredTypes.filter((type) => !availableTypes.has(type));
-    if (missing.length) {
-      throw new BadRequestException(`Missing required evidence: ${missing.join(', ')}`);
-    }
+    if(checkpoint.requiresLabReport && !availableTypes.has('LAB_REPORT')) missing.push('LAB_REPORT');
+    return [...new Set([...missing,...requiredTypes.filter(type=>!availableTypes.has(type))])];
   }
 
   private async buildEvidenceSummary(ownerType: string, ownerId: number) {
@@ -1166,6 +1310,8 @@ export class MaterialItpService {
     if (!dto.itpNo?.trim()) throw new BadRequestException('ITP number is required');
     if (!dto.title?.trim()) throw new BadRequestException('ITP title is required');
     for (const checkpoint of dto.checkpoints || []) {
+      if(checkpoint.frequencyType?.endsWith('_MONTHS') && (!Number.isInteger(checkpoint.frequencyValue)||Number(checkpoint.frequencyValue)<1))
+        throw new BadRequestException('Enter a positive number of months.');
       if (!checkpoint.characteristic?.trim()) {
         throw new BadRequestException('Every checkpoint requires a characteristic');
       }
@@ -1178,18 +1324,19 @@ export class MaterialItpService {
     });
     for (const item of items) {
       if (item.dueDate && this.isBeforeToday(item.dueDate)) item.status = 'OVERDUE';
-      else if (item.warningDate && !this.isBeforeToday(item.warningDate)) item.status = 'DUE_SOON';
+      else if (item.warningDate && item.warningDate <= this.today()) item.status = 'DUE_SOON';
+      else item.status = 'PENDING';
     }
-    if (items.length) await this.obligationRepo.save(items);
+    for(const item of items) await this.obligationRepo.update({id:item.id,status:In(['PENDING','DUE_SOON','OVERDUE'])},{status:item.status});
   }
 
   private evaluateResult(dto: CreateMaterialTestResultDto, checkpoint: QualityMaterialItpCheckpoint) {
     const criteria = checkpoint.acceptanceCriteria || {};
-    const value = dto.numericValue === undefined || dto.numericValue === null ? null : Number(dto.numericValue);
+    const value = dto.numericValue == null || String(dto.numericValue).trim()==='' ? null : Number(dto.numericValue);
     if (!Number.isNaN(value) && value !== null) {
       if (criteria.min !== undefined && value < Number(criteria.min)) return 'FAIL';
       if (criteria.max !== undefined && value > Number(criteria.max)) return 'FAIL';
-      return 'PASS';
+      return criteria.min !== undefined || criteria.max !== undefined ? 'PASS' : 'PENDING_REVIEW';
     }
     return dto.textValue ? 'PENDING_REVIEW' : 'PENDING_REVIEW';
   }

@@ -252,6 +252,9 @@
 .ft-tools summary { display:flex; align-items:center; gap:6px; cursor:pointer; border:1px solid var(--ft-border); background:var(--ft-panel); padding:6px 9px; border-radius:5px; font-size:12px; }
 .ft-tools .ft-views { position:absolute; z-index:40; right:0; top:100%; width:min(300px,85vw); display:grid; grid-template-columns:1fr 1fr; padding:12px; gap:8px; background:var(--ft-panel); border:1px solid var(--ft-border); box-shadow:0 5px 15px #0002; }
 .ft-tools select { grid-column:1/-1; width:100%; min-width:0; }
+.ft-saved-view { grid-column:1/-1; display:flex; gap:6px; min-width:0; }
+.ft-saved-view button { flex-shrink:0; }
+.ft-tools .ft-error { grid-column:1/-1; }
 .ft-workspace .ft-entry-controls .ft-search { width:154px; min-width:0; }
 .ft-workspace .ft-entry-controls .ft-search input { min-width:0; padding:4px; min-height:28px; font-size:12px; }
 .ft-workspace .ft-entry-controls .ft-reset { min-height:30px; padding:6px; }

@@ -347,6 +347,10 @@ export interface RelatedChecklistOption {
 }
 
 export interface QualityMaterialItpCheckpoint {
+  applicableGrades?: string[] | null;
+  contractorAction?: string;
+  pmcAction?: string;
+  inspectionCategory?: {source?:string;needsReview?:boolean;ownerRole?:string;leadRole?:string;escalationRole?:string;escalateHours?:number};
   id?: number;
   templateId?: number;
   sequence: number;
@@ -411,6 +415,9 @@ export interface QualityMaterialReceipt {
 }
 
 export interface QualityMaterialTestObligation {
+  coveredReceipts?: QualityMaterialReceipt[];
+  assignedRole?: string;
+  alertState?: {status:string;escalated?:boolean};
   id: number;
   projectId: number;
   receiptId?: number | null;
@@ -430,6 +437,8 @@ export interface QualityMaterialTestObligation {
 }
 
 export interface QualityMaterialTestResult {
+  evidence?: QualityMaterialEvidenceFile[];
+  missingEvidence?: string[];
   id: number;
   projectId: number;
   obligationId: number;

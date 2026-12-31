@@ -20,6 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { qualityService } from "../../../services/quality.service";
+import api from "../../../api/axios";
+import { frequencies, materialDrafts } from "./material-itp-drafts";
 import { getPublicFileUrl } from "../../../api/baseUrl";
 import { exportUtils } from "../../../utils/export.utils";
 import { useAuth } from "../../../context/AuthContext";
@@ -138,6 +140,9 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [editing,setEditing]=useState<number>();
+  const [monitor,setMonitor]=useState("");
+  const [statusFilter,setStatusFilter]=useState("");
   const [itpForm, setItpForm] = useState({
     materialName: "",
     materialCode: "",
@@ -156,6 +161,7 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
     grade: "",
     supplier: "",
     manufacturer: "",
+    lotNumber: "",
     batchNumber: "",
     challanNumber: "",
     quantity: "",
@@ -355,20 +361,27 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
 
   const createItp = async (event: React.FormEvent) => {
     event.preventDefault();
-    await qualityService.createMaterialItp(projectId, {
+    const payload = {
       ...itpForm,
-      checkpoints: itpForm.checkpoints.filter((item) => item.characteristic.trim()),
-    } as any);
+      checkpoints: itpForm.checkpoints.filter((item) => item.characteristic.trim()).map(({id,templateId,...item})=>item),
+    };
+    try {
+      if(editing) await api.put("/quality/material-itps/"+editing,payload);
+      else await qualityService.createMaterialItp(projectId,payload);
+    } catch(err:any) {setError(err.response?.data?.message || "Unable to save ITP.");return;}
     closeModal();
     refresh();
   };
 
   const createReceipt = async (event: React.FormEvent) => {
     event.preventDefault();
-    await qualityService.createMaterialReceipt(projectId, {
+    try {
+    if (editingReceipt) await api.put("/quality/material-receipts/"+editingReceipt,{...receiptForm,quantity:receiptForm.quantity||null,manufactureDate:receiptForm.manufactureDate||null});
+    else await qualityService.createMaterialReceipt(projectId, {
       ...receiptForm,
       itpTemplateId: Number(receiptForm.itpTemplateId),
     } as any);
+    } catch(err:any){setError(err.response?.data?.message||"Could not save receipt.");return;}
     closeModal();
     setActiveTab("obligations");
     refresh();
@@ -395,7 +408,8 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
   };
 
   const submitTemplate = async (templateId: number) => {
-    await qualityService.submitMaterialItpApproval(templateId);
+    try {await qualityService.submitMaterialItpApproval(templateId);}
+    catch(err:any){setError(err.response?.data?.message||"Could not submit ITP.");return;}
     refresh();
   };
 
@@ -405,7 +419,8 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
   };
 
   const submitResult = async (resultId: number) => {
-    await qualityService.submitMaterialTestResultApproval(resultId);
+    try {await qualityService.submitMaterialTestResultApproval(resultId);}
+    catch(err:any){setError(err.response?.data?.message||"Could not submit result.");return;}
     refresh();
   };
 
@@ -615,6 +630,16 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
     }));
   };
 
+  const [editingReceipt,setEditingReceipt]=useState<number>();
+  const openPlan=(template?:QualityMaterialItpTemplate, revision=false)=>{
+    setEditing(revision?undefined:template?.id);
+    setItpForm(template?{materialName:template.materialName,materialCode:template.materialCode||"",itpNo:template.itpNo,revNo:revision?"":template.revNo,title:template.title,description:template.description||"",checkpoints:template.checkpoints.map(c=>revision?{...c,inspectionCategory:{...c.inspectionCategory,needsReview:true}}:c)}:
+      {materialName:"",materialCode:"",itpNo:"",revNo:"01",title:"",description:"",checkpoints:[emptyCheckpoint(1)]});
+    setModalMode("itp");
+  };
+  const latest=new Map(results.map(r=>[r.id,r]));
+  const filteredChecks=obligations.filter(o=>(!statusFilter||o.status===statusFilter||o.alertState?.status===statusFilter)&&
+    [o.materialName,o.assignedRole,o.checkpoint?.characteristic,o.dueDate,...(o.coveredReceipts||[]).flatMap(r=>[r.batchNumber,r.supplier,r.manufacturer,r.challanNumber])].join(" ").toLowerCase().includes(monitor.toLowerCase()));
   const closeModal = () => {
     setModalMode(null);
     setSelectedObligation(null);
@@ -647,7 +672,7 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
           </button>
           {canCreateReceipt && (
             <button
-              onClick={() => setModalMode("receipt")}
+              onClick={() => {setEditingReceipt(undefined);setModalMode("receipt");}}
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700"
             >
               <PackagePlus className="h-4 w-4" />
@@ -656,7 +681,7 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
           )}
           {canCreateItp && (
             <button
-              onClick={() => setModalMode("itp")}
+              onClick={() => openPlan()}
               className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-bold text-white hover:bg-orange-700"
             >
               <Plus className="h-4 w-4" />
@@ -733,7 +758,9 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                   <span>Approval: {template.approvalStatus}</span>
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  {template.status === "DRAFT" && canApproveItp && (
+                  {["DRAFT","REJECTED"].includes(template.status)&&hasPermission(PermissionCode.QUALITY_MATERIAL_ITP_UPDATE)&&<button onClick={()=>openPlan(template)}>Edit draft</button>}
+                  {template.status==="ACTIVE"&&canCreateItp&&<button onClick={()=>openPlan(template,true)}>New revision</button>}
+                  {["DRAFT","REJECTED"].includes(template.status) && canApproveItp && (
                     <button
                       onClick={() => submitTemplate(template.id)}
                       className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-bold text-white hover:bg-slate-900"
@@ -768,20 +795,34 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
 
       {activeTab === "receipts" && (
         <Table
-          headers={["Material", "Batch", "Supplier", "Received", "Status"]}
+          headers={["Material", "Batch", "Supplier", "Received", "Status", "Actions"]}
           rows={receipts.map((receipt) => [
             receipt.materialName,
             receipt.batchNumber,
             receipt.supplier || "-",
             receipt.receivedDate,
             receipt.status,
+            hasPermission(PermissionCode.QUALITY_MATERIAL_RECEIPT_UPDATE)?<button onClick={()=>{
+              setEditingReceipt(receipt.id);
+              setReceiptForm({itpTemplateId:String(receipt.itpTemplateId),materialName:receipt.materialName,materialCode:receipt.materialCode||"",brand:receipt.brand||"",grade:receipt.grade||"",supplier:receipt.supplier||"",manufacturer:receipt.manufacturer||"",lotNumber:receipt.lotNumber||"",batchNumber:receipt.batchNumber,challanNumber:receipt.challanNumber||"",quantity:String(receipt.quantity||""),uom:receipt.uom||"",receivedDate:receipt.receivedDate,manufactureDate:receipt.manufactureDate||""});
+              setModalMode("receipt");
+            }}>Edit receipt</button>:"-",
           ])}
         />
       )}
 
       {activeTab === "obligations" && (
         <div className="space-y-3">
-          {obligations.map((obligation) => (
+          <div className="flex flex-wrap gap-2">
+            <input className="border border-border-default bg-surface-base p-2" aria-label="Search checks" placeholder="Material, batch, source or owner" value={monitor} onChange={e=>setMonitor(e.target.value)}/>
+            <select className="bg-surface-base p-2" aria-label="Check status" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
+              <option value="">All checks</option>{[...new Set(obligations.map(o=>o.status))].map(s=><option key={s}>{s}</option>)}
+              <option value="MISSING_EVIDENCE">Missing evidence</option>
+            </select>
+            <button onClick={()=>{const data=filteredChecks.map(o=>[o.materialName,o.checkpoint?.characteristic,o.status,o.assignedRole,displayDate(o.dueDate),o.coveredReceipts?.map(r=>r.batchNumber).join("; "),latest.get(o.lastResultId||0)?.result].map(v=>'"'+String(v||"").replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"').join(","));
+              const url=URL.createObjectURL(new Blob(["\ufeffMaterial,Checkpoint,Status,Owner,Due,Batches,Result\n"+data.join("\n")],{type:"text/csv"}));const link=document.createElement("a");link.href=url;link.download="material-checks.csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>Export checks</button>
+          </div>
+          {filteredChecks.map((obligation) => (
             <div key={obligation.id} className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface-card p-4 shadow-sm lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -792,10 +833,15 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                   {obligation.checkpoint?.characteristic || obligation.reason}
                 </p>
                 <p className="mt-1 text-xs font-semibold text-text-disabled">
-                  Due {obligation.dueDate || "-"} | Batch {obligation.receipt?.batchNumber || "-"}
+                  Due {displayDate(obligation.dueDate)} | {obligation.assignedRole || "Unassigned"} | {obligation.alertState?.escalated?"Escalated":obligation.alertState?.status}
                 </p>
+                <p>{obligation.status==="NEEDS_REVIEW"&&obligation.reason} {obligation.checkpoint?.acceptanceCriteria?.rule}</p>
+                <details><summary>{obligation.coveredReceipts?.length||1} deliveries</summary>
+                  {(obligation.coveredReceipts||[]).map(r=><p key={r.id}>#{r.id} · {r.batchNumber} · {r.manufacturer} · {r.supplier} · {displayDate(r.receivedDate)}</p>)}
+                </details>
+                {obligation.lastResultId&&<p>{latest.get(obligation.lastResultId)?.result} · {latest.get(obligation.lastResultId)?.reviewStatus}</p>}
               </div>
-              {!["COMPLETED", "RESULT_LOGGED"].includes(obligation.status) &&
+              {!["COMPLETED","NEEDS_REVIEW"].includes(obligation.status) && latest.get(obligation.lastResultId||0)?.reviewStatus!=="APPROVAL_IN_PROGRESS" &&
                 canLogMaterialTest && (
                 <button
                   onClick={() => {
@@ -805,7 +851,7 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-bold text-white hover:bg-orange-700"
                 >
                   <Beaker className="h-4 w-4" />
-                  Log Result
+                  {obligation.lastResultId?"Correct / retest":"Log Result"}
                 </button>
               )}
             </div>
@@ -832,7 +878,11 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                   Tested {displayDate(result.testDate)} | {result.labType}
                 </p>
               </div>
-              {result.reviewStatus === "DRAFT" && canApproveMaterialTest && (
+              <div>{!!result.missingEvidence?.length&&<p role="alert">Missing: {result.missingEvidence.join(", ")}</p>}
+                {result.evidence?.map(file=><a className="block underline" key={file.id} href={getPublicFileUrl(file.relativeUrl)} target="_blank" rel="noreferrer">{file.originalName}</a>)}
+                {result.reviewStatus==="DRAFT"&&result.obligation?.lastResultId===result.id&&canUploadEvidence&&<label>Attach evidence<input type="file" multiple onChange={async e=>{for(const file of Array.from(e.target.files||[])){const form=new FormData();form.append("file",file);form.append("ownerType","RESULT");form.append("ownerId",String(result.id));form.append("evidenceType",file.type.startsWith("image/")?"PHOTO":result.checkpoint?.requiresLabReport?"LAB_REPORT":"DOCUMENT");await qualityService.uploadMaterialEvidence(projectId,form);}refresh();}}/></label>}
+              </div>
+              {result.reviewStatus === "DRAFT" && result.obligation?.lastResultId===result.id && canApproveMaterialTest && (
                 <button
                   onClick={() => submitResult(result.id)}
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-bold text-white hover:bg-slate-900"
@@ -1279,18 +1329,33 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                     <TextInput label="Material" value={itpForm.materialName} onChange={(value) => setItpForm({ ...itpForm, materialName: value })} required />
                     <TextInput label="Material Code" value={itpForm.materialCode} onChange={(value) => setItpForm({ ...itpForm, materialCode: value })} />
                     <TextInput label="ITP No." value={itpForm.itpNo} onChange={(value) => setItpForm({ ...itpForm, itpNo: value })} required />
-                    <TextInput label="Revision" value={itpForm.revNo} onChange={(value) => setItpForm({ ...itpForm, revNo: value })} />
+                    <TextInput label="Revision" value={itpForm.revNo} onChange={(value) => setItpForm({ ...itpForm, revNo: value })} required />
+                    {!editing&&<label>Sample plan<select className="block w-full bg-surface-base p-2" defaultValue="" onChange={e=>{const draft=materialDrafts().find(d=>d.itpNo===e.target.value);if(draft)setItpForm(draft);}}><option value="">Custom plan</option>{materialDrafts().map(d=><option key={d.itpNo} value={d.itpNo}>{d.materialName}</option>)}</select></label>}
+                    <TextInput label="Review notes" value={itpForm.description} onChange={description=>setItpForm({...itpForm,description})}/>
                     <div className="md:col-span-2">
                       <TextInput label="Title" value={itpForm.title} onChange={(value) => setItpForm({ ...itpForm, title: value })} required />
                     </div>
                   </div>
                   <div className="space-y-3">
+                    {error&&<p role="alert">{error}</p>}
                     {itpForm.checkpoints.map((checkpoint, index) => (
                       <div key={index} className="rounded-lg border border-border-subtle p-3">
                         <div className="grid gap-3 md:grid-cols-4">
                           <TextInput label="Checkpoint" value={checkpoint.characteristic} onChange={(value) => updateCheckpoint(index, { characteristic: value })} required />
                           <TextInput label="Specification" value={checkpoint.testSpecification || ""} onChange={(value) => updateCheckpoint(index, { testSpecification: value })} />
-                          <TextInput label="Frequency" value={checkpoint.frequencyType || ""} onChange={(value) => updateCheckpoint(index, { frequencyType: value })} />
+                          <label>Frequency<select className="block w-full bg-surface-base p-2" value={checkpoint.frequencyType} onChange={e=>updateCheckpoint(index,{frequencyType:e.target.value})}>
+                            {!Object.keys(frequencies).includes(checkpoint.frequencyType||"")&&<option>{checkpoint.frequencyType}</option>}
+                            {Object.entries(frequencies).map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>
+                          {checkpoint.frequencyType?.endsWith("MONTHS")&&<TextInput label="Months" type="number" value={String(checkpoint.frequencyValue||"")} onChange={v=>updateCheckpoint(index,{frequencyValue:Number(v)})} required/>}
+                          <TextInput label="Applicable grades" value={checkpoint.applicableGrades?.join(",")||""} onChange={v=>updateCheckpoint(index,{applicableGrades:v.split(",").filter(Boolean)})}/>
+                          <TextInput label="Unit" value={checkpoint.unit||""} onChange={unit=>updateCheckpoint(index,{unit})}/>
+                          <TextInput label="Document type" value={checkpoint.verifyingDocument||""} onChange={verifyingDocument=>updateCheckpoint(index,{verifyingDocument})}/>
+                          <TextInput label="Acceptance rule" value={checkpoint.acceptanceCriteria?.rule||""} onChange={rule=>{const match=/^(min|max) (\d+(?:\.\d+)?)$/i.exec(rule);updateCheckpoint(index,{acceptanceCriteria:match?{rule,[match[1].toLowerCase()]:Number(match[2])}:{rule}});}}/>
+                          <TextInput label="Contractor" value={checkpoint.contractorAction||""} onChange={contractorAction=>updateCheckpoint(index,{contractorAction})}/>
+                          <TextInput label="Client / PMC" value={checkpoint.pmcAction||""} onChange={pmcAction=>updateCheckpoint(index,{pmcAction})}/>
+                          {(["ownerRole","leadRole","escalationRole"] as const).map((field,i)=><TextInput key={field} label={["Responsible role","QA/QC lead role","Escalation role"][i]} value={checkpoint.inspectionCategory?.[field]||""} onChange={v=>updateCheckpoint(index,{inspectionCategory:{...checkpoint.inspectionCategory,[field]:v}})}/>)}
+                          <TextInput label="Escalate after hours" type="number" value={String(checkpoint.inspectionCategory?.escalateHours||24)} onChange={v=>updateCheckpoint(index,{inspectionCategory:{...checkpoint.inspectionCategory,escalateHours:Number(v)}})}/>
+                          <TextInput label="Warning days" type="number" value={String(checkpoint.expiryWindowDays||0)} onChange={v=>updateCheckpoint(index,{expiryWindowDays:Number(v)})}/>
                           <TextInput label="Due Hours" type="number" value={String(checkpoint.dueOffsetHours || "")} onChange={(value) => updateCheckpoint(index, { dueOffsetHours: Number(value || 0) })} />
                         </div>
                         <div className="mt-3 flex flex-wrap gap-4 text-sm font-semibold text-text-secondary">
@@ -1298,6 +1363,10 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                           <CheckBox label="Photo" checked={Boolean(checkpoint.requiresPhotoEvidence)} onChange={(checked) => updateCheckpoint(index, { requiresPhotoEvidence: checked })} />
                           <CheckBox label="Numeric Result" checked={Boolean(checkpoint.requiresNumericResult)} onChange={(checked) => updateCheckpoint(index, { requiresNumericResult: checked })} />
                           <CheckBox label="Mandatory" checked={Boolean(checkpoint.isMandatory)} onChange={(checked) => updateCheckpoint(index, { isMandatory: checked })} />
+                          <CheckBox label="Lab report" checked={Boolean(checkpoint.requiresLabReport)} onChange={requiresLabReport=>updateCheckpoint(index,{requiresLabReport})}/>
+                          <button type="button" onClick={()=>setItpForm({...itpForm,checkpoints:itpForm.checkpoints.map(c=>({...c,inspectionCategory:{...c.inspectionCategory,ownerRole:checkpoint.inspectionCategory?.ownerRole,leadRole:checkpoint.inspectionCategory?.leadRole,escalationRole:checkpoint.inspectionCategory?.escalationRole,escalateHours:checkpoint.inspectionCategory?.escalateHours||24}}))})}>Apply roles to all</button>
+                          {checkpoint.inspectionCategory?.source&&<CheckBox label={checkpoint.inspectionCategory.source+" · Reviewed"} checked={!checkpoint.inspectionCategory.needsReview} onChange={checked=>updateCheckpoint(index,{inspectionCategory:{...checkpoint.inspectionCategory,needsReview:!checked}})}/>}
+                          <button type="button" onClick={()=>setItpForm({...itpForm,checkpoints:itpForm.checkpoints.filter((_,i)=>i!==index)})}>Remove</button>
                         </div>
                       </div>
                     ))}
@@ -1352,6 +1421,8 @@ const QualityMaterialTest: React.FC<Props> = ({ projectId }) => {
                     <TextInput label="Brand" value={receiptForm.brand} onChange={(value) => setReceiptForm({ ...receiptForm, brand: value })} />
                     <TextInput label="Grade" value={receiptForm.grade} onChange={(value) => setReceiptForm({ ...receiptForm, grade: value })} />
                     <TextInput label="Supplier" value={receiptForm.supplier} onChange={(value) => setReceiptForm({ ...receiptForm, supplier: value })} />
+                    <TextInput label="Source / manufacturer" value={receiptForm.manufacturer} onChange={manufacturer=>setReceiptForm({...receiptForm,manufacturer})}/>
+                    <TextInput label="Lot" value={receiptForm.lotNumber} onChange={lotNumber=>setReceiptForm({...receiptForm,lotNumber})}/>
                     <TextInput label="Challan" value={receiptForm.challanNumber} onChange={(value) => setReceiptForm({ ...receiptForm, challanNumber: value })} />
                     <TextInput label="Quantity" type="number" value={receiptForm.quantity} onChange={(value) => setReceiptForm({ ...receiptForm, quantity: value })} />
                     <TextInput label="Received Date" type="date" value={receiptForm.receivedDate} onChange={(value) => setReceiptForm({ ...receiptForm, receivedDate: value })} required />
@@ -1628,7 +1699,7 @@ const ModalActions = ({
   </div>
 );
 
-const Table = ({ headers, rows }: { headers: string[]; rows: string[][] }) => (
+const Table = ({ headers, rows }: { headers: string[]; rows: React.ReactNode[][] }) => (
   <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface-card shadow-sm">
     <table className="min-w-full divide-y divide-border-subtle text-sm">
       <thead className="bg-surface-base">
