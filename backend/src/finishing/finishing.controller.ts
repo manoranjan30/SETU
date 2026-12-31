@@ -20,7 +20,7 @@ export class FinishingController {
   @Get('reports/:format')
   @Permissions('EXECUTION.FINISHING.READ')
   async report(@Param('projectId', ParseIntPipe) project: number, @Param('format') format: string, @Request() req: any, @Query('tower') tower: string, @Query('floor') floor: string, @Query('vendor') vendor: string, @Query('category') category: string, @Query('scope') scope: string, @Query('activity') activity:string, @Res() res: Response) {
-    const data = await this.service.report(project, req.user, {tower,floor,vendor,category,scope,activity}, format);
+    const data = await this.service.report(project, req.user, {tower,floor,vendor,category,scope,activity}, format, req.query.mode);
     const stamp = new Date(Date.now()+330*60000).toISOString().slice(0,19).replace(/[:T]/g,'-');
     res.type(format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.attachment(`finishing-${project}-${stamp}-IST.${format}`).send(data);

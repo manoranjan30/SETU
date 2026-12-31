@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams, useBlocker } from "react-router-dom";
-import { BarChart3, ChevronRight, Download, History as HistoryIcon, Plus, RefreshCw, Search, Settings, X, Save, Trash2, Maximize2, Minimize2, GripVertical, Columns3, Filter } from "lucide-react";
+import { BarChart3, ChevronRight, Download, History as HistoryIcon, Plus, RefreshCw, Search, Settings, X, Save, Trash2, Maximize2, Minimize2, GripVertical, Columns3 } from "lucide-react";
 import api from "../../api/axios";
 import { useAuth } from "../../context/AuthContext";
 import { displayDate, displayDateTime } from "../../utils/display-date";
@@ -122,7 +122,7 @@ function ProgressEditor({ project, activity, location, prior, pending, close, sa
 }
 
 export function FinishingWorkspace({ project, mobile = false }: { project: number; mobile?: boolean }) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -131,16 +131,19 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   const [focusMode,setFocusMode]=useState(false);
   const [quickStatus,setQuickStatus]=useState(true);
   useEffect(()=>{if(!focusMode)return;const handler=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!document.querySelector(".ft-dialog"))setFocusMode(false);};window.addEventListener("keydown",handler);return()=>window.removeEventListener("keydown",handler);},[focusMode]);
-  const [tower, setTower] = useState("");
-  const [floor, setFloor] = useState("");
-  const [vendor, setVendor] = useState("");
-  const [category,setCategory]=useState("");
-  const [scope,setScope]=useState("");
-  const [activityFilter,setActivityFilter]=useState("");
+  const [filters, setFilters] = useState({tower:[],floor:[],vendor:[],category:[],scope:[],activity:[]} as Record<string,string[]>);
+  const {tower,floor,vendor,category,scope,activity:activityFilter}=filters;
+  const [reportMode,setReportMode]=useState("filtered");
+  const [charts,setCharts]=useState(false);
+  const [views,setViews]=useState<{id:number;viewName:string;config:typeof filters}[]>([]);
+  const tableId="finishing-"+project;
+  useEffect(()=>{let live=true;api.get("/table-views/"+tableId).then(({data})=>{if(live)setViews(data);}).catch(()=>{if(live)setSaveNotice("Could not load saved views.");});return()=>{live=false;};},[tableId,user?.id]);
+  const changeFilters=(next:typeof filters)=>{setFilters(next);setPage(0);};
+  const matches=(values:string[],value:unknown)=>!values.length||values.includes(String(value));
   const [hiddenColumns,setHiddenColumns]=useState<Set<number>>(()=>{try{return new Set(JSON.parse(localStorage.getItem(`setu-finishing-columns-${project}`)||"[]"));}catch{return new Set();}});
   useEffect(()=>{try{localStorage.setItem(`setu-finishing-columns-${project}`,JSON.stringify([...hiddenColumns]));}catch{/* Storage is optional. */}},[hiddenColumns,project]);
   const [columnMenu,setColumnMenu]=useState(false);
-  const [filterOpen,setFilterOpen]=useState(false);
+
   const [treeLevel,setTreeLevel]=useState("unit");
   const [dragActivity,setDragActivity]=useState<number|null>(null);
   const [reportBusy,setReportBusy]=useState(false);
@@ -215,8 +218,8 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
     } catch (e) { setDeleteError(errorText(e)); }
     finally { setDeleting(false); }
   };
-  const activities = (board?.activities || []).filter((a) => a.active && (!activityFilter||String(a.id)===activityFilter) && (!vendor || String(a.vendorId) === vendor)&&(!category||(a.category||"Uncategorized")===category)&&(!scope||a.scope===scope));
-  const locations = (board?.locations || []).filter((l) => (!tower || l.tower === tower) && (!floor || String(l.floorId) === floor));
+  const activities = (board?.activities || []).filter(a=>a.active&&matches(activityFilter,a.id)&&matches(vendor,a.vendorId)&&matches(category,a.category||"Uncategorized")&&matches(scope,a.scope));
+  const locations = (board?.locations || []).filter(l=>matches(tower,l.tower)&&matches(floor,l.floorId));
   const visibleActivities=activities.filter(a=>!hiddenColumns.has(a.id));
   const columns = focusMode&&view==="progress"&&quickStatus?visibleActivities.map(a=>({...a,entryMode:"STATUS" as const})):visibleActivities;
   const matching = locations.filter(l=>l.path.toLowerCase().includes(search.toLowerCase())&&columns.some(a=>applies(a,l)));
@@ -224,17 +227,16 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   const matchingFloors = new Set(matching.map(l=>l.floorId));
   const matchingUnits = new Set(matching.filter(l=>l.unitId!=null).map(l=>l.unitId));
   const rows = locations.filter(l=>l.scope==="FLOOR"?matchingFloors.has(l.id):l.scope==="UNIT"?matchingUnits.has(l.id):matchingKeys.has(locationKey(l)));
-  const floorRows = naturalFloors(rows);
-  const pageSize = 10;
-  const visibleFloors = new Set(floorRows.slice(page*pageSize,(page+1)*pageSize).map(l=>l.id));
-  const pageLocations = rows.filter(l=>visibleFloors.has(l.floorId));
+  const pages=[...new Set(naturalFloors(rows).map(l=>l.tower))];
+  const currentPage=Math.min(page,Math.max(0,pages.length-1));
+  const pageLocations=rows.filter(l=>l.tower===pages[currentPage]);
   const sheetRows = hierarchyRows(pageLocations).filter(l=>treeLevel==="floor"?l.scope==="FLOOR":treeLevel==="room"?columns.some(a=>applies(a,l))||l.scope!=="ROOM":l.scope!=="ROOM"&&(l.scope==="UNIT"||columns.some(a=>applies(a,l))));
   const descendants = (l: Location) => locations.filter((t) => t.floorId === l.floorId && (l.scope === "FLOOR" || (l.scope === "UNIT" && t.unitId === l.unitId) || (l.scope === "ROOM" && t.scope === "ROOM" && t.id === l.id)));
   const summary = summarize(activities, locations, progress,targetSchedule);
   const towers = [...new Set((board?.locations || []).map((l) => l.tower))];
   const reload = () => {if((scheduleDirty||draftCount)&&!window.confirm("Refresh without saving your changes?"))return;if(draftCount){setDrafts({});setUndoStack([]);}setRefresh((r) => r + 1);};
   const reorder=async(target:number)=>{if(!board||dragActivity==null||dragActivity===target)return;const ids=board.activities.map(a=>a.id).filter(id=>id!==dragActivity);ids.splice(board.activities.findIndex(a=>a.id===target),0,dragActivity);setDragActivity(null);try{await api.post(`/finishing/${project}/activities/reorder`,{ids});setBoard(b=>b?{...b,activities:ids.map((id,sequence)=>({...b.activities.find(a=>a.id===id)!,sequence}))}:b);}catch(e){setSaveNotice(errorText(e));}};
-  const downloadReport=async(format:"pdf"|"xlsx")=>{setReportBusy(true);try{const r=await api.get(`/finishing/${project}/reports/${format}`,{params:{tower,floor,vendor,category,scope,activity:activityFilter},responseType:"blob"});const url=URL.createObjectURL(r.data);const a=document.createElement("a");a.href=url;a.download=`finishing-${project}-${new Date(Date.now()+330*60000).toISOString().slice(0,19).replace(/[:T]/g,"-")}-IST.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{setSaveNotice("Unable to download report. Retry.");}finally{setReportBusy(false);}};
+  const downloadReport=async(format:"pdf"|"xlsx")=>{setReportBusy(true);try{const r=await api.get(`/finishing/${project}/reports/${format}`,{params:{mode:reportMode,...(reportMode==="complete"?{}:Object.fromEntries(Object.entries(filters).filter(([,v])=>v.length).map(([k,v])=>[k,JSON.stringify(v)])))},responseType:"blob"});const url=URL.createObjectURL(r.data);const a=document.createElement("a");a.href=url;a.download=`finishing-${project}-${new Date(Date.now()+330*60000).toISOString().slice(0,19).replace(/[:T]/g,"-")}-IST.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{setSaveNotice("Unable to download report. Retry.");}finally{setReportBusy(false);}};
   const exportCsv = () => {
     const safe = (v: unknown) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const records = [["Location","Tracking level","Activity","Vendor","Planned finish","Progress (%)","Status","Updated by","Updated at","Remarks"]];
@@ -247,27 +249,48 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
     {!!draftCount && <div className="ft-sheet-savebar"><strong>{draftCount} unsaved {draftCount===1?"change":"changes"}</strong><button type="button" disabled={saving} onClick={()=>{if(window.confirm("Discard all unsaved progress edits?")){setDrafts({});setUndoStack([]);setSaveNotice("");}}}>Discard</button><button className="ft-primary" disabled={saving} onClick={()=>void saveSheet()}><Save size={16}/>{saving?"Saving...":"Save changes"}</button></div>}
     {saveNotice && <p role="status" className="ft-sheet-notice">{saveNotice}</p>}
     {Object.values(drafts).some(d=>d.error) && <details className="ft-sheet-errors"><summary>Failed entries</summary>{Object.entries(drafts).filter(([,d])=>d.error).map(([id,d])=><div key={id}><strong>{d.label}</strong><small>{d.error}</small><button disabled={saving} onClick={()=>remember({[id]:null})}>Discard edit</button></div>)}</details>}
-    <nav className="ft-tabs" aria-label="Finishing views">{(["dashboard","progress","schedule","analysis",...(canManage ? ["configuration"] : []),...(hasPermission("EXECUTION.FINISHING.LINK")?["links"]:[])] as const).map((v) => <button key={v} aria-pressed={view === v} onClick={() => {if(v!==view&&(scheduleDirty||draftCount)&&!window.confirm("Leave this tab without saving changes?"))return;if(v!==view&&draftCount){setDrafts({});setUndoStack([]);}setFocusMode(false);if(v!=="dashboard"&&v!=="schedule"){setCategory("");setScope("");}setPage(0);setView(v as typeof view);}}>{v === "dashboard"||v==="analysis" ? <BarChart3 size={16}/> : v === "configuration" ? <Settings size={16}/> : null}{v==="links"?"Planning links":v[0].toUpperCase()+v.slice(1)}</button>)}</nav>
+    <nav className="ft-tabs" aria-label="Finishing views">{(["dashboard","progress","schedule","analysis",...(canManage ? ["configuration"] : []),...(hasPermission("EXECUTION.FINISHING.LINK")?["links"]:[])] as typeof view[]).map((v) => <button key={v} aria-pressed={view === v} onClick={() => {if(v!==view&&(scheduleDirty||draftCount)&&!window.confirm("Leave this tab without saving changes?"))return;if(v!==view&&draftCount){setDrafts({});setUndoStack([]);}setFocusMode(false);setPage(0);setView(v as typeof view);}}>{v === "dashboard"||v==="analysis" ? <BarChart3 size={16}/> : v === "configuration" ? <Settings size={16}/> : null}{v==="links"?"Planning links":v[0].toUpperCase()+v.slice(1)}</button>)}</nav>
     {error && <div role="alert" className="ft-error">{error} <button onClick={reload}>Retry</button></div>}
     {loading && <p role="status" className="ft-empty">Loading finishing tracker...</p>}
     {board && !loading && <>
       {view !== "configuration"&&view!=="links" && <>
         {view!=="dashboard"&&<section className="ft-metrics" aria-label="Finishing summary"><div><span>Weighted completion</span><strong>{summary.percent}%</strong><progress value={summary.percent} max={100}/></div><div><span>Closed work items</span><strong>{summary.done}<small> / {summary.count}</small></strong></div><div><span>Awaiting verification</span><strong>{summary.pendingVerification}</strong></div><div><span>Overdue</span><strong className={summary.overdue ? "ft-alert-text" : ""}>{summary.overdue}</strong></div><div><span>On hold</span><strong>{summary.hold}</strong></div></section>}
-        <div className="ft-entry-controls"><div className="ft-filters"><label>Activity<select value={activityFilter} onChange={e=>{setActivityFilter(e.target.value);setPage(0);}}><option value="">All activities</option>{board.activities.filter(a=>a.active).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label><label>Tower / block<select value={tower} onChange={(e) => { setTower(e.target.value);setFloor("");setPage(0); }}><option value="">All locations</option>{towers.map((t) => <option key={t}>{t}</option>)}</select></label><label>Floor<select value={floor} onChange={(e) => {setFloor(e.target.value);setPage(0);}}><option value="">All floors</option>{naturalFloors(board.locations).filter(l=>!tower||l.tower===tower).map((f) => <option key={f.id} value={f.id}>{tower ? f.name : f.path}</option>)}</select></label><label>Vendor<select value={vendor} onChange={(e) => { setVendor(e.target.value);setPage(0); }}><option value="">All vendors</option>{board.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label></div>{(view==="progress"||view==="schedule")&&<div className="ft-filter-actions"><button className="ft-icon" aria-label="More filters" title="More filters" aria-expanded={filterOpen} onClick={()=>setFilterOpen(v=>!v)}><Filter size={15}/></button><button className="ft-column-trigger" aria-expanded={columnMenu} onClick={()=>setColumnMenu(v=>!v)}><Columns3 size={15}/> Columns {visibleActivities.length}/{activities.length}</button>{columnMenu&&<div className="ft-column-menu"><header><strong>Visible activities</strong><button onClick={()=>setHiddenColumns(new Set())}>Show all</button><button onClick={()=>setColumnMenu(false)} aria-label="Close column menu"><X size={14}/></button></header>{activities.map(a=><label key={a.id} className="ft-checkbox"><input type="checkbox" checked={!hiddenColumns.has(a.id)} onChange={e=>setHiddenColumns(old=>{const next=new Set(old);if(e.target.checked)next.delete(a.id);else next.add(a.id);return next;})}/>{a.name}</label>)}</div>}</div>}</div>
-        {(view==="dashboard"||view==="schedule"&&filterOpen||view==="progress"&&filterOpen)&&<div className="ft-dash-filters"><label>Category<select value={category} onChange={e=>{setCategory(e.target.value);setPage(0);}}><option value="">All categories</option>{[...new Set(board.activities.filter(a=>a.active).map(a=>a.category||"Uncategorized"))].sort().map(c=><option key={c}>{c}</option>)}</select></label><label>Tracking level<select value={scope} onChange={e=>{setScope(e.target.value);setPage(0);}}><option value="">All levels</option>{scopes.map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setTower("");setFloor("");setVendor("");setCategory("");setScope("");setActivityFilter("");setPage(0);}}>Reset filters</button><div className="ft-actions"><button disabled={reportBusy} onClick={()=>void downloadReport("pdf")}><Download size={15}/> PDF</button><button disabled={reportBusy} onClick={()=>void downloadReport("xlsx")}><Download size={15}/> Excel</button></div></div>}
+        <div className="ft-entry-controls"><div className="ft-filters">
+          {Object.entries({
+            activity:board.activities.filter(a=>a.active).map(a=>[String(a.id),a.name]),
+            tower:towers.map(t=>[t,t]),floor:naturalFloors(board.locations).filter(l=>matches(tower,l.tower)).map(l=>[String(l.id),l.path]),
+            vendor:board.vendors.map(v=>[String(v.id),v.name]),
+            category:[...new Set(board.activities.filter(a=>a.active).map(a=>a.category||"Uncategorized"))].sort().map(c=>[c,c]),
+            scope:scopes.map(s=>[s,s])
+          }).map(([field,options])=><details onToggle={e=>{const active=e.currentTarget;if(active.open)active.parentElement?.querySelectorAll("details[open]").forEach(el=>{if(el!==active)el.removeAttribute("open");});}} key={field} className="ft-multi"><summary>{field==="scope"?"Level":field} · {filters[field].length||"All"}</summary>
+            <div><button onClick={()=>changeFilters({...filters,[field]:[],...(field==="tower"?{floor:[]}:{})})}>Clear</button>
+              {options.map(([id,label])=><label key={id}><input type="checkbox" checked={filters[field].includes(id)} onChange={e=>changeFilters({...filters,[field]:e.target.checked?[...filters[field],id]:filters[field].filter(v=>v!==id),...(field==="tower"?{floor:[]}:{})})}/>{label}</label>)}
+            </div></details>)}
+        </div>{(view==="progress"||view==="schedule")&&<div className="ft-filter-actions"><button className="ft-column-trigger" aria-expanded={columnMenu} onClick={()=>setColumnMenu(v=>!v)}><Columns3 size={15}/> Columns {visibleActivities.length}/{activities.length}</button>{columnMenu&&<div className="ft-column-menu"><header><strong>Visible activities</strong><button onClick={()=>setHiddenColumns(new Set())}>Show all</button><button onClick={()=>setColumnMenu(false)} aria-label="Close column menu"><X size={14}/></button></header>{activities.map(a=><label key={a.id} className="ft-checkbox"><input type="checkbox" checked={!hiddenColumns.has(a.id)} onChange={e=>setHiddenColumns(old=>{const next=new Set(old);if(e.target.checked)next.delete(a.id);else next.add(a.id);return next;})}/>{a.name}</label>)}</div>}</div>}</div>
+        <div className="ft-actions ft-views">
+          <select aria-label="Saved views" value="" onChange={e=>{const saved=views.find(v=>String(v.id)===e.target.value);if(saved)changeFilters(Object.fromEntries(Object.keys(filters).map(k=>[k,Array.isArray(saved.config?.[k])?saved.config[k]:[]])));}}>
+            <option value="">Saved views</option>{views.map(v=><option key={v.id} value={v.id}>{v.viewName}</option>)}
+          </select>
+          <button onClick={async()=>{const viewName=window.prompt("View name")?.trim();if(!viewName)return;if(views.some(v=>v.viewName===viewName)&&!window.confirm("Replace this view?"))return;try{const {data}=await api.post("/table-views",{tableId,viewName,config:filters});setViews(old=>[...old.filter(v=>v.id!==data.id),data]);}catch{setSaveNotice("Unable to save view.");}}}><Save size={15}/> Save view</button>
+          <button onClick={()=>{changeFilters({tower:[],floor:[],vendor:[],category:[],scope:[],activity:[]});setSearch("");}}>Reset filters</button>
+          <select aria-label="Report contents" value={reportMode} onChange={e=>setReportMode(e.target.value)}><option value="filtered">Filtered details</option><option value="dashboard">Dashboard summary</option><option value="complete">Complete details</option></select>
+          <button disabled={reportBusy} onClick={()=>void downloadReport("pdf")}><Download size={15}/> PDF</button><button disabled={reportBusy} onClick={()=>void downloadReport("xlsx")}><Download size={15}/> Excel</button>
+        </div>
       </>}
-      {view==="dashboard"&&<FinishingDashboard activities={activities} locations={locations} progress={progress} schedule={targetSchedule} towers={towers} tower={tower} onTower={t=>{setTower(t===tower?"":t);setFloor("");setPage(0);}} onFloor={(t,f)=>{setTower(t);setFloor(f===floor?"":f);setPage(0);}}/>}
+      {view==="dashboard"&&<><div className="ft-actions"><button aria-pressed={!charts} onClick={()=>setCharts(false)}>Classic</button><button aria-pressed={charts} onClick={()=>setCharts(true)}>Charts</button></div>
+        {charts?<><div className="ft-legend">{["Completed","In progress","On hold","Not started"].map(label=><span key={label}>{label}</span>)}</div><div className="ft-charts">{[["Tower",towers.filter(t=>matches(tower,t)).map(t=>({name:t,s:summarize(activities,locations.filter(l=>l.tower===t),progress,targetSchedule)}))],["Activity",activities.map(a=>({name:a.name,s:summarize([a],locations,progress,targetSchedule)}))]] .map(([title,groups])=><section key={String(title)}><h2>{String(title)} progress</h2>{(groups as {name:string;s:typeof summary}[]).map(({name,s})=><div key={name}><strong>{name}</strong><span>{s.percent}% · {s.overdue} overdue</span><div className="ft-bar">{[s.completed,s.wip,s.hold,s.ns].map((n,i)=><i key={i} style={{flex:n}} title={String(n)}/>)}</div></div>)}</section>)}</div></>:
+        <FinishingDashboard activities={activities} locations={locations} progress={progress} schedule={targetSchedule} towers={towers.filter(t=>matches(tower,t))} tower="" onTower={t=>changeFilters({...filters,tower:tower.length===1&&tower[0]===t?[]:[t],floor:[]})} onFloor={(t,f)=>changeFilters({...filters,tower:[t],floor:floor.length===1&&floor[0]===f?[]:[f]})}/>}</>}
       {view==="schedule"&&<FinishingSchedule project={project} activities={visibleActivities} locations={locations} progress={progress} schedule={targetSchedule} canPlan={hasPermission("EXECUTION.FINISHING.SCHEDULE")} onSaved={mergeSchedule} onMaster={setEditor} onDirty={setScheduleDirty}/>}
       {view === "progress" && <>
         <div className="ft-matrix-toolbar">{focusMode&&<div className="ft-segment" aria-label="Full screen entry mode"><button aria-pressed={quickStatus} onClick={()=>setQuickStatus(true)}>NS / WIP / Completed</button><button aria-pressed={!quickStatus} onClick={()=>setQuickStatus(false)}>Configured entry</button></div>}<span className="ft-sheet-selection">{sheetRows.filter(l=>l.scope==="UNIT").length} units · {columns.length} activities</span><label className="ft-search"><Search size={16}/><input placeholder="Search location" aria-label="Search location" value={search} onChange={(e) => {setSearch(e.target.value);setPage(0);}}/></label></div>
         {!columns.length || !sheetRows.length ? <div className="ft-empty"><h2>{!columns.length ? "No activities configured" : "No matching locations"}</h2><p>{!columns.length ? "Configure finishing activities." : "Select another floor or check the Quality floor and unit structure."}</p>{!columns.length && canManage && <button className="ft-primary" onClick={() => setEditor(blank())}><Plus size={16}/> Add activity</button>}</div> :
         <FinishingProgressSheet treeLevel={treeLevel} onTreeLevel={setTreeLevel} key={`${visibleActivities.map(a=>a.id).join(",")}:${treeLevel}:${activityFilter}:${tower}:${floor}:${vendor}:${search}:${page}:${sheetRows.map(locationKey).join(",")}`} rows={sheetRows} allLocations={locations} roomLocations={treeLevel==="room"?[]:pageLocations.filter(l=>l.scope==="ROOM")} columns={columns} progress={progress} drafts={drafts} editable={hasPermission("EXECUTION.FINISHING.UPDATE")} busy={saving} onChange={remember} canUndo={!!undoStack.length} onUndo={()=>{setDrafts(undoStack[undoStack.length-1]);setUndoStack(old=>old.slice(0,-1));}} onDetail={(a,l)=>setSelection({a:activities.find(item=>item.id===a.id)||a,l})}/>}
-        <div className="ft-pager"><span>{floorRows.length ? page*pageSize+1 : 0}-{Math.min((page+1)*pageSize,floorRows.length)} of {floorRows.length} floors · {sheetRows.length} visible locations</span><button disabled={!page} onClick={() => setPage((p) => p-1)}>Previous</button><button disabled={(page+1)*pageSize >= floorRows.length} onClick={() => setPage((p) => p+1)}>Next</button></div>
+        <div className="ft-pager"><span>{pages[currentPage]} · {pages.length?currentPage+1:0} of {pages.length} towers · {sheetRows.length} locations</span><button disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>Previous</button><button disabled={currentPage+1>=pages.length} onClick={()=>setPage(currentPage+1)}>Next</button></div>
       </>}
       {view === "analysis" && <div className="ft-analysis">{[
         { title: "By activity", groups: activities.map((a) => ({ name: a.name, stats: summarize([a],locations,progress) })) },
-        { title: "By tower / block", groups: towers.filter((t) => !tower || t===tower).map((t) => ({name:t,stats:summarize(activities,locations.filter((l)=>l.tower===t),progress)})) },
-        { title: "By vendor", groups: [...board.vendors.map((v) => ({id:v.id,name:v.name})),{id:null,name:"Unassigned"}].filter((v) => !vendor || String(v.id)===vendor).map((v) => ({name:v.name,stats:summarize(activities.filter((a)=>a.vendorId===v.id),locations,progress)})) },
+        { title: "By tower / block", groups: towers.filter((t) => matches(tower,t)).map((t) => ({name:t,stats:summarize(activities,locations.filter((l)=>l.tower===t),progress)})) },
+        { title: "By vendor", groups: [...board.vendors.map((v) => ({id:v.id,name:v.name})),{id:null,name:"Unassigned"}].filter((v) => matches(vendor,v.id)).map((v) => ({name:v.name,stats:summarize(activities.filter((a)=>a.vendorId===v.id),locations,progress)})) },
         { title: "By linked schedule activity", groups: board.schedule.filter((s)=>activities.some((a)=>a.scheduleActivityId===s.id)).map((s)=>({name:s.activityName,stats:summarize(activities.filter((a)=>a.scheduleActivityId===s.id),locations,progress)})) },
         { title: "By floor", groups: locations.filter((l)=>l.scope==="FLOOR").map((l)=>({name:l.path,stats:summarize(activities,descendants(l),progress)})) },
         { title: "By unit (including rooms)", groups: locations.filter((l)=>l.scope==="UNIT").map((l)=>({name:l.path,stats:summarize(activities,descendants(l),progress)})) },

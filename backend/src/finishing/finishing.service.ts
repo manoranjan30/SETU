@@ -136,15 +136,50 @@ export class FinishingService {
     return this.db.transaction(async m=>{await m.query('SELECT pg_advisory_xact_lock($1, $2)',[640018,projectId]);const all=await this.activities(projectId,m);const sources=new Set(all.filter(a=>a.active).flatMap(a=>Object.values(a.planningLinks||{})));let updated=0;for(const source of sources){const s=await m.findOneBy(Activity,{projectId,id:source});if(s){const [result]=await m.query('SELECT sync_finishing_planning_activity($1,$2,$3) AS updated',[source,user.id,String(user.displayName||user.username||user.id).slice(0,200)]);updated+=Number(result.updated||0);}}return {updated, sources:sources.size};});
   }
 
-  async report(projectId: number, user: any, filters: { tower?: string; floor?: string; vendor?: string; category?: string; scope?: string; activity?: string }, format: string) {
+  async report(projectId: number, user: any, filters: { tower?: string; floor?: string; vendor?: string; category?: string; scope?: string; activity?: string }, format: string, mode = 'filtered') {
     if (!['pdf','xlsx'].includes(format)) throw new BadRequestException('Unsupported report format.');
     const board = await this.board(projectId, user);
-    const activities = board.activities.filter(a => a.active && (!filters.activity||String(a.id)===filters.activity) && (!filters.vendor || String(a.vendorId) === filters.vendor) && (!filters.category || (a.category || 'Uncategorized') === filters.category) && (!filters.scope || a.scope === filters.scope));
-    const locations = board.locations.filter(l => (!filters.tower || l.tower === filters.tower) && (!filters.floor || String(l.floorId) === filters.floor));
+    if (!['filtered','complete','dashboard'].includes(mode)) throw new BadRequestException('Invalid report mode.');
+    if (mode === 'complete') filters = {};
+    const choices = new Map<string, Set<string>>();
+    for (const [field,value] of Object.entries(filters)) {
+      if (!value) continue;
+      if (typeof value !== 'string') throw new BadRequestException('Invalid filter.');
+      let values: string[] = [value];
+      if (value.startsWith('[')) {
+        try { values = JSON.parse(value); } catch { throw new BadRequestException('Invalid filter.'); }
+        if (!Array.isArray(values) || values.some(v => typeof v !== 'string')) throw new BadRequestException('Invalid filter.');
+      }
+      if (values.length) choices.set(field,new Set(values));
+    }
+    const match = (field:string,value:unknown)=>!choices.has(field)||choices.get(field)!.has(String(value));
+    const activities = board.activities.filter(a => a.active && match('activity',a.id) && match('vendor',a.vendorId) && match('category',a.category || 'Uncategorized') && match('scope',a.scope));
+    const locations = board.locations.filter(l => match('tower',l.tower) && match('floor',l.floorId));
     const progress = new Map(board.progress.map(p => [`${p.activityId}:${p.targetId}`, p]));
     const dates = new Map(board.targetSchedule.map(p => [`${p.activityId}:${p.targetId}`, p]));
     const date = (value?: string | null) => value?.split('-').reverse().join('-') || '';
     const rows: RegisterSnapshot['rows'] = [];
+    if (mode === 'dashboard') {
+      const today = new Date(Date.now()+330*60000).toISOString().slice(0,10);
+      const groups = new Map<string,number[]>();
+      for(const a of activities) for(const l of locations) if(applies(a,l)) {
+        const id = `${a.id}:${l.id}`, p = progress.get(id);
+        if(p?.status==='NOT_APPLICABLE') continue;
+        const closed = p?.status==='VERIFIED'||(p?.status==='COMPLETED'&&!a.verificationRequired);
+        const finish = p?.percent===100?p.completedTargetDate:dates.get(id)?.plannedFinish||a.plannedFinish;
+        for(const group of ['Overall','Tower: '+l.tower,'Activity: '+a.name]) {
+          const stats = groups.get(group) || [0,0,0,0,0,0,0,0];
+          stats[0]++; stats[1]+=Number(a.weight); stats[2]+=Number(a.weight)*Number(p?.percent||0);
+          stats[3]+=Number(closed); stats[4]+=Number(p?.status==='IN_PROGRESS');
+          stats[5]+=Number(p?.status==='ON_HOLD'); stats[6]+=Number(!closed&&!!finish&&finish<today);
+          stats[7]+=Number(a.verificationRequired&&p?.status==='COMPLETED');
+          groups.set(group,stats);
+        }
+      }
+      for(const [name,s] of groups) rows.push([name,s[0],s[1]?Math.round(s[2]/s[1]):0,...s.slice(3)]);
+      const report: RegisterSnapshot = {title:'Finishing dashboard',project:board.project.name,generatedAt:new Date().toISOString(),dateLabel:'Snapshot',from:'',to:'',q:'',columns:['Group','Items','Progress (%)','Closed','WIP','On hold','Overdue','Awaiting verification'],rows,total:rows.length,page:1};
+      return format==='xlsx'?registerExcel(report):registerPdf(report,{size:'A3',weights:[3,1,1,1,1,1,1,1.5]});
+    }
     for (const a of activities) for(const l of locations) if (applies(a,l)) {
       const p = progress.get(`${a.id}:${l.id}`), s = dates.get(`${a.id}:${l.id}`);
       rows.push([l.path,a.name,a.category||'Uncategorized',a.scope,board.vendors.find(v=>v.id===a.vendorId)?.name||'',p?.status==='NOT_APPLICABLE'?null:p?.percent||0,(p?.status||'NOT_STARTED').replace(/_/g,' '),date(p?.percent===100?p.completedTargetDate:s?.plannedFinish||a.plannedFinish),date(p?.completedOn),p?.updatedByName||'',p?.remarks||'']);

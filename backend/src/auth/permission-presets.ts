@@ -69,6 +69,7 @@ const PROGRESS_VIEWER: PermissionPreset = {
   icon: 'Eye',
   permissions: [
     'EPS.NODE.READ',
+    'EXECUTION.FINISHING.READ',
     'WBS.NODE.READ',
     'WBS.ACTIVITY.READ',
     'SCHEDULE.READ',
@@ -744,6 +745,8 @@ const AI_INSIGHTS_ADMIN: PermissionPreset = {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export const ALL_PERMISSION_PRESETS: PermissionPreset[] = [
+  {id:'FINISHING_FIELD', name:'Finishing progress and targets', description:'Update finishing progress and target dates.',group:'Project Execution',tier:2,icon:'HardHat',permissions:['EXECUTION.FINISHING.READ','EXECUTION.FINISHING.UPDATE','EXECUTION.FINISHING.SCHEDULE']},
+  {id:'FINISHING_CONFIG', name:'Finishing configuration', description:'Configure finishing activities.',group:'Project Execution',tier:3,icon:'Settings',permissions:['EXECUTION.FINISHING.READ','EXECUTION.FINISHING.MANAGE']},
   // Project Execution
   PROGRESS_VIEWER,
   PROGRESS_ENTRY_OPERATOR,
@@ -794,6 +797,7 @@ export const COMPOSITE_ROLE_TEMPLATES: CompositeRoleTemplate[] = [
       'Field team: enters daily progress, logs manpower, raises safety and QC items. Access to all read views.',
     icon: 'HardHat',
     presetIds: [
+      'FINISHING_FIELD',
       'PROGRESS_ENTRY_OPERATOR',
       'LABOR_ENTRY_OPERATOR',
       'EHS_FIELD_OFFICER',
@@ -808,6 +812,7 @@ export const COMPOSITE_ROLE_TEMPLATES: CompositeRoleTemplate[] = [
       'Builds and maintains schedules, distributes BOQ, creates micro-schedules and look-ahead plans.',
     icon: 'GanttChart',
     presetIds: [
+      'FINISHING_CONFIG',
       'SCHEDULE_PLANNER',
       'BOQ_VIEWER',
       'QUALITY_VIEWER',

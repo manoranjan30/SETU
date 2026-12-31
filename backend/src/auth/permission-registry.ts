@@ -257,7 +257,7 @@ export const EXECUTION_PERMISSIONS: PermissionDef[] = [
   perm('EXECUTION.ENTRY.DELETE', 'Delete Progress Log', 'EXECUTION', D),
   perm('EXECUTION.MICRO.CREATE', 'Submit Micro-Schedule Log', 'EXECUTION', C),
   perm('EXECUTION.ENTRY.APPROVE', 'Approve / Reject Progress', 'EXECUTION', S),
-  perm('EXECUTION.FINISHING.READ', 'View Finishing Tracker', 'EXECUTION', R),
+  perm('EXECUTION.FINISHING.READ', 'View Finishing Dashboard, Sheets, Analysis and Reports', 'EXECUTION', R),
   perm('EXECUTION.FINISHING.MANAGE', 'Configure Finishing Activities', 'EXECUTION', S),
   perm('EXECUTION.FINISHING.UPDATE', 'Update Finishing Progress', 'EXECUTION', U),
   perm('EXECUTION.FINISHING.SCHEDULE', 'Update Finishing Target Dates', 'EXECUTION', U),
