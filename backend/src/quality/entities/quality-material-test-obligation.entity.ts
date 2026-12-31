@@ -22,6 +22,15 @@ export class QualityMaterialTestObligation {
   @Column({ type: 'int', nullable: true })
   receiptId: number | null;
 
+  @Column({ type: 'text', nullable: true })
+  samplingKey: string | null;
+
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  coveredReceiptIds: number[];
+
+  @Column({ type: 'jsonb', nullable: true })
+  alertState: { status: string; since: string; escalated?: boolean } | null;
+
   @ManyToOne(() => QualityMaterialReceipt, (receipt) => receipt.obligations, {
     nullable: true,
     onDelete: 'CASCADE',

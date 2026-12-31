@@ -177,6 +177,24 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   },[]);
   const [charts,setCharts]=useState(false);
   const [views,setViews]=useState<{id:number;viewName:string;config:typeof filters}[]>([]);
+  const [selectedView,setSelectedView]=useState("");
+  const [deletingView,setDeletingView]=useState(false);
+  const [viewError,setViewError]=useState("");
+  const savedView=views.find(v=>String(v.id)===selectedView);
+  async function deleteView(){
+    if(!savedView || deletingView || !window.confirm(`Delete saved view "${savedView.viewName}"?`)) return;
+    setDeletingView(true);
+    setViewError("");
+    try {
+      await api.delete("/table-views/"+savedView.id);
+      setViews(old=>old.filter(v=>v.id!==savedView.id));
+      setSelectedView("");
+    } catch {
+      setViewError("Unable to delete this view. Please retry.");
+    } finally {
+      setDeletingView(false);
+    }
+  }
   const tableId="finishing-"+project;
   useEffect(()=>{let live=true;api.get("/table-views/"+tableId).then(({data})=>{if(live)setViews(data);}).catch(()=>{if(live)setSaveNotice("Could not load saved views.");});return()=>{live=false;};},[tableId,user?.id]);
   const changeFilters=(next:typeof filters)=>{setFilters(next);setPage(0);};
@@ -287,9 +305,13 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   if (!canRead) return <div className="ft-root"><p role="alert">You do not have permission to view finishing progress.</p></div>;
   return <div className={`ft-root ft-workspace ft-view-${view}${view==="progress"||view==="schedule"?" ft-data-entry":""}${mobile ? " ft-mobile" : ""}${focusMode&&(view==="progress"||view==="schedule")?" ft-focus-mode":""}`}>
     <header className="ft-header"><div><h1>Finishing Tracker</h1><p>{board?.project.name || "Project"}</p></div><div className="ft-actions">{(view==="progress"||view==="schedule")&&<button className="ft-icon" title={focusMode?"Exit full screen":"Full screen sheet"} aria-label={focusMode?"Exit full screen":"Full screen sheet"} onClick={()=>setFocusMode(v=>!v)}>{focusMode?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}<button className="ft-icon" title="Refresh" aria-label="Refresh" onClick={reload} disabled={loading||saving}><RefreshCw size={17}/></button><details className="ft-tools"><summary><Download size={15}/> Views & reports</summary><div className="ft-actions ft-views">
-          <select aria-label="Saved views" value="" onChange={e=>{const saved=views.find(v=>String(v.id)===e.target.value);if(saved)changeFilters(Object.fromEntries(Object.keys(filters).map(k=>[k,Array.isArray(saved.config?.[k])?saved.config[k]:[]])));}}>
+          <div className="ft-saved-view">
+          <select aria-label="Saved views" disabled={deletingView} value={selectedView} onChange={e=>{setSelectedView(e.target.value);setViewError("");const saved=views.find(v=>String(v.id)===e.target.value);if(saved)changeFilters(Object.fromEntries(Object.keys(filters).map(k=>[k,Array.isArray(saved.config?.[k])?saved.config[k]:[]])));}}>
             <option value="">Saved views</option>{views.map(v=><option key={v.id} value={v.id}>{v.viewName}</option>)}
           </select>
+          <button type="button" aria-label="Delete saved view" title="Delete saved view" disabled={!savedView||deletingView} onClick={()=>void deleteView()}><Trash2 size={16}/></button>
+          </div>
+          {viewError && <p role="alert" className="ft-error">{viewError}</p>}
           <button onClick={async()=>{const viewName=window.prompt("View name")?.trim();if(!viewName)return;if(views.some(v=>v.viewName===viewName)&&!window.confirm("Replace this view?"))return;try{const {data}=await api.post("/table-views",{tableId,viewName,config:filters});setViews(old=>[...old.filter(v=>v.id!==data.id),data]);}catch{setSaveNotice("Unable to save view.");}}}><Save size={15}/> Save view</button>
           <button onClick={()=>{changeFilters({tower:[],floor:[],vendor:[],category:[],scope:[],activity:[]});setSearch("");}}>Reset filters</button>
           <select aria-label="Report contents" value={reportMode} onChange={e=>setReportMode(e.target.value)}><option value="filtered">Filtered details</option><option value="dashboard">Dashboard summary</option><option value="complete">Complete details</option></select>
