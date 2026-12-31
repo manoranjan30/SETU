@@ -79,5 +79,6 @@ export function materialDrafts() {
   const concrete=plan("Concrete","15","0");
   ["Grade","Ingredients and density","Ingredient tolerances","Slump","Flow","V funnel","L-box","J ring","Sampling and cube casting","Compressive strength 7 days","Compressive strength 28 days"].forEach((name,i)=>concrete(name,["Approved mix","Approved mix","Cement, minerals ±2%; aggregates, water and admixture ±3%","Approved mix","450 mm at 3 h and approved trial mix","9–25 s or approved trial mix","0.8–1 or approved trial mix","10 mm or approved trial mix","IS 456: sets by volume","65% of design strength","100% of design strength"][i],i<5?"EACH_LOAD":"MANUAL",i<3?"Batch report":i<5?"ILR and pour card":i<8?"Trial mix data":"ILR",i<3?"IS 456 / IS 4926":i<8?"IS 1199 / EFNARC":"IS 456 / IS 516"));
   for(const c of drafts.at(-1)!.checkpoints.slice(-2)) c.dueOffsetHours=c.characteristic.includes("7 days")?168:672;
-  return drafts;
+  return drafts.map(d=>({...d,defaultUom:d.materialName==="Concrete"?"m³":d.materialName==="Water"||d.materialName==="Admixture"?"L":"MT",
+    alternateUoms:d.materialName==="Cement"?"kg, bags":d.materialName==="Water"?"m³":d.materialName==="Concrete"?"":"kg"}));
 }

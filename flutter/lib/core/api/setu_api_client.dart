@@ -2124,6 +2124,53 @@ class SetuApiClient {
 
   // ==================== CUBE TEST REGISTER ====================
 
+  // ==================== MATERIAL RECEIPTS (ITP) ====================
+
+  /// Material ITP plans of a project (active ones drive receipt test checks).
+  Future<List<Map<String, dynamic>>> getMaterialItps(int projectId) async {
+    final response = await _dio.get(ApiEndpoints.materialItps(projectId));
+    final data = response.data;
+    return data is List ? data.whereType<Map<String, dynamic>>().toList() : [];
+  }
+
+  Future<List<Map<String, dynamic>>> getMaterialReceipts(int projectId) async {
+    final response = await _dio.get(ApiEndpoints.materialReceipts(projectId));
+    final data = response.data;
+    return data is List ? data.whereType<Map<String, dynamic>>().toList() : [];
+  }
+
+  /// Creates a receipt; the server links the active ITP and creates the
+  /// test obligations (or marks it NO_ACTIVE_ITP).
+  Future<Map<String, dynamic>> createMaterialReceipt(
+      int projectId, Map<String, dynamic> body) async {
+    final response =
+        await _dio.post(ApiEndpoints.materialReceipts(projectId), data: body);
+    return response.data as Map<String, dynamic>;
+  }
+
+  /// Attaches a file (e.g. the scanned invoice) to a receipt as evidence.
+  Future<Map<String, dynamic>> uploadMaterialReceiptEvidence({
+    required int projectId,
+    required int receiptId,
+    required String filePath,
+    String evidenceType = 'INVOICE',
+    String? description,
+  }) async {
+    final response = await _withSmallImage(filePath, (path) async {
+      final formData = FormData.fromMap({
+        'ownerType': 'RECEIPT',
+        'ownerId': '$receiptId',
+        'receiptId': '$receiptId',
+        'evidenceType': evidenceType,
+        if (description != null) 'description': description,
+        'file': await MultipartFile.fromFile(path,
+            filename: 'invoice_${receiptId}_${DateTime.now().millisecondsSinceEpoch}.jpg'),
+      });
+      return _dio.post(ApiEndpoints.materialEvidence(projectId), data: formData);
+    }, maxPx: 2048);
+    return response.data as Map<String, dynamic>;
+  }
+
   Future<List<Map<String, dynamic>>> getCubeTestRegister(int projectId) async {
     final response = await _dio.get(ApiEndpoints.cubeTestRegister(projectId));
     final data = response.data;

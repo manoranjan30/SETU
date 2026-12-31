@@ -3,14 +3,17 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:setu_mobile/core/api/setu_api_client.dart';
 import 'package:setu_mobile/core/widgets/offline_banner.dart';
 import 'package:setu_mobile/injection_container.dart';
+import 'package:setu_mobile/features/tower_lens/data/models/site_model.dart';
+import 'package:setu_mobile/features/tower_lens/data/models/tower_view_mode.dart';
 import 'package:setu_mobile/features/tower_lens/data/repositories/tower_progress_repository.dart';
 import 'package:setu_mobile/features/tower_lens/presentation/bloc/tower_lens_bloc.dart';
-import 'package:setu_mobile/features/tower_lens/presentation/widgets/isometric_building_painter.dart';
 import 'package:setu_mobile/features/tower_lens/presentation/widgets/floor_detail_sheet.dart';
+import 'package:setu_mobile/features/tower_lens/presentation/widgets/site_3d_view.dart';
 import 'package:setu_mobile/features/tower_lens/presentation/widgets/view_mode_switcher.dart';
-import 'package:setu_mobile/features/tower_lens/presentation/widgets/floor_legend_bar.dart';
-import 'package:setu_mobile/features/tower_lens/presentation/widgets/project_site_map.dart';
 
+/// 3D Tower Progress — the site drawn from Building Line Coordinates, with
+/// each floor coloured by progress (same model and colours as the web
+/// "Building Progress 3D").
 class TowerLensPage extends StatefulWidget {
   final int projectId;
   final String projectName;
@@ -25,143 +28,26 @@ class TowerLensPage extends StatefulWidget {
   State<TowerLensPage> createState() => _TowerLensPageState();
 }
 
-class _TowerLensPageState extends State<TowerLensPage>
-    with TickerProviderStateMixin {
-  // --- Animation Controllers ---
-  late AnimationController _buildCtrl;
-  late AnimationController _liftCtrl;
-  late AnimationController _modeCtrl;
-  late AnimationController _pulseCtrl;
+class _TowerLensPageState extends State<TowerLensPage> {
+  static const _bg = Color(0xFFEEF6FB);
 
-  // --- Cached animations derived from controllers ---
-  late Animation<double> _liftAnim;
-  late Animation<double> _pulseAnim;
+  /// Tower shown alone; null = whole site.
+  int? _towerId;
+  SiteSlab? _selected;
 
-  // --- Interaction state ---
-  // FloorHitArea objects are populated by IsometricBuildingPainter during paint()
-  final List<FloorHitArea> _hitAreas = [];
-  double _rotationAngle = 0.0;
-  double _scale = 1.0;
-  bool _showSiteMap = false;
-
-  // --- Track whether first load animation has fired ---
-  bool _buildAnimStarted = false;
-
-  @override
-  void initState() {
-    super.initState();
-
-    // Build-up stacking animation — duration refined after first load
-    _buildCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-
-    // Floor lift — easeOutBack, tween 0 → 4 (pixels)
-    _liftCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 180),
-    );
-    _liftAnim = Tween<double>(begin: 0, end: 4).animate(
-      CurvedAnimation(parent: _liftCtrl, curve: Curves.easeOutBack),
-    );
-
-    // View mode cross-fade
-    _modeCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 350),
-    );
-
-    // Active floor pulse — repeating, reverse
-    _pulseCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2000),
-    );
-    _pulseAnim = Tween<double>(begin: 0.3, end: 0.8).animate(
-      CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut),
-    );
-
-    _buildCtrl.forward();
-    _liftCtrl.forward();
-    _modeCtrl.forward();
-    _pulseCtrl.repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _buildCtrl.dispose();
-    _liftCtrl.dispose();
-    _modeCtrl.dispose();
-    _pulseCtrl.dispose();
-    super.dispose();
-  }
-
-  void _showFloorDetail(
-      BuildContext context, TowerLensLoaded state, int floorIndex) {
-    final floor = state.activeTower.floors[floorIndex];
+  void _openFloor(BuildContext context, SiteSlab slab) {
+    setState(() => _selected = slab);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => FloorDetailSheet(
-        floor: floor,
-        towerName: state.activeTower.towerName,
-        onDismiss: () {
-          Navigator.pop(context);
-          context.read<TowerLensBloc>().add(const SelectTowerFloor(null));
-        },
+      builder: (sheetCtx) => FloorDetailSheet(
+        floor: slab.floor,
+        towerName: slab.towerName,
+        onDismiss: () => Navigator.pop(sheetCtx),
       ),
-    );
-  }
-
-  void _handleTapUp(TapUpDetails details, TowerLensLoaded state) {
-    final tapPos = details.localPosition;
-    for (final hit in _hitAreas) {
-      if (hit.contains(tapPos)) {
-        context.read<TowerLensBloc>().add(SelectTowerFloor(hit.floorIndex));
-        _liftCtrl
-          ..reset()
-          ..forward();
-        return;
-      }
-    }
-  }
-
-  void _handleHorizontalDragUpdate(DragUpdateDetails details) {
-    setState(() {
-      _rotationAngle =
-          (_rotationAngle + details.delta.dx * 0.005).clamp(-_pi12, _pi12);
-    });
-  }
-
-  void _handleHorizontalDragEnd(DragEndDetails _) {
-    // Animate back to 0 over a few frames via a simple post-frame loop
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        setState(() {
-          _rotationAngle = _rotationAngle * 0.6;
-        });
-        if (_rotationAngle.abs() > 0.002) {
-          _handleHorizontalDragEnd(DragEndDetails());
-        } else {
-          setState(() => _rotationAngle = 0.0);
-        }
-      }
-    });
-  }
-
-  static const double _pi12 = 3.14159265358979 / 12;
-
-  void _handleScaleUpdate(ScaleUpdateDetails details) {
-    setState(() {
-      _scale = (_scale * details.scale).clamp(0.5, 2.5);
-    });
-  }
-
-  void _handleDoubleTap() {
-    setState(() {
-      _rotationAngle = 0.0;
-      _scale = 1.0;
+    ).whenComplete(() {
+      if (mounted) setState(() => _selected = null);
     });
   }
 
@@ -171,274 +57,199 @@ class _TowerLensPageState extends State<TowerLensPage>
       create: (_) => TowerLensBloc(
         repository: TowerProgressRepository(sl<SetuApiClient>()),
       )..add(LoadTowerLens(widget.projectId)),
-      child: BlocConsumer<TowerLensBloc, TowerLensState>(
-        listener: (context, state) {
-          if (state is TowerLensLoaded && !_buildAnimStarted) {
-            _buildAnimStarted = true;
-            final floorCount = state.activeTower.floors.length;
-            _buildCtrl.duration =
-                Duration(milliseconds: 800 + floorCount * 60);
-            _buildCtrl
-              ..reset()
-              ..forward(from: 0);
-          }
-
-          if (state is FloorCompletedState) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Floor complete! ${state.floorName}'),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-          }
-
-          if (state is TowerLensError) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(state.message),
-                backgroundColor: Colors.red.shade700,
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-          }
-
-          if (state is TowerLensLoaded && state.selectedFloorIndex != null) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _showFloorDetail(context, state, state.selectedFloorIndex!);
-              }
-            });
-          }
-        },
+      child: BlocBuilder<TowerLensBloc, TowerLensState>(
         builder: (context, state) {
-          if (state is TowerLensLoading) {
-            return Scaffold(
-              backgroundColor: const Color(0xFF0F172A),
-              appBar: AppBar(
-                backgroundColor: const Color(0xFF1E293B),
-                title: Text(widget.projectName),
-              ),
-              body: const Center(
-                child: CircularProgressIndicator(
-                  color: Color(0xFF3B82F6),
-                ),
-              ),
-            );
-          }
-
-          if (state is TowerLensError) {
-            return Scaffold(
-              backgroundColor: const Color(0xFF0F172A),
-              appBar: AppBar(
-                backgroundColor: const Color(0xFF1E293B),
-                title: Text(widget.projectName),
-              ),
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline,
-                        color: Colors.red, size: 48),
-                    const SizedBox(height: 16),
-                    Text(
-                      state.message,
-                      style: const TextStyle(color: Colors.white70),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    ElevatedButton.icon(
-                      onPressed: () => context
-                          .read<TowerLensBloc>()
-                          .add(LoadTowerLens(widget.projectId)),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Retry'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF3B82F6),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
-
-          if (state is TowerLensLoaded) {
-            final towerName = state.activeTower.towerName;
-
-            return Scaffold(
-              backgroundColor: const Color(0xFF0F172A),
-              appBar: AppBar(
-                backgroundColor: const Color(0xFF1E293B),
-                elevation: 0,
-                title: Text(
-                  state.towers.length > 1 ? 'All Towers' : towerName,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                actions: [
-                  if (state.isFromCache)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                      child: OfflineChip(),
-                    ),
-                  ViewModeSwitcher(
-                    activeMode: state.activeMode,
-                    onChanged: (mode) {
-                      context
-                          .read<TowerLensBloc>()
-                          .add(ChangeTowerViewMode(mode));
-                      _modeCtrl
-                        ..reset()
-                        ..forward();
-                    },
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      _showSiteMap ? Icons.view_in_ar : Icons.map_outlined,
-                      color: Colors.white70,
-                    ),
-                    tooltip: _showSiteMap ? 'Show 3D View' : 'Show Site Map',
-                    onPressed: () =>
-                        setState(() => _showSiteMap = !_showSiteMap),
-                  ),
-                ],
-              ),
-              body: Column(
-                children: [
-                  // Tower selector chips (shown when multiple towers)
-                  if (state.towers.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: state.towers
-                              .asMap()
-                              .entries
-                              .map((entry) {
-                            final isActive =
-                                entry.key == state.activeTowerIndex;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: GestureDetector(
-                                onTap: () => context
-                                    .read<TowerLensBloc>()
-                                    .add(SelectTower(entry.key)),
-                                child: AnimatedContainer(
-                                  duration:
-                                      const Duration(milliseconds: 200),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    color: isActive
-                                        ? const Color(0xFF3B82F6)
-                                        : const Color(0xFF1E293B),
-                                    borderRadius:
-                                        BorderRadius.circular(20),
-                                    border: Border.all(
-                                      color: isActive
-                                          ? const Color(0xFF3B82F6)
-                                          : const Color(0xFF334155),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    entry.value.towerName,
-                                    style: TextStyle(
-                                      color: isActive
-                                          ? Colors.white
-                                          : Colors.white60,
-                                      fontSize: 13,
-                                      fontWeight: isActive
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                    ),
-
-                  // Main 3D view / site map
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        if (_showSiteMap)
-                          ProjectSiteMap(
-                            towers: state.towers,
-                            activeTowerIndex: state.activeTowerIndex,
-                            onTowerSelected: (i) => context
-                                .read<TowerLensBloc>()
-                                .add(SelectTower(i)),
-                          )
-                        else
-                          GestureDetector(
-                            onTapUp: (details) =>
-                                _handleTapUp(details, state),
-                            onHorizontalDragUpdate:
-                                _handleHorizontalDragUpdate,
-                            onHorizontalDragEnd: _handleHorizontalDragEnd,
-                            onScaleUpdate: _handleScaleUpdate,
-                            onDoubleTap: _handleDoubleTap,
-                            child: AnimatedBuilder(
-                              animation: Listenable.merge([
-                                _buildCtrl,
-                                _liftAnim,
-                                _modeCtrl,
-                                _pulseAnim,
-                              ]),
-                              builder: (context, _) {
-                                return CustomPaint(
-                                  painter: IsometricBuildingPainter(
-                                    model: state.activeTower,
-                                    hitAreas: _hitAreas,
-                                    buildProgress: _buildCtrl.value,
-                                    rotationAngle: _rotationAngle,
-                                    scale: _scale,
-                                    selectedLift: _liftAnim.value,
-                                    pulseOpacity: _pulseAnim.value,
-                                  ),
-                                  size: Size.infinite,
-                                );
-                              },
-                            ),
-                          ),
-
-                        // Floor legend pinned above bottom nav
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: FloorLegendBar(
-                            model: state.activeTower,
-                            selectedFloorIndex: state.selectedFloorIndex,
-                            onFloorTapped: (i) => context
-                                .read<TowerLensBloc>()
-                                .add(SelectTowerFloor(i)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          // Fallback for any other state
+          final loaded = state is TowerLensLoaded ? state : null;
           return Scaffold(
-            backgroundColor: const Color(0xFF0F172A),
+            backgroundColor: _bg,
             appBar: AppBar(
               backgroundColor: const Color(0xFF1E293B),
-              title: Text(widget.projectName),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('3D Tower Progress',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  Text(widget.projectName,
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white70)),
+                ],
+              ),
+              actions: [
+                if (loaded?.isFromCache == true)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                    child: OfflineChip(),
+                  ),
+                if (loaded != null)
+                  ViewModeSwitcher(
+                    activeMode: loaded.activeMode,
+                    onChanged: (m) => context
+                        .read<TowerLensBloc>()
+                        .add(ChangeTowerViewMode(m)),
+                  ),
+                IconButton(
+                  tooltip: 'Refresh',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () => context
+                      .read<TowerLensBloc>()
+                      .add(RefreshTowerLens(widget.projectId)),
+                ),
+              ],
             ),
-            body: const SizedBox.shrink(),
+            body: switch (state) {
+              final TowerLensLoaded s => _buildLoaded(context, s),
+              final TowerLensError s => _buildError(context, s.message),
+              _ => const Center(child: CircularProgressIndicator()),
+            },
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildError(BuildContext context, String message) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.apartment_outlined,
+                size: 48, color: Color(0xFF94A3B8)),
+            const SizedBox(height: 12),
+            Text(message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF475569))),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () => context
+                  .read<TowerLensBloc>()
+                  .add(LoadTowerLens(widget.projectId)),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ]),
+        ),
+      );
+
+  Widget _buildLoaded(BuildContext context, TowerLensLoaded state) {
+    final site = state.site;
+    if (site == null || site.isEmpty) {
+      return _buildError(context,
+          'No towers with floors found for this project.\nSet up towers in Building Line Coordinates on the web.');
+    }
+    final towers = site.towers.where((t) => t.slabs.isNotEmpty).toList();
+    final towerId = towers.any((t) => t.towerId == _towerId) ? _towerId : null;
+
+    return Column(children: [
+      // Tower filter: All + each tower with its %.
+      SizedBox(
+        height: 48,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          children: [
+            _chip('All towers', towerId == null,
+                () => setState(() => _towerId = null)),
+            for (final t in towers)
+              _chip(
+                  '${t.towerName} · ${t.progressPct.round()}%',
+                  towerId == t.towerId,
+                  () => setState(() => _towerId = t.towerId)),
+          ],
+        ),
+      ),
+      if (!site.hasRealCoordinates)
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFF7ED),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFFED7AA)),
+          ),
+          child: const Text(
+            'No building coordinates drawn yet — towers are shown as standard blocks. '
+            'Draw them in Planning › Building Line Coordinates on the web.',
+            style: TextStyle(fontSize: 11, color: Color(0xFF9A3412)),
+          ),
+        ),
+      Expanded(
+        child: Site3DView(
+          site: site,
+          towerId: towerId,
+          mode: state.activeMode,
+          selected: _selected,
+          onSlabTap: (s) {
+            if (s != null) _openFloor(context, s);
+          },
+        ),
+      ),
+      _Legend(mode: state.activeMode),
+    ]);
+  }
+
+  Widget _chip(String label, bool active, VoidCallback onTap) => Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: ChoiceChip(
+          label: Text(label, style: const TextStyle(fontSize: 12)),
+          selected: active,
+          onSelected: (_) => onTap(),
+          visualDensity: VisualDensity.compact,
+        ),
+      );
+}
+
+class _Legend extends StatelessWidget {
+  final TowerViewMode mode;
+  const _Legend({required this.mode});
+
+  @override
+  Widget build(BuildContext context) {
+    final items = switch (mode) {
+      TowerViewMode.progress => SiteModel.legend,
+      TowerViewMode.quality => const [
+          ('No data', 0xFFCBD5E1),
+          ('Clean', 0xFF22C55E),
+          ('Open obs.', 0xFFF59E0B),
+          ('Critical', 0xFFEF4444),
+        ],
+      TowerViewMode.ehs => const [
+          ('No data', 0xFFCBD5E1),
+          ('Safe', 0xFF22C55E),
+          ('Open obs.', 0xFFF97316),
+          ('4+ open', 0xFFEF4444),
+        ],
+    };
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final (label, color) in items)
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                          color: Color(color),
+                          borderRadius: BorderRadius.circular(3))),
+                  const SizedBox(width: 4),
+                  Text(label, style: const TextStyle(fontSize: 11)),
+                ]),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text('Drag to rotate · pinch to zoom · tap a floor for details',
+              style: TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+        ]),
       ),
     );
   }

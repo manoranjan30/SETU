@@ -376,6 +376,9 @@ export interface QualityMaterialItpCheckpoint {
 }
 
 export interface QualityMaterialItpTemplate {
+  defaultUom?: string | null;
+  alternateUoms?: string[];
+  lifecycleHistory?: {action:string;reason:string;userId:number;at:string}[];
   id: number;
   projectId: number;
   materialName: string;
@@ -396,7 +399,7 @@ export interface QualityMaterialItpTemplate {
 export interface QualityMaterialReceipt {
   id: number;
   projectId: number;
-  itpTemplateId: number;
+  itpTemplateId: number | null;
   materialName: string;
   materialCode?: string | null;
   brand?: string | null;

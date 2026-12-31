@@ -688,6 +688,13 @@ class ApiEndpoints {
   // ==================== CUBE TEST REGISTER ENDPOINTS ====================
 
   /// GET/POST /quality/:projectId/cube-test-register
+  // Material ITP / receipts (quality material testing workflow)
+  static String materialItps(int projectId) => '/quality/$projectId/material-itps';
+  static String materialReceipts(int projectId) =>
+      '/quality/$projectId/material-receipts';
+  static String materialEvidence(int projectId) =>
+      '/quality/$projectId/material-evidence';
+
   static String cubeTestRegister(int projectId) =>
       '/quality/$projectId/cube-test-register';
 
