@@ -94,19 +94,26 @@ export class FinishingService {
     return { vendors, engineers, schedule };
   }
 
-  async board(projectId: number, user: any, cacheSchedule = false) {
+  async boardOptions(projectId:number,user:any){
+    const context=await this.context(projectId,user,'EXECUTION.FINISHING.READ');
+    if(!context.full||user.isTempUser)return {engineers:[],schedule:[]};
+    const {engineers,schedule}=await this.options(projectId,true,true);
+    return {engineers,schedule};
+  }
+
+  async board(projectId: number, user: any, cacheSchedule = false, compact=false) {
     const context = await this.context(projectId, user, 'EXECUTION.FINISHING.READ');
     const all = await this.activities(projectId);
     const activities = all.filter((a) => !user.isTempUser || a.vendorId === user.vendorContext.vendorId);
     const valid = new Map(activities.map((a) => [a.id, a]));
     const locations = new Set(context.locations.map((l) => l.scope + ':' + l.id));
-    const progress = (await this.db.manager.findBy(FinishingProgress, { projectId })).filter((p) => {
+    const progress = (await this.db.manager.findBy(FinishingProgress, { projectId,activityId:In([...valid.keys()]) })).filter((p) => {
       const activity = valid.get(p.activityId);
       return activity && locations.has(activity.scope + ':' + p.targetId);
     });
-    const options = await this.options(projectId, context.full && !user.isTempUser, cacheSchedule);
+    const options = await this.options(projectId, !compact && context.full && !user.isTempUser, cacheSchedule);
     if (user.isTempUser) options.vendors = options.vendors.filter((v) => v.id === user.vendorContext.vendorId);
-    const targetSchedule = (await this.db.manager.findBy(FinishingTargetSchedule, { projectId })).filter(p => {
+    const targetSchedule = (await this.db.manager.findBy(FinishingTargetSchedule, { projectId,activityId:In([...valid.keys()]) })).filter(p => {
       const a = valid.get(p.activityId);
       return a && locations.has(a.scope + ':' + p.targetId);
     });
@@ -267,6 +274,101 @@ export class FinishingService {
     const context = await this.context(projectId, user, 'EXECUTION.FINISHING.READ');
     this.resolveTarget(await this.activities(projectId), context.locations, activityId, targetId, user);
     return this.db.manager.find(FinishingProgressHistory, { where: { projectId, activityId, targetId }, order: { id: 'DESC' } });
+  }
+
+  async saveBatch(projectId:number,user:any,kind:'progress'|'schedule',entries:((SaveFinishingProgressDto|SaveFinishingScheduleDto)&{activityId:number;targetId:number})[]){
+    const context=await this.context(projectId,user,kind==='progress'?'EXECUTION.FINISHING.UPDATE':'EXECUTION.FINISHING.SCHEDULE');
+    const seen=new Set(entries.map(e=>e.activityId+':'+e.targetId));
+    if(!entries.length||entries.length>100||seen.size!==entries.length)throw new BadRequestException('Use 1–100 distinct cells.');
+    if(kind==='progress'&&entries.some(e=>!['NOT_STARTED','IN_PROGRESS','COMPLETED'].includes((e as SaveFinishingProgressDto).status)))
+      throw new BadRequestException('Use individual actions for verification, holds and exclusions.');
+    const verifierContext=kind==='progress'&&(this.admin(user)||(!user.isTempUser&&user.permissions?.includes('EXECUTION.FINISHING.VERIFY')))?
+      this.admin(user)?context:await this.context(projectId,user,'EXECUTION.FINISHING.VERIFY').catch(e=>{if(e instanceof ForbiddenException)return null;throw e;}):null;
+    return this.db.transaction(async m=>{
+      await m.query('SELECT pg_advisory_xact_lock($1, $2)',[640018,projectId]);
+      const actor=await m.findOne(User,{where:{id:user.id,isActive:true},select:{id:true,username:true,displayName:true}});
+      if(!actor)throw new ForbiddenException('Account is not active.');
+      const all=await this.activities(projectId,m);
+      const ids=[...new Set(entries.map(e=>e.activityId))];
+      const targets=entries.map(e=>e.targetId);
+      const predecessors=all.filter(a=>ids.includes(a.id)&&a.predecessorId).map(a=>a.predecessorId!);
+      const keys=(r:{activityId:number;targetId:number})=>r.activityId+':'+r.targetId;
+      const progressMap=new Map((await m.findBy(FinishingProgress,[{projectId,activityId:In(ids),targetId:In(targets)},...(kind==='progress'&&predecessors.length?[{projectId,activityId:In(predecessors)}]:[])])).map(r=>[keys(r),r]));
+      const dates=new Map((await m.findBy(FinishingTargetSchedule,{projectId,activityId:In(ids),targetId:In(targets)})).map(r=>[keys(r),r]));
+      const sourceIds=entries.map(e=>all.find(a=>a.id===e.activityId)?.planningLinks?.[String(e.targetId)]).filter((v):v is number=>!!v);
+      const sources=new Map((kind==='schedule'&&sourceIds.length?await m.findBy(Activity,{projectId,id:In(sourceIds)}):[]).map(r=>[r.id,r]));
+      const progressHistory:FinishingProgressHistory[]=[];
+      const scheduleHistory:FinishingScheduleHistory[]=[];
+      const updates:FinishingProgress[]=[];
+      const schedules:FinishingTargetSchedule[]=[];
+      const errors:{activityId:number;targetId:number;error:string}[]=[];
+      for(const entry of entries){
+        const {activityId,targetId}=entry,id=keys(entry);
+        try {
+          if(kind==='schedule'){
+            const dto=entry as SaveFinishingScheduleDto;
+            if(dto.achievedFinish!==undefined||dto.plannedFinish===undefined|| (dto.plannedFinish!==null&&!/^\d{4}-\d{2}-\d{2}$/.test(dto.plannedFinish)))throw new BadRequestException('Enter a valid target date only.');
+      const { activity } = this.resolveTarget(all, context.locations, activityId, targetId, user);
+      if (!activity.active) throw new BadRequestException('Activity is archived.');
+      const progress = progressMap.get(id);
+      const sourceId=activity.planningLinks?.[String(targetId)];
+      const source=sourceId?sources.get(sourceId):null;
+      if ((source?Number(source.percentComplete):Number(progress?.percent||0))>=100 || (!source&&progress&&!['NOT_STARTED','IN_PROGRESS'].includes(progress.status))) throw new BadRequestException('Only not started or WIP activities can change target dates.');
+      const prior = dates.get(id);
+      if ((prior?.revision || 0) !== dto.revision) throw new ConflictException('Schedule changed. Refresh and try again.');
+      if (dto.plannedFinish === undefined && dto.achievedFinish === undefined) throw new BadRequestException('Enter a schedule date.');
+      const next = m.create(FinishingTargetSchedule, { ...prior, projectId, activityId, targetId,
+        floorTargetId: activity.scope === 'FLOOR' ? targetId : null,
+        unitTargetId: activity.scope === 'UNIT' ? targetId : null,
+        roomTargetId: activity.scope === 'ROOM' ? targetId : null,
+        plannedFinish: dto.plannedFinish === undefined ? prior?.plannedFinish ?? null : dto.plannedFinish,
+        achievedFinish: prior?.achievedFinish ?? null,
+        revision: dto.revision + 1, updatedById: user.id });
+            const before={plannedFinish:prior?.plannedFinish||activity.plannedFinish||null,achievedFinish:prior?.achievedFinish??null,plannedOverride:prior?.plannedFinish??null};
+            const after={plannedFinish:next.plannedFinish||activity.plannedFinish||null,achievedFinish:next.achievedFinish,plannedOverride:next.plannedFinish};
+            if(before.plannedOverride!==after.plannedOverride) scheduleHistory.push(m.create(FinishingScheduleHistory,{projectId,activityId,targetId,before,after,actorId:actor.id,actorName:(actor.displayName||actor.username).slice(0,200)}));
+            schedules.push(next);
+          }else{
+            const dto=entry as SaveFinishingProgressDto,verify=false,remarks=dto.remarks?.trim()||'';
+      const { activity, location } = this.resolveTarget(all, context.locations, activityId, targetId, user);
+      if (!activity.active) throw new BadRequestException('Activity is archived.');
+      if(activity.planningLinks?.[String(targetId)] && !verify) throw new BadRequestException('This progress is linked to Planning. Update it in the original Progress menu.');
+      const percent = progressValue(dto.status, dto.percent, activity.entryMode);
+      const prior = progressMap.get(id);
+      if ((prior?.revision || 0) !== dto.revision) throw new ConflictException('Progress changed since you opened it. Refresh and try again.');
+      if (prior?.status === 'VERIFIED' && !verifierContext?.locations.some((l) => l.id === targetId && l.scope === activity.scope)) throw new ForbiddenException('Verified progress can only be reopened by a verifier.');
+      if (verify && prior?.status !== 'COMPLETED') throw new BadRequestException('Complete the activity before verification.');
+      if (percent > 0 && activity.predecessorId) {
+        const predecessor = all.find((a) => a.id === activity.predecessorId && a.active);
+        if (!predecessor) throw new BadRequestException('Predecessor is unavailable.');
+        const targets = dependencyLocations(predecessor, location, context.locations);
+        const rows = targets.map(t=>progressMap.get(predecessor.id+':'+t.id)).filter(r=>!!r);
+        if (!targets.length || targets.some((t) => !rows.some((r) => r.targetId === t.id && (r.status === 'NOT_APPLICABLE' || r.status === 'VERIFIED' || (!predecessor.verificationRequired && r.status === 'COMPLETED'))))) throw new BadRequestException('Complete the predecessor at the applicable location first.');
+      }
+      const name = (actor?.displayName || actor?.username || user.username || String(user.id)).slice(0, 200);
+      const revision = (prior?.revision || 0) + 1;
+      const target = percent===100&&prior?.percent!==100?dates.get(id):null;
+      const saved = m.create(FinishingProgress, { ...prior, projectId, activityId, targetId,
+        floorTargetId: activity.scope === 'FLOOR' ? targetId : null,
+        unitTargetId: activity.scope === 'UNIT' ? targetId : null,
+        roomTargetId: activity.scope === 'ROOM' ? targetId : null,
+        percent, status: dto.status, remarks, updatedById: user.id, updatedByName: name, revision,
+        completedOn:percent===100?(prior?.completedOn||new Date(Date.now()+330*60000).toISOString().slice(0,10)):null,
+        completedTargetDate:percent===100?(prior?.percent===100?prior.completedTargetDate:target?.plannedFinish||activity.plannedFinish):null });
+      progressHistory.push(m.create(FinishingProgressHistory, { projectId, activityId, targetId, percent, status: dto.status, remarks, actorId: user.id, actorName: name, revision }));
+            updates.push(saved);
+            progressMap.set(id,saved);
+          }
+        }catch(e){
+          if(!(e instanceof BadRequestException||e instanceof ConflictException||e instanceof ForbiddenException||e instanceof NotFoundException))throw e;
+          errors.push({activityId,targetId,error:e.message});
+        }
+      }
+      const saved=kind==='progress'?await m.save(updates):await m.save(schedules);
+      if(progressHistory.length)await m.insert(FinishingProgressHistory,progressHistory);
+      if(scheduleHistory.length)await m.insert(FinishingScheduleHistory,scheduleHistory);
+      return {saved,errors};
+    });
   }
 
   async saveSchedule(projectId: number, activityId: number, targetId: number, user: any, dto: SaveFinishingScheduleDto) {
