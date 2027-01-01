@@ -1,5 +1,7 @@
 import { IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsObject, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import type { FinishingScope, FinishingStatus, FinishingEntryMode } from './finishing.entity';
+import { ArrayMaxSize, ArrayMinSize, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class SaveFinishingActivityDto {
   @IsString() @MaxLength(160) name: string;
@@ -35,6 +37,22 @@ export class SaveFinishingScheduleDto {
 
 export class ReorderFinishingDto {
   @IsArray() @IsInt({ each: true }) ids: number[];
+}
+class ProgressCell extends SaveFinishingProgressDto {
+  @IsInt() @Min(1) activityId:number;
+  @IsInt() @Min(1) targetId:number;
+}
+class ScheduleCell extends SaveFinishingScheduleDto {
+  @IsInt() @Min(1) activityId:number;
+  @IsInt() @Min(1) targetId:number;
+}
+export class ProgressBatch {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @ValidateNested({each:true}) @Type(()=>ProgressCell)
+  entries:ProgressCell[];
+}
+export class ScheduleBatch {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @ValidateNested({each:true}) @Type(()=>ScheduleCell)
+  entries:ScheduleCell[];
 }
 export class FinishingPlanningLinksDto {
   @IsObject() links: Record<string, number>;

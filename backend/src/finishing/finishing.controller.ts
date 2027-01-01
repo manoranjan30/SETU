@@ -6,16 +6,33 @@ import { Permissions } from '../auth/permissions.decorator';
 import { SaveFinishingActivityDto, SaveFinishingProgressDto, SaveFinishingScheduleDto, ReorderFinishingDto, FinishingPlanningLinksDto } from './finishing.dto';
 import { FinishingService } from './finishing.service';
 import { Auditable } from '../audit/auditable.decorator';
+import { ProgressBatch, ScheduleBatch } from './finishing.dto';
 
 @Controller('finishing/:projectId')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
+@UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform:true }))
 export class FinishingController {
   constructor(private service: FinishingService) {}
   @Get()
   @Permissions('EXECUTION.FINISHING.READ')
-  board(@Param('projectId', ParseIntPipe) project: number, @Request() req: any) {
-    return this.service.board(project, req.user, true);
+  board(@Param('projectId', ParseIntPipe) project: number, @Request() req: any, @Query('compact') compact?:string) {
+    return this.service.board(project, req.user, true, compact==='1');
+  }
+  @Get('options')
+  @Permissions('EXECUTION.FINISHING.READ')
+  options(@Param('projectId', ParseIntPipe) project:number,@Request() req:any){
+    return this.service.boardOptions(project,req.user);
+  }
+  @Put('progress/batch')
+  @Permissions('EXECUTION.FINISHING.UPDATE')
+  progressBatch(@Param('projectId', ParseIntPipe) project:number,@Request() req:any,@Body() dto:ProgressBatch){
+    return this.service.saveBatch(project,req.user,'progress',dto.entries);
+  }
+  @Put('schedule/batch')
+  @Permissions('EXECUTION.FINISHING.SCHEDULE')
+  @Auditable('EXECUTION','UPDATE_FINISHING_SCHEDULE','projectId')
+  scheduleBatch(@Param('projectId', ParseIntPipe) project:number,@Request() req:any,@Body() dto:ScheduleBatch){
+    return this.service.saveBatch(project,req.user,'schedule',dto.entries);
   }
   @Get('reports/:format')
   @Permissions('EXECUTION.FINISHING.READ')

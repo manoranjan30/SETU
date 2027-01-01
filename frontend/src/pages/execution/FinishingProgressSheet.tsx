@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useSheetWindow } from "./useSheetWindow";
 import { ArrowDownToLine, ArrowRightToLine, ClipboardPaste, Copy, FileText, Undo2, ListChecks } from "lucide-react";
 import { displayDate } from "../../utils/display-date";
 import { applies, key, locationKey, entryLabel, parseSheetValue, summarize, type Activity, type Location, type Progress, type Status } from "./finishing-model";
@@ -18,13 +19,21 @@ type Props = {
 const bounds = ({ anchor, end }: Range) => ({ top: Math.min(anchor.row, end.row), bottom: Math.max(anchor.row, end.row), left: Math.min(anchor.col, end.col), right: Math.max(anchor.col, end.col) });
 
 export default function FinishingProgressSheet({ rows, columns, allLocations, roomLocations, progress, drafts, editable, busy, onChange, onUndo, canUndo, onDetail, treeLevel,onTreeLevel }: Props) {
+  const roomsByUnit=useMemo(()=>{
   const roomsByUnit = new Map<number,Location[]>();
   for(const l of roomLocations){if(l.unitId==null)continue;const list=roomsByUnit.get(l.unitId)||[];list.push(l);roomsByUnit.set(l.unitId,list);}
+    return roomsByUnit;
+  },[roomLocations]);
+  const floorGroups=useMemo(()=>{
+    const groups=new Map<number,Location[]>();
+    for(const l of allLocations){const list=groups.get(l.floorId)||[];list.push(l);groups.set(l.floorId,list);}
+    return groups;
+  },[allLocations]);
   const targets = (p:Point):Location[] => {
     const a=columns[p.col], l=rows[p.row];
     if(!a||!l)return [];
     if(applies(a,l))return [l];
-    if(treeLevel==="floor"&&l.scope==="FLOOR")return allLocations.filter(t=>t.floorId===l.id&&applies(a,t));
+    if(treeLevel==="floor"&&l.scope==="FLOOR")return (floorGroups.get(l.id)||[]).filter(t=>t.floorId===l.id&&applies(a,t));
     if(a.scope!=="ROOM"||l.scope!=="UNIT"||treeLevel==="room")return [];
     return (roomsByUnit.get(l.id)||[]).filter(room=>applies(a,room)&&(p.roomId==null||room.id===p.roomId));
   };
@@ -49,6 +58,7 @@ export default function FinishingProgressSheet({ rows, columns, allLocations, ro
   };
   function focus(p: Point, extend = false) {
     const next = { row: Math.max(0, Math.min(rows.length - 1,p.row)), col: Math.max(0,Math.min(columns.length - 1,p.col)) };
+    windowed.reveal(next.row);
     setRange((old) => ({ anchor: extend ? old.anchor : next, end: next }));
     grid.current?.querySelector<HTMLElement>(`[data-sheet-cell="${next.row}:${next.col}"]`)?.focus();
   }
@@ -152,19 +162,17 @@ export default function FinishingProgressSheet({ rows, columns, allLocations, ro
       else{committed.current=false;setTyping({cell:p,value:e.key});}
     }
   }
+  const windowed=useSheetWindow(grid,rows,columns.length+2,treeLevel==="unit"?150:76);
+  const preview=useMemo(()=>{
   const preview = new Map(progress);
   for(const [id,d] of Object.entries(drafts)) preview.set(id,{...progress.get(id),...d,updatedAt:progress.get(id)?.updatedAt||"",updatedByName:progress.get(id)?.updatedByName||""});
-  const floorGroups = new Map<number,Location[]>();
-  const unitGroups = new Map<number,Location[]>();
-  for (const l of allLocations) {
-    const floor = floorGroups.get(l.floorId) || [];
-    floor.push(l); floorGroups.set(l.floorId,floor);
-    if(l.unitId!=null){const unit=unitGroups.get(l.unitId)||[];unit.push(l);unitGroups.set(l.unitId,unit);}
-  }
-  const descendants=(l:Location)=>l.scope==="FLOOR"?floorGroups.get(l.id)||[]:l.scope==="UNIT"?unitGroups.get(l.id)||[]:[l];
-  const selectedHasStatus=rectangle().some(p=>get(p)?.a.entryMode==="STATUS");
-  const selectedCount=rectangle().reduce((count,p)=>count+targets(p).length,0);
-  const detailPoint=rectangle().length===1&&targets(range.anchor).length===1?range.anchor:null;
+    return preview;
+  },[progress,drafts]);
+  const totals=useMemo(()=>rows.map(l=>summarize(columns,l.scope==="FLOOR"?floorGroups.get(l.id)||[]:l.scope==="UNIT"?[l,...(roomsByUnit.get(l.id)||[])]:[l],preview).percent),[rows,columns,floorGroups,roomsByUnit,preview]);
+  const selectedPoints=rectangle();
+  const selectedHasStatus=selectedPoints.some(p=>get(p)?.a.entryMode==="STATUS");
+  const selectedCount=selectedPoints.reduce((count,p)=>count+targets(p).length,0);
+  const detailPoint=selectedPoints.length===1&&targets(range.anchor).length===1?range.anchor:null;
   const shortName=(name:string)=>{
     const normalized=name.trim().replace(/\s+/g," ");
     const short=normalized.replace(/\bmaster bedroom\b/gi,"MBR").replace(/\bbedroom\b/gi,"BR").replace(/\bbathroom\b/gi,"Bath").replace(/\btoilet\b/gi,"WC").replace(/\bkitchen\b/gi,"Kit").replace(/\bliving(?: room)?\b/gi,"Liv").replace(/\bdining(?: room)?\b/gi,"Din").replace(/\bbalcony\b/gi,"Bal").replace(/\butility\b/gi,"Util");
@@ -189,7 +197,7 @@ export default function FinishingProgressSheet({ rows, columns, allLocations, ro
     {message && <p role="status" className="ft-sheet-notice">{message}</p>}
     <div ref={grid} className="ft-table-wrap ft-sheet-grid" onCopy={e=>{if(typing)return;e.preventDefault();e.clipboardData.setData("text/plain",copyText());}} onPaste={e=>{if(typing)return;e.preventDefault();paste(e.clipboardData.getData("text/plain"));}}>
       <table className="ft-matrix"><thead><tr><th>Location</th>{columns.map(a=><th key={a.id}>{a.name}<small>{a.scope} · {a.entryMode==="STATUS"?"Status":"%"}</small><small>{displayDate(a.plannedFinish)}</small></th>)}<th>Overall</th></tr></thead>
-      <tbody>{rows.map((l,r)=><tr key={locationKey(l)} className={`ft-row-${l.scope.toLowerCase()}`}><th><div className="ft-location-label ft-flat-location" title={l.path}><div><strong>{l.name}</strong><small>{l.scope==="FLOOR"?l.tower:l.path.split(" / ").slice(0,-1).join(" / ")}</small></div></div></th>{columns.map((a,c)=>{
+      <tbody>{windowed.above}{windowed.visible.map((l,index)=>{const r=windowed.first+index;return <tr data-location={locationKey(l)} key={locationKey(l)} className={`ft-row-${l.scope.toLowerCase()}`}><th><div className="ft-location-label ft-flat-location" title={l.path}><div><strong>{l.name}</strong><small>{l.scope==="FLOOR"?l.tower:l.path.split(" / ").slice(0,-1).join(" / ")}</small></div></div></th>{columns.map((a,c)=>{
         const p={row:r,col:c}, cell=get(p), v=cell?.draft||cell?.saved;
         const aggregate=treeLevel==="floor"&&l.scope==="FLOOR"&&a.scope!=="FLOOR";
         const active=r>=selected.top&&r<=selected.bottom&&c>=selected.left&&c<=selected.right;
@@ -198,7 +206,7 @@ export default function FinishingProgressSheet({ rows, columns, allLocations, ro
         if(aggregate){const list=targets(p);const stats=summarize([a],list,preview);return <td key={a.id} className={active?"ft-sheet-selected":""}><button className="ft-cell ft-rollup" data-sheet-cell={`${r}:${c}`} onClick={e=>setRange(old=>({anchor:e.shiftKey?old.anchor:p,end:p}))} onKeyDown={e=>keyboard(e,p)}><strong>{stats.percent}%</strong><small>{stats.count} applicable</small></button></td>;}
         if(a.scope==="ROOM"&&l.scope==="UNIT"){
           const rooms=targets(p);
-          const selectedRooms=active?rectangle().filter(t=>t.row===r&&t.col===c).flatMap(targets).map(room=>room.id):[];
+          const selectedRooms=active?range.anchor.roomId!=null&&selected.top===selected.bottom&&selected.left===selected.right?selectedPoints.map(t=>t.roomId):rooms.map(room=>room.id):[];
           return <td key={a.id} className={`ft-room-cell${active?" ft-room-cell-selected":""}`} tabIndex={range.end.row===r&&range.end.col===c&&range.end.roomId==null?0:-1} data-sheet-cell={`${r}:${c}`}
             aria-label={`${l.path}, ${a.name}, ${rooms.length} rooms`} onKeyDown={e=>{if(e.target===e.currentTarget)keyboard(e,p);}}
             onPointerEnter={()=>{if(dragging.current)setRange(old=>({...old,end:p}));}}
@@ -243,7 +251,7 @@ export default function FinishingProgressSheet({ rows, columns, allLocations, ro
             <strong>{v?.status==="NOT_APPLICABLE"?"N/A":a.entryMode==="STATUS"?(v?.status==null||v.status==="NOT_STARTED"?"NS":entryLabel(a,v.status)):`${cell.value}%`}</strong><small>{cell.draft?.error?"Save failed":cell.draft?"Unsaved":a.entryMode==="STATUS"?`${cell.value}%`:entryLabel(a,v?.status||"NOT_STARTED")}</small>
           </button>{cell&&a.entryMode==="STATUS"&&writable(p)&&<select className="ft-cell-status" aria-label={`Set status: ${l.path}, ${a.name}`} value={[0,50,100].includes(cell.value)?String(cell.value):""} onPointerDown={e=>e.stopPropagation()} onChange={e=>{apply((selectedCount>1&&active?rectangle():[p]).map(point=>({point,text:e.target.value})));}}><option value="" disabled>WIP ({cell.value}%)</option><option value="0">NS</option><option value="50">WIP</option><option value="100">Completed</option></select>}</div>}
         </td>;
-      })}<td><strong>{summarize(columns,descendants(l),preview).percent}%</strong></td></tr>)}</tbody></table>
+      })}<td><strong>{totals[r]}%</strong></td></tr>;})}{windowed.below}</tbody></table>
     </div>
   </div>;
 }

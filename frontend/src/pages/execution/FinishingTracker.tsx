@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams, useBlocker } from "react-router-dom";
 import { BarChart3, ChevronRight, Download, History as HistoryIcon, Plus, RefreshCw, Search, Settings, X, Save, Trash2, Maximize2, Minimize2, GripVertical, Columns3 } from "lucide-react";
 import api from "../../api/axios";
@@ -163,7 +163,7 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   const [quickStatus,setQuickStatus]=useState(true);
   useEffect(()=>{if(!focusMode)return;const handler=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!document.querySelector(".ft-dialog"))setFocusMode(false);};window.addEventListener("keydown",handler);return()=>window.removeEventListener("keydown",handler);},[focusMode]);
   const [filters, setFilters] = useState({tower:[],floor:[],vendor:[],category:[],scope:[],activity:[]} as Record<string,string[]>);
-  const {tower,floor,vendor,category,scope,activity:activityFilter}=filters;
+  const {tower,floor,vendor}=filters;
   const [reportMode,setReportMode]=useState("filtered");
   useEffect(()=>{
     const close=(event:Event)=>{
@@ -222,12 +222,27 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
   useEffect(() => {
     if (!canRead) return;
     let active = true; setLoading(true); setError("");
-    api.get<Board>(`/finishing/${project}`).then((r) => { if (active) setBoard(r.data); }).catch((e) => { if (active) setError(errorText(e)); }).finally(() => { if (active) setLoading(false); });
+    api.get<Board>(`/finishing/${project}?compact=1`).then((r) => { if (active) setBoard(r.data); }).catch((e) => { if (active) setError(errorText(e)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [project, refresh, canRead]);
-  const progress = useMemo(() => new Map((board?.progress || []).map((p) => [key(p.activityId,p.targetId),p])), [board]);
-  const targetSchedule=useMemo(()=>new Map((board?.targetSchedule||[]).map(s=>[key(s.activityId,s.targetId),s])),[board]);
-  const mergeSchedule=(record:TargetSchedule)=>setBoard(b=>b?{...b,targetSchedule:[...(b.targetSchedule||[]).filter(s=>key(s.activityId,s.targetId)!==key(record.activityId,record.targetId)),record]}:b);
+  const [optionsFor,setOptionsFor]=useState<Board["locations"]>();
+  const needsOptions=!!editor||view==="links"||view==="analysis"||view==="configuration";
+  const optionsReady=board?.locations===optionsFor;
+  useEffect(()=>{
+    if(!needsOptions||!board||optionsReady||!board.fullAccess)return;
+    let active=true;
+    api.get<Pick<Board,"engineers"|"schedule">>(`/finishing/${project}/options`).then(({data})=>{
+      if(active){setBoard(b=>b?{...b,...data}:b);setOptionsFor(board.locations);}
+    }).catch(e=>{if(active)setError(errorText(e));});
+    return ()=>{active=false;};
+  },[needsOptions,board?.locations,optionsReady,project,board?.fullAccess]);
+  const progress = useMemo(() => new Map((board?.progress || []).map((p) => [key(p.activityId,p.targetId),p])), [board?.progress]);
+  const targetSchedule=useMemo(()=>new Map((board?.targetSchedule||[]).map(s=>[key(s.activityId,s.targetId),s])),[board?.targetSchedule]);
+  const mergeSchedule=(records:TargetSchedule[])=>setBoard(b=>{
+    if(!b)return b;
+    const ids=new Set(records.map(r=>key(r.activityId,r.targetId)));
+    return {...b,targetSchedule:[...(b.targetSchedule||[]).filter(r=>!ids.has(key(r.activityId,r.targetId))),...records]};
+  });
   const draftCount = Object.keys(drafts).length;
   const blocker=useBlocker(({currentLocation,nextLocation})=>(!!draftCount||scheduleDirty)&&(currentLocation.pathname!==nextLocation.pathname||currentLocation.search!==nextLocation.search));
   useEffect(()=>{if(blocker.state==="blocked"){if(window.confirm("Leave this page without saving your changes?"))blocker.proceed();else blocker.reset();}},[blocker]);
@@ -250,12 +265,18 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
     const depth=(id:number)=>{let n=0;const seen=new Set<number>();let a=all.find(a=>a.id===id);while(a?.predecessorId&&!seen.has(a.id)){seen.add(a.id);n++;a=all.find(x=>x.id===a?.predecessorId);}return n;};
     const entries=Object.entries(drafts).sort(([,a],[,b])=>depth(a.activityId)-depth(b.activityId));
     let saved=0,failed=0;
-    for(const [id,d] of entries) {
+    for(let offset=0;offset<entries.length;offset+=100){
+      const chunk=entries.slice(offset,offset+100);
       try {
-        const {data}=await api.put<Progress>(`/finishing/${project}/activities/${d.activityId}/targets/${d.targetId}`,{percent:d.percent,status:d.status,remarks:d.remarks,revision:d.revision});
-        mergeSaved(data);setDrafts(old=>{const next={...old};delete next[id];return next;});saved++;
-      } catch(e) {
-        failed++;setDrafts(old=>({...old,[id]:{...d,error:errorText(e)}}));
+        const {data}=await api.put<{saved:Progress[];errors:{activityId:number;targetId:number;error:string}[]}>(`/finishing/${project}/progress/batch`,{entries:chunk.map(([,d])=>({activityId:d.activityId,targetId:d.targetId,percent:d.percent,status:d.status,remarks:d.remarks,revision:d.revision}))});
+        const ids=new Set(data.saved.map(r=>key(r.activityId,r.targetId)));
+        setBoard(b=>b?{...b,progress:[...b.progress.filter(r=>!ids.has(key(r.activityId,r.targetId))),...data.saved]}:b);
+        setDrafts(old=>{const next={...old};for(const id of ids)delete next[id];for(const err of data.errors){const id=key(err.activityId,err.targetId);next[id]={...next[id],error:err.error};}return next;});
+        saved+=data.saved.length;failed+=data.errors.length;
+      }catch(e){
+        failed+=entries.length-offset;
+        setDrafts(old=>{const next={...old};for(const [id,d] of entries.slice(offset))next[id]={...d,error:errorText(e)};return next;});
+        break;
       }
       setSaveNotice(`${saved} saved · ${failed} failed · ${entries.length-saved-failed} remaining`);
     }
@@ -277,22 +298,37 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
     } catch (e) { setDeleteError(errorText(e)); }
     finally { setDeleting(false); }
   };
-  const activities = (board?.activities || []).filter(a=>a.active&&matches(activityFilter,a.id)&&matches(vendor,a.vendorId)&&matches(category,a.category||"Uncategorized")&&matches(scope,a.scope));
-  const locations = (board?.locations || []).filter(l=>matches(tower,l.tower)&&matches(floor,l.floorId));
-  const visibleActivities=activities.filter(a=>!hiddenColumns.has(a.id));
-  const columns = focusMode&&view==="progress"&&quickStatus?visibleActivities.map(a=>({...a,entryMode:"STATUS" as const})):visibleActivities;
-  const matching = locations.filter(l=>l.path.toLowerCase().includes(search.toLowerCase())&&columns.some(a=>applies(a,l)));
+  const applied=useDeferredValue(filters);
+  const appliedSearch=useDeferredValue(search);
+  const activities=useMemo(()=> (board?.activities||[]).filter(a=>a.active&&matches(applied.activity,a.id)&&matches(applied.vendor,a.vendorId)&&matches(applied.category,a.category||"Uncategorized")&&matches(applied.scope,a.scope)),[board?.activities,applied]);
+  const locations=useMemo(()=> (board?.locations||[]).filter(l=>matches(applied.tower,l.tower)&&matches(applied.floor,l.floorId)),[board?.locations,applied.tower,applied.floor]);
+  const visibleActivities=useMemo(()=>activities.filter(a=>!hiddenColumns.has(a.id)),[activities,hiddenColumns]);
+  const columns=useMemo(()=>focusMode&&view==="progress"&&quickStatus?visibleActivities.map(a=>({...a,entryMode:"STATUS" as const})):visibleActivities,[visibleActivities,focusMode,view,quickStatus]);
+  const {rows,pages}=useMemo(()=>{
+    if(view!=="progress")return {rows:[],pages:[]};
+    const searchText=appliedSearch.toLowerCase();
+  const matching = locations.filter(l=>l.path.toLowerCase().includes(searchText)&&columns.some(a=>applies(a,l)));
   const matchingKeys = new Set(matching.map(locationKey));
   const matchingFloors = new Set(matching.map(l=>l.floorId));
   const matchingUnits = new Set(matching.filter(l=>l.unitId!=null).map(l=>l.unitId));
   const rows = locations.filter(l=>l.scope==="FLOOR"?matchingFloors.has(l.id):l.scope==="UNIT"?matchingUnits.has(l.id):matchingKeys.has(locationKey(l)));
   const pages=[...new Set(naturalFloors(rows).map(l=>l.tower))];
+    return {rows,pages};
+  },[locations,columns,appliedSearch,view]);
   const currentPage=Math.min(page,Math.max(0,pages.length-1));
-  const pageLocations=rows.filter(l=>l.tower===pages[currentPage]);
-  const sheetRows = hierarchyRows(pageLocations).filter(l=>treeLevel==="floor"?l.scope==="FLOOR":treeLevel==="room"?columns.some(a=>applies(a,l))||l.scope!=="ROOM":l.scope!=="ROOM"&&(l.scope==="UNIT"||columns.some(a=>applies(a,l))));
+  const pageLocations=useMemo(()=>rows.filter(l=>l.tower===pages[currentPage]),[rows,pages,currentPage]);
+  const roomLocations=useMemo(()=>pageLocations.filter(l=>l.scope==="ROOM"),[pageLocations]);
+  const sheetRows=useMemo(()=>hierarchyRows(pageLocations).filter(l=>treeLevel==="floor"?l.scope==="FLOOR":treeLevel==="room"?columns.some(a=>applies(a,l))||l.scope!=="ROOM":l.scope!=="ROOM"&&(l.scope==="UNIT"||columns.some(a=>applies(a,l)))),[pageLocations,treeLevel,columns]);
   const descendants = (l: Location) => locations.filter((t) => t.floorId === l.floorId && (l.scope === "FLOOR" || (l.scope === "UNIT" && t.unitId === l.unitId) || (l.scope === "ROOM" && t.scope === "ROOM" && t.id === l.id)));
-  const summary = summarize(activities, locations, progress,targetSchedule);
-  const towers = [...new Set((board?.locations || []).map((l) => l.tower))];
+  const summary=useMemo(()=>summarize(activities,locations,progress,targetSchedule),[activities,locations,progress,targetSchedule]);
+  const towers=useMemo(()=>[...new Set((board?.locations||[]).map(l=>l.tower))],[board?.locations]);
+  const options=useMemo(()=>({
+    activity:(board?.activities||[]).filter(a=>a.active).map(a=>[String(a.id),a.name]),
+    tower:towers.map(t=>[t,t]),floor:naturalFloors(board?.locations||[]).filter(l=>matches(tower,l.tower)).map(l=>[String(l.id),l.path]),
+    vendor:(board?.vendors||[]).map(v=>[String(v.id),v.name]),
+    category:[...new Set((board?.activities||[]).filter(a=>a.active).map(a=>a.category||"Uncategorized"))].sort().map(c=>[c,c]),
+    scope:scopes.map(s=>[s,s])
+  }),[board?.activities,board?.locations,board?.vendors,towers,tower]);
   const reload = () => {if((scheduleDirty||draftCount)&&!window.confirm("Refresh without saving your changes?"))return;if(draftCount){setDrafts({});setUndoStack([]);}setRefresh((r) => r + 1);};
   const reorder=async(target:number)=>{if(!board||dragActivity==null||dragActivity===target)return;const ids=board.activities.map(a=>a.id).filter(id=>id!==dragActivity);ids.splice(board.activities.findIndex(a=>a.id===target),0,dragActivity);setDragActivity(null);try{await api.post(`/finishing/${project}/activities/reorder`,{ids});setBoard(b=>b?{...b,activities:ids.map((id,sequence)=>({...b.activities.find(a=>a.id===id)!,sequence}))}:b);}catch(e){setSaveNotice(errorText(e));}};
   const downloadReport=async(format:"pdf"|"xlsx")=>{setReportBusy(true);try{const r=await api.get(`/finishing/${project}/reports/${format}`,{params:{mode:reportMode,...(reportMode==="complete"?{}:Object.fromEntries(Object.entries(filters).filter(([,v])=>v.length).map(([k,v])=>[k,JSON.stringify(v)])))},responseType:"blob"});const url=URL.createObjectURL(r.data);const a=document.createElement("a");a.href=url;a.download=`finishing-${project}-${new Date(Date.now()+330*60000).toISOString().slice(0,19).replace(/[:T]/g,"-")}-IST.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{setSaveNotice("Unable to download report. Retry.");}finally{setReportBusy(false);}};
@@ -327,13 +363,7 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
       {view !== "configuration"&&view!=="links" && <>
         {view!=="dashboard"&&<section className="ft-metrics" aria-label="Finishing summary"><div><span>Weighted completion</span><strong>{summary.percent}%</strong><progress value={summary.percent} max={100}/></div><div><span>Closed work items</span><strong>{summary.done}<small> / {summary.count}</small></strong></div><div><span>Awaiting verification</span><strong>{summary.pendingVerification}</strong></div><div><span>Overdue</span><strong className={summary.overdue ? "ft-alert-text" : ""}>{summary.overdue}</strong></div><div><span>On hold</span><strong>{summary.hold}</strong></div></section>}
         <div className="ft-entry-controls"><div className="ft-filters">
-          {Object.entries({
-            activity:board.activities.filter(a=>a.active).map(a=>[String(a.id),a.name]),
-            tower:towers.map(t=>[t,t]),floor:naturalFloors(board.locations).filter(l=>matches(tower,l.tower)).map(l=>[String(l.id),l.path]),
-            vendor:board.vendors.map(v=>[String(v.id),v.name]),
-            category:[...new Set(board.activities.filter(a=>a.active).map(a=>a.category||"Uncategorized"))].sort().map(c=>[c,c]),
-            scope:scopes.map(s=>[s,s])
-          }).map(([field,options])=><details onToggle={e=>{const active=e.currentTarget;if(active.open)active.parentElement?.querySelectorAll("details[open]").forEach(el=>{if(el!==active)el.removeAttribute("open");});}} key={field} className="ft-multi"><summary>{field==="scope"?"Level":field} · {filters[field].length||"All"}</summary>
+          {Object.entries(options).map(([field,options])=><details onToggle={e=>{const active=e.currentTarget;if(active.open)active.parentElement?.querySelectorAll("details[open]").forEach(el=>{if(el!==active)el.removeAttribute("open");});}} key={field} className="ft-multi"><summary>{field==="scope"?"Level":field} · {filters[field].length||"All"}</summary>
             <div><button onClick={()=>changeFilters({...filters,[field]:[],...(field==="tower"?{floor:[]}:{})})}>Clear</button>
               {options.map(([id,label])=><label key={id}><input type="checkbox" checked={filters[field].includes(id)} onChange={e=>changeFilters({...filters,[field]:e.target.checked?[...filters[field],id]:filters[field].filter(v=>v!==id),...(field==="tower"?{floor:[]}:{})})}/>{label}</label>)}
             </div></details>)}
@@ -349,10 +379,10 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
       {view === "progress" && <>
         {focusMode&&<div className="ft-segment" aria-label="Full screen entry mode"><button aria-pressed={quickStatus} onClick={()=>setQuickStatus(true)}>NS / WIP / Completed</button><button aria-pressed={!quickStatus} onClick={()=>setQuickStatus(false)}>Configured entry</button></div>}
         {!columns.length || !sheetRows.length ? <div className="ft-empty"><h2>{!columns.length ? "No activities configured" : "No matching locations"}</h2><p>{!columns.length ? "Configure finishing activities." : "Select another floor or check the Quality floor and unit structure."}</p>{!columns.length && canManage && <button className="ft-primary" onClick={() => setEditor(blank())}><Plus size={16}/> Add activity</button>}</div> :
-        <FinishingProgressSheet treeLevel={treeLevel} onTreeLevel={setTreeLevel} key={`${visibleActivities.map(a=>a.id).join(",")}:${treeLevel}:${activityFilter}:${tower}:${floor}:${vendor}:${search}:${page}:${sheetRows.map(locationKey).join(",")}`} rows={sheetRows} allLocations={locations} roomLocations={treeLevel==="room"?[]:pageLocations.filter(l=>l.scope==="ROOM")} columns={columns} progress={progress} drafts={drafts} editable={hasPermission("EXECUTION.FINISHING.UPDATE")} busy={saving} onChange={remember} canUndo={!!undoStack.length} onUndo={()=>{setDrafts(undoStack[undoStack.length-1]);setUndoStack(old=>old.slice(0,-1));}} onDetail={(a,l)=>setSelection({a:activities.find(item=>item.id===a.id)||a,l})}/>}
+        <FinishingProgressSheet treeLevel={treeLevel} onTreeLevel={setTreeLevel} key={`${visibleActivities.map(a=>a.id).join(",")}:${treeLevel}:${appliedSearch}:${page}:${sheetRows.map(locationKey).join(",")}`} rows={sheetRows} allLocations={pageLocations} roomLocations={roomLocations} columns={columns} progress={progress} drafts={drafts} editable={hasPermission("EXECUTION.FINISHING.UPDATE")} busy={saving} onChange={remember} canUndo={!!undoStack.length} onUndo={()=>{setDrafts(undoStack[undoStack.length-1]);setUndoStack(old=>old.slice(0,-1));}} onDetail={(a,l)=>setSelection({a:activities.find(item=>item.id===a.id)||a,l})}/>}
         <div className="ft-pager"><span>{pages[currentPage]} · {pages.length?currentPage+1:0} of {pages.length} towers · {sheetRows.length} locations</span><button disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>Previous</button><button disabled={currentPage+1>=pages.length} onClick={()=>setPage(currentPage+1)}>Next</button></div>
       </>}
-      {view === "analysis" && <div className="ft-analysis">{[
+      {view === "analysis" && (!board.fullAccess||optionsReady) && <div className="ft-analysis">{[
         { title: "By activity", groups: activities.map((a) => ({ name: a.name, stats: summarize([a],locations,progress) })) },
         { title: "By tower / block", groups: towers.filter((t) => matches(tower,t)).map((t) => ({name:t,stats:summarize(activities,locations.filter((l)=>l.tower===t),progress)})) },
         { title: "By vendor", groups: [...board.vendors.map((v) => ({id:v.id,name:v.name})),{id:null,name:"Unassigned"}].filter((v) => matches(vendor,v.id)).map((v) => ({name:v.name,stats:summarize(activities.filter((a)=>a.vendorId===v.id),locations,progress)})) },
@@ -360,10 +390,10 @@ export function FinishingWorkspace({ project, mobile = false }: { project: numbe
         { title: "By floor", groups: locations.filter((l)=>l.scope==="FLOOR").map((l)=>({name:l.path,stats:summarize(activities,descendants(l),progress)})) },
         { title: "By unit (including rooms)", groups: locations.filter((l)=>l.scope==="UNIT").map((l)=>({name:l.path,stats:summarize(activities,descendants(l),progress)})) },
       ].map((group) => <section key={group.title}><h2>{group.title}</h2>{group.groups.filter((g)=>g.stats.count).map((g,i) => <div className="ft-bar-row" key={i}><span>{g.name}</span><progress value={g.stats.percent} max={100}/><strong>{g.stats.percent}%</strong><small>{g.stats.done}/{g.stats.count} closed · {g.stats.overdue} overdue</small></div>)}{!group.groups.some((g)=>g.stats.count) && <p className="ft-empty">No applicable work items.</p>}</section>)}</div>}
-      {view==="links"&&<FinishingPlanningLinks project={project} board={board} onSaved={()=>setRefresh(r=>r+1)} onDirty={setScheduleDirty}/>}
+      {view==="links"&&(!board.fullAccess||optionsReady)&&<FinishingPlanningLinks project={project} board={board} onSaved={()=>setRefresh(r=>r+1)} onDirty={setScheduleDirty}/>}
       {view === "configuration" && canManage && <div className="ft-table-wrap"><table className="ft-config"><thead><tr><th>Activity</th><th>Level</th><th>Entry mode</th><th>Weight</th><th>Vendor</th><th>Finish</th><th>State</th><th>Action</th></tr></thead><tbody>{board.activities.map((a) => <tr key={a.id} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();void reorder(a.id);}}><td><div className="ft-actions"><button draggable aria-label={`Drag ${a.name} to reorder`} title="Drag to change sequence" onDragStart={e=>{setDragActivity(a.id);e.dataTransfer.setData("text/plain",String(a.id));}} onDragEnd={()=>setDragActivity(null)}><GripVertical size={16}/></button><strong>{a.name}</strong></div><small>{a.description}</small></td><td>{a.scope}</td><td>{a.entryMode==="STATUS"?"Three-state":"Percentage"}</td><td>{a.weight}</td><td>{board.vendors.find((v) => v.id===a.vendorId)?.name || "Unassigned"}</td><td>{displayDate(a.plannedFinish)}</td><td>{a.active ? "Active" : "Archived"}</td><td><div className="ft-config-actions"><button disabled={saving||deleting||!!draftCount} onClick={()=>setEditor(a)}>Edit</button><button className="ft-icon ft-delete" aria-label={`Delete ${a.name}`} title="Delete activity and all recorded progress" disabled={saving||deleting||!!draftCount} onClick={()=>{setDeleteError("");setDeleteTarget(a);}}><Trash2 size={16}/></button></div></td></tr>)}</tbody></table>{!board.activities.length && <div className="ft-empty">No activities configured. <button onClick={()=>setEditor(blank())}>Add activity</button></div>}</div>}
     </>}
-    {editor && board && <ActivityEditor board={board} initial={editor} close={()=>setEditor(null)} saved={()=>{setEditor(null);reload();}}/>}
+    {editor && board && optionsReady && <ActivityEditor board={board} initial={editor} close={()=>setEditor(null)} saved={()=>{setEditor(null);reload();}}/>}
     {deleteTarget && board && <Modal title="Delete finishing activity" close={()=>{if(!deleting)setDeleteTarget(null);}}>
       <div className="ft-form">
         <strong>{deleteTarget.name} ({deleteTarget.scope})</strong>
